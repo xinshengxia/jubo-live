@@ -29,10 +29,18 @@ $record=@{product='cs';version='1.0.1';schema=1;assets=@($asset,$second)}
 $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress -Depth 5))
 $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new(2048,[Security.Cryptography.CspParameters]::new(24));$rsa.PersistKeyInCsp=$false
 try {
-    Write-AtomicText "$code/channel-key.xml" $rsa.ToXmlString($false)
+    Write-AtomicText "$code/channel-key-cs-v2.xml" $rsa.ToXmlString($false)
     $envelope=@{payload=[Convert]::ToBase64String($bytes);signature=[Convert]::ToBase64String($rsa.SignData($bytes,'SHA256'))}
     $verified=Read-SignedCatalog ($envelope|ConvertTo-Json -Compress)
-    if($verified.version -ne '1.0.1'){throw 'signed fixture'}
+    if($verified.version -ne '1.0.1' -or (Get-UpdateChannelName) -cne 'channel-v2.json'){throw 'v2 signed fixture'}
+    $oldKey=[Security.Cryptography.RSACryptoServiceProvider]::new(2048,[Security.Cryptography.CspParameters]::new(24));$oldKey.PersistKeyInCsp=$false
+    try {
+        Write-AtomicText "$code/channel-key.xml" $oldKey.ToXmlString($false)
+        $oldEnvelope=@{payload=$envelope.payload;signature=[Convert]::ToBase64String($oldKey.SignData($bytes,'SHA256'))}
+        $blocked=$false
+        try{$null=Read-SignedCatalog ($oldEnvelope|ConvertTo-Json -Compress)}catch{$blocked=$true}
+        if(!$blocked){throw 'the migrated C# updater accepted the legacy signer'}
+    } finally {$oldKey.Dispose()}
     $envelope.payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{}'))
     $blocked=$false;try{$null=Read-SignedCatalog ($envelope|ConvertTo-Json -Compress)}catch{$blocked=$true};if(!$blocked){throw 'tampered catalog accepted'}
 }finally{$rsa.Dispose()}

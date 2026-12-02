@@ -15,13 +15,18 @@ function Write-AtomicText([string]$path,[string]$value) {
         else {try{[IO.File]::Move($temp,$path)}catch [IO.IOException]{if(![IO.File]::Exists($path)){throw};[IO.File]::Replace($temp,$path,[System.Management.Automation.Language.NullString]::Value)}}
     } finally {if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
+function Get-UpdateChannelName {
+    if($Product -eq 'cs'){return 'channel-v2.json'}
+    return 'channel.json'
+}
 function Read-SignedCatalog([string]$text) {
     if($text.Length -gt 65536){throw '签名清单过大'}
     $box=$text|ConvertFrom-Json
     $bytes=[Convert]::FromBase64String($box.payload);$sig=[Convert]::FromBase64String($box.signature)
     $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new([Security.Cryptography.CspParameters]::new(24));$rsa.PersistKeyInCsp=$false
     try {
-        $rsa.FromXmlString([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'channel-key.xml')))
+        $keyName=if($Product -eq 'cs'){'channel-key-cs-v2.xml'}else{'channel-key.xml'}
+        $rsa.FromXmlString([IO.File]::ReadAllText((Join-Path $PSScriptRoot $keyName)))
         if(!$rsa.VerifyData($bytes,'SHA256',$sig)){throw '更新清单的发布者签名无效'}
     } finally {$rsa.Dispose()}
     $record=[Text.Encoding]::UTF8.GetString($bytes)|ConvertFrom-Json
@@ -79,7 +84,8 @@ function Receive-PublicFile([uri]$uri,[string]$path,[long]$limit,[int]$seconds,[
 function Get-Catalog {
     $name=if($Product -eq 'cs'){'jubo-live'}else{'jubo-live-rust'}
     $repo="xinshengxia/$name"
-    $urls=@("https://raw.githubusercontent.com/$repo/updates/channel.json","https://gcore.jsdelivr.net/gh/$repo@updates/channel.json","https://cdn.jsdelivr.net/gh/$repo@updates/channel.json","https://gh-proxy.com/https://raw.githubusercontent.com/$repo/updates/channel.json")
+    $channel=Get-UpdateChannelName
+    $urls=@("https://raw.githubusercontent.com/$repo/updates/$channel","https://gcore.jsdelivr.net/gh/$repo@updates/$channel","https://cdn.jsdelivr.net/gh/$repo@updates/$channel","https://gh-proxy.com/https://raw.githubusercontent.com/$repo/updates/$channel")
     $tmp=Join-Path $cache ([guid]::NewGuid().ToString('N')+'.catalog')
     try {
         foreach($url in $urls){
@@ -93,7 +99,8 @@ function Get-Catalog {
                 if($previous -and [version]$previous.version -gt [version]$record.version){return $previous}
             }
             Write-AtomicText $catalogPath $text
-            Write-AtomicText (Join-Path $cache 'latest.txt') $record.version
+            $latestName=if($Product -eq 'cs'){'latest-v2.txt'}else{'latest.txt'}
+            Write-AtomicText (Join-Path $cache $latestName) $record.version
             return $record
         }
         throw '暂时无法取得有效的发布者签名清单。可稍后重试，或导入更新包与签名清单。'

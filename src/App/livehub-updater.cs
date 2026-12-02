@@ -85,7 +85,7 @@ internal static partial class LiveHub
               catch (UnauthorizedAccessException ex) { Diagnostics.Report("读取安装包类型", ex); }
             var help = WorkbenchLabel("offlineInstructions",
                 "从 C# 版同一次发布的附件下载两个文件，也可从另一台电脑拷来。\r\n"
-                + "先选以 win-x64-" + packageType + ".zip 结尾的安装包（无需解压），再选签名清单 channel.json。", true);
+                + "先选以 win-x64-" + packageType + ".zip 结尾的安装包（无需解压），再选签名清单 channel-v2.json。", true);
             help.AutoEllipsis = false;
             var releases = WorkbenchButton("offlineReleases", "打开发布页", delegate {
                 try { Process.Start(new ProcessStartInfo("https://github.com/xinshengxia/jubo-live/releases/latest") { UseShellExecute = true }); }
@@ -141,7 +141,7 @@ internal static partial class LiveHub
                 if (pick.ShowDialog(form) != DialogResult.OK) return;
                 string zip = pick.FileName;
                 pick.InitialDirectory = Path.GetDirectoryName(zip);
-                pick.Title = "第 2 步，共 2 步 · 选择同一版本的 channel.json"; pick.Filter = "签名清单|*.json"; pick.FileName = "channel.json";
+                pick.Title = "第 2 步，共 2 步 · 选择同一版本的 channel-v2.json"; pick.Filter = "签名清单|*.json"; pick.FileName = "channel-v2.json";
                 if (pick.ShowDialog(form) == DialogResult.OK) RunUpdate(true, zip, pick.FileName);
             }
         }
@@ -240,10 +240,10 @@ internal static partial class LiveHub
                 if (DateTime.UtcNow >= nextAutoCheck)
                 {
                     nextAutoCheck = DateTime.UtcNow.AddHours(12);
-                    string stamp = Path.Combine(UpdateCache,"last-attempt");
+                    string stamp = Path.Combine(UpdateCache,"last-attempt-v2");
                     if (!File.Exists(Path.Combine(UpdateCache,"auto-off")) && (!File.Exists(stamp) || (DateTime.UtcNow - File.GetLastWriteTimeUtc(stamp)).TotalHours >= 12)) using (OpenUpdater("Auto", Guid.NewGuid().ToString("N"))) { }
                 }
-                string latest = Path.Combine(UpdateCache,"latest.txt");
+                string latest = Path.Combine(UpdateCache,"latest-v2.txt");
                 Version version;
                 if (File.Exists(latest) && new FileInfo(latest).Length < 32 && Version.TryParse(File.ReadAllText(latest).Trim(), out version)
                     && version > CurrentVersion && announcedVersion != version.ToString() && currentLaunch == null)

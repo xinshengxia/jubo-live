@@ -1,10 +1,14 @@
-﻿param(
+param(
     [Parameter(Mandatory)][ValidateSet('cs','rust')][string]$Product,
     [string]$Version, [string]$PackageDirectory, [string]$Output,
-    [string]$KeyFile = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'JuboLivePublisher/channel-key.dpapi'),
+    [string]$KeyFile,
     [switch]$Initialize
 )
 $ErrorActionPreference='Stop'
+if(!$KeyFile){
+    $keyName=if($Product -eq 'cs'){'channel-key-csharp-v2.dpapi'}else{'channel-key.dpapi'}
+    $KeyFile=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('JuboLivePublisher/'+$keyName)
+}
 Add-Type -AssemblyName System.Security
 $entropy=[Text.Encoding]::UTF8.GetBytes('JuboLive.UpdateChannel.SigningKey.v1')
 $scope=[Security.Cryptography.DataProtectionScope]::CurrentUser
