@@ -15,6 +15,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+& (Join-Path $root 'tests/Test-PotPlayerStyleCache.ps1') -Workspace ([IO.Path]::GetTempPath())
 $exe = if ($Out) { [IO.Path]::GetFullPath($Out) } else { Join-Path $root '看直播-mpv.exe' }
 # 2026-09-25 起**不再有生成器**：单文件约束解除，弹幕分片源码直接参与编译。
 #   · 启动器 = live-hub-v2.cs
@@ -46,6 +47,28 @@ function Resolve-Csc {
     throw '找不到 .NET Framework C# 编译器（csc.exe），无法构建。'
 }
 $compiler = Resolve-Csc
+$referenceRoot = $env:LIVEHUB_NET48_REFERENCE_ROOT
+$programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+if (!$referenceRoot -and $programFilesX86) {
+    $candidate = Join-Path $programFilesX86 'Reference Assemblies\Microsoft\Framework'
+    if (Test-Path -LiteralPath (Join-Path $candidate '.NETFramework\v4.8\mscorlib.dll')) { $referenceRoot = $candidate }
+}
+$references = @('/r:Accessibility.dll', '/r:System.Windows.Forms.dll', '/r:System.Security.dll', '/r:System.Drawing.dll',
+    '/r:System.Web.Extensions.dll', '/r:Microsoft.VisualBasic.dll')
+$compilerOptions = @()
+$testReferences = @()
+if ($referenceRoot) {
+    $refs = Join-Path $referenceRoot '.NETFramework\v4.8'
+    $baseRefs = @('mscorlib','System','System.Core','System.Data','System.Xml','System.Configuration',
+        'Accessibility','System.Windows.Forms','System.Security','System.Drawing','System.Web.Extensions','Microsoft.VisualBasic')
+    $references = @(foreach ($name in $baseRefs) {
+        $dll = Join-Path $refs ($name + '.dll')
+        if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw "不完整的 .NET Framework 4.8 参考程序集：$name" }
+        "/r:$dll"
+    })
+    $compilerOptions = @('/noconfig','/nostdlib+')
+    $testReferences = $references
+}
 
 # 目标 exe 被占用时（『看直播』窗口开着）先给人话错误
 if (Test-Path -LiteralPath $exe -PathType Leaf) {
@@ -56,21 +79,19 @@ $outDir = Split-Path -Parent $exe
 if ($outDir -and -not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 
 # 两条构建路径共享同一版本来源。
-$versionFile = Join-Path $root 'obj\legacy\build-info.cs'
+$versionFile = Join-Path $outDir 'obj\legacy\build-info.cs'
 & (Join-Path $root 'tools\Write-BuildInfo.ps1') -Repo $root -Out $versionFile
 
 $antdDll = Join-Path $root 'lib\antdui\AntdUI.dll'
 if (-not (Test-Path -LiteralPath $antdDll -PathType Leaf)) { throw "缺少 AntdUI.dll：$antdDll" }
 # 2026-11-07：src\Brotli 的 B站 protover=3 brotli 解码子集（第三方移植）含 unsafe/stackalloc，
 # legacy csc 必须带 /unsafe；与 live-hub.csproj 的 AllowUnsafeBlocks 对应。只影响本编译单元。
-$mainArgs = @('/nologo', '/target:winexe', '/optimize+', '/unsafe', "/out:$exe", "/win32manifest:$root\app.manifest",
+$mainArgs = @('/nologo', '/utf8output', '/target:winexe', '/optimize+', '/unsafe', "/out:$exe", "/win32manifest:$root\app.manifest",
     # 2026-10-16：图标随 exe 走（app.ico 在仓库根）。此前 exe 里**没有任何图标资源**，
     # 图标全靠快捷方式 IconLocation 指向外部 mpv.exe —— 那个文件一被清理，任务栏就
     # 回落成系统空白图标（用户实测踩到）。嵌进来之后就与外部文件无关了。
     "/win32icon:$root\app.ico",
-    '/r:System.Windows.Forms.dll', '/r:System.Security.dll', '/r:System.Drawing.dll',
-    '/r:System.Web.Extensions.dll', '/r:Microsoft.VisualBasic.dll',
-$versionFile, "/r:$root\lib\webview2\Microsoft.Web.WebView2.Core.dll", "/r:$root\lib\webview2\Microsoft.Web.WebView2.WinForms.dll", "/r:$antdDll") + $source
+$versionFile, "/r:$root\lib\webview2\Microsoft.Web.WebView2.Core.dll", "/r:$root\lib\webview2\Microsoft.Web.WebView2.WinForms.dll", "/r:$antdDll") + $compilerOptions + $references + $source
 & (Join-Path $root 'tools\Copy-WebViewAssets.ps1') -SourceRoot $root -Destination $outDir
 Copy-Item -LiteralPath (Join-Path $root 'app.config') -Destination ($exe + '.config') -Force
 & $compiler @mainArgs
@@ -140,7 +161,7 @@ Write-Output ('编译完成：' + $exe)
 $testConfig = Join-Path $root 'tests\HardeningTests.config'
 if (-not (Test-Path -LiteralPath $testConfig -PathType Leaf)) { throw "缺少测试宿主配置：$testConfig" }
 Copy-Item -LiteralPath $testConfig -Destination ($testExe + '.config') -Force
-& $compiler /nologo /target:exe /optimize+ "/win32manifest:$root\app.manifest" "/out:$testExe" @testSource
+& $compiler /nologo /utf8output /target:exe /optimize+ "/win32manifest:$root\app.manifest" "/out:$testExe" @compilerOptions @testReferences @testSource
 if ($LASTEXITCODE -ne 0) { throw "测试程序编译失败：$LASTEXITCODE" }
 
 # 离线回归（2026-09-27 改造，评估报告 §2）：
@@ -165,4 +186,6 @@ Write-Output ('离线测试日志： ' + $logPath)
 & (Join-Path $root 'tests\Test-ReleaseAssets.ps1')
 
 Invoke-BoundedProcess -FilePath $exe -Arguments @('--self-test') -Log (Join-Path $logDir 'selftest-process.log') -TimeoutSeconds 30
+$updateFixture = Join-Path ([IO.Path]::GetTempPath()) ('livehub-update-startup-' + [guid]::NewGuid().ToString('N'))
+& (Join-Path $root 'tests/Test-UpdateStartup.ps1') -Source $root -Launcher $exe -Workspace $updateFixture
 Write-Output '开发版编译、离线测试、自检均通过。'

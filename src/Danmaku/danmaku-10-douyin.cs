@@ -382,6 +382,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
 
     private ClientWebSocket _socket;
     private volatile bool _stopping;
+    private readonly CancellationTokenSource _roomFetchStop = new CancellationTokenSource();
     private HeartbeatAckWatch _heartbeatWatch = new HeartbeatAckWatch(5000);
 
     public DouyinDanmakuClient(string room) { _webRid = room; }
@@ -389,6 +390,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
     public void Stop()
     {
         _stopping = true;
+        _roomFetchStop.Cancel();
         try { if (_socket != null) _socket.Dispose(); } catch (Exception) { }
     }
 
@@ -448,11 +450,12 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
             _userUniqueId = "";
             _anchor = "";
             _ttwid = SavedTtwid(PlatformLogin.CookieHeaderForUri(new Uri("https://live.douyin.com/" + _webRid)));
-            LiveHub.DouyinRoom structured = LiveHub.FetchDouyinDanmakuRoom(_webRid);
+            var result = LiveHub.FetchDouyinDanmakuRoom(_webRid, _roomFetchStop.Token);
+            LiveHub.DouyinRoom structured = result.Room;
             if (structured == null || string.IsNullOrEmpty(structured.RoomId))
             {
                 if (structured != null) PlatformHealth.Record("douyin", "danmaku", "parse-error");
-                Status("抖音：未取得房间信息，将重试 IPv4 / 域名 / 代理路径；详见本地平台状态");
+                Status("抖音：未取得房间信息，" + result.FailureNote);
                 return false;
             }
             _roomId = structured.RoomId;
@@ -473,6 +476,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
         }
         catch (Exception ex)
         {
+            if (_stopping) return false;
             PlatformHealth.Record("douyin", "danmaku", PlatformHealth.Classify(ex));
             Status("抖音：取房间失败 " + Describe(ex));
             return false;

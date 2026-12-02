@@ -324,6 +324,8 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     }
 
     private readonly List<WorkbenchRoomItem> items = new List<WorkbenchRoomItem>();
+    private readonly Dictionary<string, int> indices = new Dictionary<string, int>(StringComparer.Ordinal);
+    private readonly Dictionary<string, ItemAccessibleObject> accessibleItems = new Dictionary<string, ItemAccessibleObject>(StringComparer.Ordinal);
     private readonly ToolTip stateTip = new ToolTip();
     private readonly List<ItemLayout> layouts = new List<ItemLayout>();
     private bool cards = true, arranging;
@@ -361,60 +363,116 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     }
 
     public List<WorkbenchRoomItem> Items { get { return items; } }
+    public string SelectedRoomKey { get { return RoomKey(selectedIndex); } }
+
+    private string RoomKey(int index) { return index >= 0 && index < items.Count ? items[index].Key : null; }
+
+    internal WorkbenchRoomItem Room(string key)
+    {
+        int index = FindRoom(key);
+        return index >= 0 ? items[index] : null;
+    }
+
+    internal IEnumerable<string> VisibleRoomKeys()
+    {
+        if (!Visible || layouts.Count == 0) yield break;
+        int top = -AutoScrollPosition.Y, bottom = top + ClientSize.Height;
+        int rowStride = layouts[0].Bounds.Height + Px(12);
+        int first = Math.Max(0, (top - layouts[0].Bounds.Y) / Math.Max(1, rowStride)) * columns;
+        for (int i = first; i < layouts.Count && layouts[i].Bounds.Top < bottom; i++)
+            if (layouts[i].Bounds.Bottom > top) yield return RoomKey(i);
+    }
 
     /// <summary>Height a single row of room cards needs, including the 2px inset.</summary>
     internal int CardsRowHeight { get { return Px(2) * 2 + Px(CardHeight); } }
     internal int CardsTwoRowsHeight { get { return Px(2) * 2 + Px(CardHeight) * 2 + Px(12); } }
-    public event Action<int> SelectionChanged;
-    public event Action<int, string> OpenRequested;
-    public event Action<int> ChooseRequested;
-    public event Action DeleteRequested;
+    public event Action<string> SelectionChanged;
+    public event Action<string, string> OpenRequested;
+    public event Action<string> ChooseRequested;
+    public event Action<string> DeleteRequested;
 
     public void SetItems(List<WorkbenchRoomItem> values)
     {
-        int previous = selectedIndex;
-        string selectedKey = previous >= 0 && previous < items.Count ? items[previous].Key : null;
+        string selectedKey = SelectedRoomKey;
         bool geometryChanged = values == null || values.Count != items.Count;
         if (!geometryChanged) for (int i = 0; i < items.Count; i++)
             if (values[i] == null || items[i].Key != values[i].Key) { geometryChanged = true; break; }
-        if (ReferenceEquals(values, items)) values = new List<WorkbenchRoomItem>(values);
+        if (ReferenceEquals(values, items)) return;
+        bool preload = geometryChanged;
+        if (!geometryChanged)
+            for (int i = 0; i < items.Count; i++)
+            {
+                WorkbenchRoomItem before = items[i], after = values[i];
+                bool avatar = before.AvatarUrl != after.AvatarUrl || !ReferenceEquals(before.AvatarPng, after.AvatarPng);
+                preload |= avatar;
+                if (avatar || before.Name != after.Name || before.Meta != after.Meta || before.State != after.State
+                    || before.StateHint != after.StateHint || before.Live != after.Live || before.Accent != after.Accent)
+                    InvalidateRoom(i);
+            }
         items.Clear();
         if (values != null) foreach (WorkbenchRoomItem item in values) if (item != null) items.Add(item);
-        selectedIndex = selectedKey == null ? (previous >= 0 && previous < items.Count ? previous : -1)
-            : items.FindIndex(delegate(WorkbenchRoomItem item) { return item.Key == selectedKey; });
         if (geometryChanged)
         {
+            indices.Clear();
+            for (int i = 0; i < items.Count; i++)
+                if (!string.IsNullOrEmpty(items[i].Key) && !indices.ContainsKey(items[i].Key)) indices.Add(items[i].Key, i);
+            foreach (string key in new List<string>(accessibleItems.Keys))
+                if (!indices.ContainsKey(key)) accessibleItems.Remove(key);
+            selectedIndex = FindRoom(selectedKey);
             hoverItem = pressedItem = -1; hoverAction = pressedAction = 0;
             ArrangeItems();
         }
-        else Invalidate();
         RefreshStateTip();
         // Seed once per URL; rebuilding the card list must not decode and replace
         // every avatar bitmap again (that churn repaints the whole grid).
-        foreach (WorkbenchRoomItem item in items)
-            if (item.AvatarPng != null && item.AvatarUrl != null && !Avatars.Contains(item.AvatarUrl))
-                Avatars.Put(item.AvatarUrl, item.AvatarPng);
-        PreloadAvatars();
+        if (preload)
+        {
+            foreach (WorkbenchRoomItem item in items)
+                if (item.AvatarPng != null && item.AvatarUrl != null && !Avatars.Contains(item.AvatarUrl))
+                    Avatars.Put(item.AvatarUrl, item.AvatarPng);
+            PreloadAvatars();
+        }
         UpdateAccessibleDescription();
         if (geometryChanged && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.Reorder, -1);
     }
 
+    internal void UpdateRoomState(string key, string state, string hint, bool live)
+    {
+        int index = FindRoom(key);
+        if (index < 0) return;
+        WorkbenchRoomItem item = items[index];
+        if (item.State == state && item.StateHint == hint && item.Live == live) return;
+        item.State = state; item.StateHint = hint; item.Live = live;
+        InvalidateRoom(index);
+        if (index == hoverItem) RefreshStateTip();
+        if (index == selectedIndex) UpdateAccessibleDescription();
+        if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.NameChange, index + 1);
+    }
+
+    private void InvalidateRoom(int index)
+    {
+        if (index < 0 || index >= layouts.Count) return;
+        Rectangle bounds = layouts[index].Bounds;
+        bounds.Offset(AutoScrollPosition);
+        Invalidate(bounds);
+    }
+
     internal void UpdateAvatar(string key, string url, byte[] png)
     {
-        bool changed = false;
-        foreach (WorkbenchRoomItem item in items)
+        int index = FindRoom(key);
+        if (index < 0) return;
+        WorkbenchRoomItem item = items[index];
+        bool changed = url != null && item.AvatarUrl != url;
+        if (changed) item.AvatarUrl = url;
+        if (png != null && !ReferenceEquals(item.AvatarPng, png))
         {
-            if (item.Key != key) continue;
-            if (url != null && item.AvatarUrl != url) { item.AvatarUrl = url; changed = true; }
-            if (png != null && !ReferenceEquals(item.AvatarPng, png))
-            {
-                item.AvatarPng = png;
-                if (!Avatars.Contains(url)) Avatars.Put(url, png);
-                changed = true;
-            }
+            item.AvatarPng = png;
+            if (item.AvatarUrl != null && !Avatars.Contains(item.AvatarUrl)) Avatars.Put(item.AvatarUrl, png);
+            changed = true;
         }
         if (!changed) return;
-        PreloadAvatars(); Invalidate();
+        PreloadAvatars();
+        InvalidateRoom(index);
     }
 
     private void PreloadAvatars()
@@ -813,9 +871,10 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     private void RequestChoose(int index)
     {
         if (index < 0 || index >= items.Count) return;
+        string key = RoomKey(index);
         SelectIndex(index, false);
-        Action<int> choose = ChooseRequested;
-        if (choose != null) choose(index);
+        Action<string> choose = ChooseRequested;
+        if (choose != null) choose(key);
     }
 
     protected override void OnMouseDoubleClick(MouseEventArgs e)
@@ -855,7 +914,8 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         if (e.KeyCode == Keys.Enter) RequestOpen(selectedIndex, e.Shift ? "potplayer" : "mpv");
         else if (e.KeyCode == Keys.Delete)
         {
-            if (selectedIndex >= 0 && selectedIndex < items.Count) { Action handler = DeleteRequested; if (handler != null) handler(); }
+            Action<string> handler = DeleteRequested;
+            if (handler != null && SelectedRoomKey != null) handler(SelectedRoomKey);
         }
         else if (e.KeyCode == Keys.Home) next = 0;
         else if (e.KeyCode == Keys.End) next = items.Count - 1;
@@ -897,16 +957,33 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         if (changed)
         {
             if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.Selection, index + 1);
-            Action<int> handler = SelectionChanged; if (handler != null) handler(index);
+            Action<string> handler = SelectionChanged; if (handler != null) handler(SelectedRoomKey);
         }
     }
 
     private void RequestOpen(int index, string player)
     {
         if (!Enabled || index < 0 || index >= items.Count) return;
+        string key = RoomKey(index);
         SelectIndex(index, true);
-        Action<int, string> handler = OpenRequested;
-        if (handler != null) handler(index, player);
+        Action<string, string> handler = OpenRequested;
+        if (handler != null && FindRoom(key) >= 0) handler(key, player);
+    }
+
+    private int FindRoom(string key)
+    {
+        int index;
+        return key != null && indices.TryGetValue(key, out index) ? index : -1;
+    }
+
+    private ItemAccessibleObject AccessibleRoom(int index)
+    {
+        string key = RoomKey(index);
+        if (key == null) return null;
+        ItemAccessibleObject item;
+        if (!accessibleItems.TryGetValue(key, out item))
+            accessibleItems.Add(key, item = new ItemAccessibleObject(this, key));
+        return item;
     }
 
     private void UpdateAccessibleDescription()
@@ -944,23 +1021,45 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         internal BrowserAccessibleObject(WorkbenchRoomBrowser owner) : base(owner) { browser = owner; }
         public override int GetChildCount() { return browser.items.Count; }
         public override AccessibleObject GetChild(int index)
-        { return index >= 0 && index < browser.items.Count ? new ItemAccessibleObject(browser, index, 0) : null; }
+        { return browser.AccessibleRoom(index); }
         public override AccessibleObject GetSelected() { return GetChild(browser.selectedIndex); }
         public override AccessibleObject GetFocused() { return browser.Focused ? GetSelected() : null; }
         public override AccessibleObject HitTest(int x, int y)
         {
             if (!browser.IsHandleCreated) return null;
             int action, index = browser.HitTest(browser.PointToClient(new Point(x, y)), out action);
-            return index >= 0 ? new ItemAccessibleObject(browser, index, action) : base.HitTest(x, y);
+            var room = browser.AccessibleRoom(index);
+            return room == null ? base.HitTest(x, y) : action == 1 || action == 2 ? room.GetChild(action - 1) : room;
         }
     }
 
     private sealed class ItemAccessibleObject : AccessibleObject
     {
         private readonly WorkbenchRoomBrowser browser;
-        private readonly int index, action;
-        internal ItemAccessibleObject(WorkbenchRoomBrowser owner, int item, int command) { browser = owner; index = item; action = command; }
-        private WorkbenchRoomItem Item { get { return index >= 0 && index < browser.items.Count ? browser.items[index] : null; } }
+        private readonly string key;
+        private readonly int action;
+        private readonly ItemAccessibleObject room, mpv, potPlayer;
+
+        internal ItemAccessibleObject(WorkbenchRoomBrowser owner, string item)
+        {
+            browser = owner; key = item; room = this;
+            mpv = new ItemAccessibleObject(this, 1);
+            potPlayer = new ItemAccessibleObject(this, 2);
+        }
+
+        private ItemAccessibleObject(ItemAccessibleObject parent, int command)
+        { browser = parent.browser; key = parent.key; room = parent; action = command; }
+
+        private int Index
+        {
+            get
+            {
+                ItemAccessibleObject current;
+                return browser.accessibleItems.TryGetValue(key, out current) && ReferenceEquals(current, room)
+                    ? browser.FindRoom(key) : -1;
+            }
+        }
+        private WorkbenchRoomItem Item { get { int index = Index; return index >= 0 ? browser.items[index] : null; } }
         public override string Name
         {
             get { WorkbenchRoomItem item = Item; return item == null ? "" : action == 0 ? (item.Name ?? "") + "，房间 " + (item.Room ?? "") + "，" + (item.State ?? "") : (action == 1 ? "用 mpv 打开 " : "用 PotPlayer 打开 ") + (item.Name ?? ""); }
@@ -968,42 +1067,50 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         }
         public override string Value { get { WorkbenchRoomItem item = Item; return item == null ? "" : item.Meta ?? ""; } set { } }
         public override AccessibleRole Role { get { return action == 0 ? AccessibleRole.ListItem : AccessibleRole.PushButton; } }
-        public override Rectangle Bounds { get { return browser.AccessibleBounds(index, action); } }
-        public override AccessibleObject Parent { get { return action == 0 ? browser.AccessibilityObject : new ItemAccessibleObject(browser, index, 0); } }
+        public override Rectangle Bounds { get { return browser.AccessibleBounds(Index, action); } }
+        public override AccessibleObject Parent { get { return action == 0 ? browser.AccessibilityObject : room; } }
         public override string DefaultAction { get { return action == 2 ? "用 PotPlayer 打开" : "用 mpv 打开"; } }
         public override AccessibleStates State
         {
             get
             {
-                AccessibleStates state = AccessibleStates.Selectable | AccessibleStates.Focusable;
+                int index = Index;
+                if (index < 0) return AccessibleStates.Invisible | AccessibleStates.Offscreen | AccessibleStates.Unavailable;
+                AccessibleStates state = action == 0 ? AccessibleStates.Selectable | AccessibleStates.Focusable : AccessibleStates.None;
                 if (!browser.Enabled) state |= AccessibleStates.Unavailable;
-                if (browser.selectedIndex == index) state |= AccessibleStates.Selected;
-                if (browser.Focused && browser.selectedIndex == index) state |= AccessibleStates.Focused;
+                if (action == 0 && browser.selectedIndex == index) state |= AccessibleStates.Selected;
+                if (action == 0 && browser.Focused && browser.selectedIndex == index) state |= AccessibleStates.Focused;
                 if (!browser.Visible) state |= AccessibleStates.Invisible;
                 if (!browser.IsHandleCreated || !browser.RectangleToScreen(browser.ClientRectangle).IntersectsWith(Bounds)) state |= AccessibleStates.Offscreen;
                 return state;
             }
         }
-        public override int GetChildCount() { return action == 0 ? 2 : 0; }
+        public override int GetChildCount() { return action == 0 && Index >= 0 ? 2 : 0; }
         public override AccessibleObject GetChild(int child)
-        { return action == 0 && child >= 0 && child < 2 ? new ItemAccessibleObject(browser, index, child + 1) : null; }
+        { return GetChildCount() == 2 ? child == 0 ? mpv : child == 1 ? potPlayer : null : null; }
         public override void Select(AccessibleSelection flags)
-        { if (Item != null) { if ((flags & AccessibleSelection.TakeFocus) != 0) browser.Focus(); browser.SelectIndex(index, true); } }
-        public override void DoDefaultAction() { browser.RequestOpen(index, action == 2 ? "potplayer" : "mpv"); }
+        {
+            if (Index < 0 || !browser.Enabled) return;
+            if ((flags & AccessibleSelection.TakeFocus) != 0) browser.Focus();
+            browser.SelectIndex(Index, true);
+        }
+        public override void DoDefaultAction() { browser.RequestOpen(Index, action == 2 ? "potplayer" : "mpv"); }
         public override AccessibleObject Navigate(AccessibleNavigation direction)
         {
+            int index = Index;
+            if (index < 0) return null;
             if (action == 0)
             {
                 if (direction == AccessibleNavigation.FirstChild) return GetChild(0);
                 if (direction == AccessibleNavigation.LastChild) return GetChild(1);
                 int next = direction == AccessibleNavigation.Next || direction == AccessibleNavigation.Down ? index + 1
                     : direction == AccessibleNavigation.Previous || direction == AccessibleNavigation.Up ? index - 1 : -1;
-                if (next >= 0 && next < browser.items.Count) return new ItemAccessibleObject(browser, next, 0);
+                return browser.AccessibleRoom(next);
             }
             else if ((direction == AccessibleNavigation.Next || direction == AccessibleNavigation.Right) && action == 1)
-                return new ItemAccessibleObject(browser, index, 2);
+                return room.potPlayer;
             else if ((direction == AccessibleNavigation.Previous || direction == AccessibleNavigation.Left) && action == 2)
-                return new ItemAccessibleObject(browser, index, 1);
+                return room.mpv;
             return null;
         }
     }
@@ -1349,6 +1456,8 @@ internal sealed class TrafficDot : Control
     }
     protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { OnClick(EventArgs.Empty); e.Handled = e.SuppressKeyPress = true; }
@@ -1362,12 +1471,14 @@ internal sealed class TrafficDot : Control
         Color fill = kind == "close" ? Color.FromArgb(0xFF, 0x5F, 0x57)
             : kind == "max" ? Color.FromArgb(0x28, 0xC8, 0x40)
             : Color.FromArgb(0xFE, 0xBC, 0x2E);
-        if (hot) fill = WorkbenchPalette.Blend(fill, Color.White, .16f);
+        if (ModernTheme.HighContrast) fill = SystemColors.Highlight;
+        else if (hot) fill = WorkbenchPalette.Blend(fill, Color.White, .16f);
+        Color foreground = ModernTheme.HighContrast ? SystemColors.HighlightText : Color.FromArgb(0x36, 0x26, 0x20);
         int size = Math.Min(DpiLayout.S(this, 18), Math.Min(Width, Height) - DpiLayout.S(this, 2));
         if (size < 4) return;
         Rectangle circle = new Rectangle((Width - size) / 2, (Height - size) / 2, size, size);
         using (SolidBrush brush = new SolidBrush(fill)) g.FillEllipse(brush, circle);
-        using (Pen pen = new Pen(Color.FromArgb(0x36, 0x26, 0x20), Math.Max(1f, 1.4f * DpiLayout.For(this))))
+        using (Pen pen = new Pen(foreground, Math.Max(1f, 1.4f * DpiLayout.For(this))))
         {
             Rectangle glyph = new Rectangle((Width - DpiLayout.S(this, 8)) / 2, (Height - DpiLayout.S(this, 8)) / 2,
                 DpiLayout.S(this, 8), DpiLayout.S(this, 8));
@@ -1389,5 +1500,6 @@ internal sealed class TrafficDot : Control
             }
             else g.DrawLine(pen, glyph.Left, glyph.Top + glyph.Height / 2, glyph.Right, glyph.Top + glyph.Height / 2);
         }
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(circle, 2, 2));
     }
 }

@@ -119,12 +119,24 @@ internal static partial class HardeningTests
         {
             hub = Assembly.LoadFrom(args[1]).GetType("LiveHub", true);
             string kind = args[2], path = args[3], room = args[4];
-            hub.GetField(kind == "favorites" ? "Favorites" : "History", Flags).SetValue(null, path);
-            object snapshot = Call(kind == "favorites" ? "LoadFavorites" : "LoadHistory");
+            object snapshot = null;
+            if (kind == "tools") hub.GetField("PathConfigFile", ReviewStatic).SetValue(null, path);
+            else
+            {
+                hub.GetField(kind == "favorites" ? "Favorites" : "History", Flags).SetValue(null, path);
+                snapshot = Call(kind == "favorites" ? "LoadFavorites" : "LoadHistory");
+            }
             File.WriteAllText(args[5], "ready"); Stopwatch clock = Stopwatch.StartNew();
             while (!File.Exists(args[6]) && clock.ElapsedMilliseconds < 10000) Thread.Sleep(10);
             if (!File.Exists(args[6])) return 2;
-            if (kind == "favorites")
+            if (kind == "tools")
+            {
+                string player = Path.Combine(Path.GetDirectoryName(path), room + ".exe");
+                File.WriteAllBytes(player, new byte[0]);
+                if (!(bool)hub.GetMethod("SaveToolPath", ReviewStatic).Invoke(null,
+                    new object[] { room == "101" ? "mpv" : "potplayer", player, null })) return 3;
+            }
+            else if (kind == "favorites")
             {
                 ((List<KeyValuePair<string, string>>)snapshot).Add(new KeyValuePair<string, string>(room, "bili:" + room));
                 Call("SaveFavorites", snapshot);
@@ -144,10 +156,10 @@ internal static partial class HardeningTests
         string dir = ReviewDirectory();
         try
         {
-            foreach (string kind in new[] { "favorites", "history" })
+            foreach (string kind in new[] { "favorites", "history", "tools" })
             {
                 string path = Path.Combine(dir, kind + ".json"), go = Path.Combine(dir, kind + ".go");
-                File.WriteAllText(path, kind == "favorites" ? "[]" : "{}");
+                File.WriteAllText(path, kind == "favorites" ? "[]" : kind == "tools" ? "{\"other\":true}" : "{}");
                 string readyA = path + ".a", readyB = path + ".b";
                 string common = "--persistence-writer " + (string)Call("QuoteWindowsArg", launcher) + " " + kind
                     + " " + (string)Call("QuoteWindowsArg", path);
@@ -164,6 +176,9 @@ internal static partial class HardeningTests
                 }
                 string json = File.ReadAllText(path);
                 Check(json.Contains("101") && json.Contains("102"), kind + " 并发保存保留双方记录");
+                if (kind == "tools")
+                    Check(json.Contains("\"mpv\"") && json.Contains("\"potplayer\"") && json.Contains("\"other\":true"),
+                        "跨进程播放器路径保存保留双方字段及未知键");
             }
         }
         finally { Directory.Delete(dir, true); }

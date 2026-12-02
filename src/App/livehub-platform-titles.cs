@@ -54,12 +54,10 @@ internal static partial class LiveHub
             request.ReadWriteTimeout = 4000;
             request.Proxy = null;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            {
-                return ParseDouyuPlaybackTitle(reader.ReadToEnd(), "斗鱼直播 " + room);
-            }
+            string title = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes);
+            return ParseDouyuPlaybackTitle(title, "斗鱼直播 " + room);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception) { }
         return CreatePlaybackTitleInfo("斗鱼直播 " + room, null);
     }
@@ -85,15 +83,13 @@ internal static partial class LiveHub
             request.ReadWriteTimeout = 4000;
             request.Proxy = null;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            {
-                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                object dataValue;
-                var data = root != null && root.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
-                return Field(data, "title");
-            }
+            string json = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes);
+            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            object dataValue;
+            var data = root != null && root.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
+            return Field(data, "title");
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception)
         {
             return null;

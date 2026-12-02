@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Diagnostics;
 using System.Windows.Forms;
 
 internal static partial class HardeningTests
@@ -9,6 +11,14 @@ internal static partial class HardeningTests
     private static void RegisterWorkbenchSettingsCases()
     {
         TestRunner.Add("工作台设置", "完整弹幕选项与跨页保存不覆盖最新偏好", TestWorkbenchSettingsMerge);
+    }
+
+    private static bool WaitWorkbenchSettingsSave(Control page)
+    {
+        var saving = (Task<bool>)page.GetType().GetMethod("SaveChanges", ReviewInstance).Invoke(page, new object[] { false });
+        var clock = Stopwatch.StartNew();
+        while (!saving.IsCompleted && clock.ElapsedMilliseconds < 7500) { Application.DoEvents(); Thread.Sleep(10); }
+        return saving.IsCompleted && saving.GetAwaiter().GetResult();
     }
 
     private static void TestWorkbenchSettingsMerge()
@@ -42,7 +52,7 @@ internal static partial class HardeningTests
                     object latest = configType.GetMethod("Load", ReviewStatic).Invoke(null, new object[] { configPath });
                     configType.GetField("ScMode").SetValue(latest, "badge"); configType.GetField("MpvQuality").SetValue(latest, "high");
                     Check((bool)configType.GetMethod("Save", ReviewInstance).Invoke(latest, new object[] { configPath }), "合成首页偏好修改已保存");
-                    Check((bool)page.GetType().GetMethod("SaveChanges", ReviewInstance).Invoke(page, new object[] { false }), "工作台设置可保存");
+                    Check(WaitWorkbenchSettingsSave(page), "工作台设置可保存");
                     object result = configType.GetMethod("Load", ReviewStatic).Invoke(null, new object[] { configPath });
                     Check((int)configType.GetField("FontScalePercent").GetValue(result) == 130, "保存本页实际修改的字号");
                     Check((string)configType.GetField("ScMode").GetValue(result) == "badge", "未编辑的SC保留首页最新值");

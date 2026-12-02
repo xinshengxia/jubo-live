@@ -26,22 +26,29 @@ try {
     $env:NUGET_PACKAGES = Join-Path $Workspace 'nuget-packages'
     $emptySource = Join-Path $Workspace 'empty-nuget-source'
     New-Item -ItemType Directory -Force -Path $env:TEMP, $emptySource | Out-Null
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'clone' -Encoding ascii
     & git clone --quiet --no-local $Repo $checkout
     if ($LASTEXITCODE -ne 0) { throw 'Git 克隆失败' }
     $head = (& git -C $checkout rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[a-f0-9]{40}$') { throw '无法取得检出 commit' }
     foreach ($layout in @($legacy, $sdk)) { & (Join-Path $checkout 'tools\New-OfflineLayout.ps1') -Source $checkout -Destination $layout -ToolsOnly }
     $legacyExe = Join-Path $legacy '看直播-mpv.exe'
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'legacy' -Encoding ascii
     $legacyArguments = @('-NoProfile','-File',(Join-Path $checkout 'Build-Hardened.ps1'),'-Out',$legacyExe,'-Report',(Join-Path $Workspace 'legacy-tests.json'))
     if ($Headless) { $legacyArguments += '-Headless' }
     Invoke-BoundedProcess -FilePath 'pwsh' -Arguments $legacyArguments -Log (Join-Path $Workspace 'legacy-build.log') -TimeoutSeconds 360
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'sdk-build' -Encoding ascii
     Invoke-BoundedProcess -FilePath 'dotnet' -Arguments @('build',(Join-Path $checkout 'live-hub.csproj'),'-c','Release',"-p:OutputPath=$sdk\",'-p:AppendTargetFrameworkToOutputPath=false',"-p:RestoreSources=$emptySource") -Log (Join-Path $Workspace 'sdk-build.log') -TimeoutSeconds 180
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'sdk-tests' -Encoding ascii
     $sdkExe = Join-Path $sdk '看直播-mpv.exe'
     $sdkArguments = @('--exe',$sdkExe,'--src',$checkout,'--report',(Join-Path $Workspace 'sdk-tests.json'))
     if ($Headless) { $sdkArguments += '--headless' }
     Invoke-BoundedProcess -FilePath (Join-Path $legacy 'tests\HardeningTests.exe') -Arguments $sdkArguments -Log (Join-Path $Workspace 'sdk-tests.log') -TimeoutSeconds 300
     Invoke-BoundedProcess -FilePath $sdkExe -Arguments @('--self-test') -Log (Join-Path $Workspace 'sdk-selftest.log') -TimeoutSeconds 30
+    & (Join-Path $checkout 'tests/Test-UpdateStartup.ps1') -Source $checkout -Launcher $sdkExe -Workspace (Join-Path $Workspace 'sdk-update-startup')
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'privacy' -Encoding ascii
     & (Join-Path $checkout 'tests/Test-PublishPrivacy.ps1') -Source $checkout -Workspace (Join-Path $Workspace 'privacy-cases')
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'evidence' -Encoding ascii
     $legacyVersion = (Get-Item -LiteralPath $legacyExe).VersionInfo.ProductVersion
     $sdkVersion = (Get-Item -LiteralPath $sdkExe).VersionInfo.ProductVersion
     if ($legacyVersion -ne $sdkVersion -or $legacyVersion -match 'dirty|nogit' -or -not $legacyVersion.Contains($head.Substring(0,12))) { throw '两条路径的版本不匹配或来源不可追踪' }
@@ -61,6 +68,7 @@ try {
         Write-Output ('TEST-RESULT ' + $path + ' ' + ($result.totals | ConvertTo-Json -Compress))
         foreach ($case in $result.tests | Where-Object status -EQ 'skipped') { Write-Output ('UNVERIFIED ' + $case.name + ': ' + $case.message) }
     }
+    Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'passed' -Encoding ascii
     Write-Output "两条干净构建和离线回归通过。commit=$head BUILD=$legacyVersion"
     Write-Output "证据目录：$Workspace"
 } finally {

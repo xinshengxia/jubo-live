@@ -23,6 +23,9 @@ if ($Mode -ne 'Native') {
     $recoveryOptions = 'recovery_source=' + (Mpv-Value (Join-Path $source 'live-resync.lua')) + ',recovery_directory=' + (Mpv-Value $Workspace)
     Invoke-TestMpv -PlayerArgs @('--no-config','--load-scripts=no','--idle=yes','--vo=null','--ao=null','--osc=no',"--script=$PSScriptRoot\resync-tests.lua","--script-opts=$recoveryOptions") -Log (Join-Path $Workspace 'recovery-unit.log')
     Get-Content -LiteralPath (Join-Path $Workspace 'recovery-unit.log') -Encoding UTF8
+    $candidateOptions = 'candidates_source=' + (Mpv-Value (Join-Path $source 'assets/playback/bili-native.lua'))
+    Invoke-TestMpv -PlayerArgs @('--no-config','--load-scripts=no','--idle=yes','--vo=null','--ao=null','--osc=no',"--script=$PSScriptRoot\bili-native-tests.lua","--script-opts=$candidateOptions") -Log (Join-Path $Workspace 'bili-candidate-unit.log')
+    Get-Content -LiteralPath (Join-Path $Workspace 'bili-candidate-unit.log') -Encoding UTF8
 }
 if ($Mode -ne 'Unit') {
     $probe = @'

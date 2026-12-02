@@ -7,7 +7,10 @@ function Write-AtomicText([string]$path,[string]$value) {
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))|Out-Null
     $temp=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     try {
-        [IO.File]::WriteAllText($temp,$value,[Text.UTF8Encoding]::new($false))
+        $bytes=[Text.Encoding]::UTF8.GetBytes($value)
+        $stream=[IO.File]::Open($temp,'CreateNew','Write','None')
+        try { $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true) }
+        finally { $stream.Dispose() }
         if([IO.File]::Exists($path)){[IO.File]::Replace($temp,$path,[System.Management.Automation.Language.NullString]::Value)}
         else {try{[IO.File]::Move($temp,$path)}catch [IO.IOException]{if(![IO.File]::Exists($path)){throw};[IO.File]::Replace($temp,$path,[System.Management.Automation.Language.NullString]::Value)}}
     } finally {if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}

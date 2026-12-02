@@ -55,6 +55,7 @@ internal static partial class LiveHub
     private static LaunchPlan ResolvePlan(Target target, string player, bool allowNetwork, bool allowSideEffects)
     {
         // 会话号在这里兜底生成：中转 URL 拿它当令牌，状态文件也按它命名，必须早于任何拼串
+        CurrentPlaybackCancellation.ThrowIfCancellationRequested();
         if (target.SessionId == null) target.SessionId = NewSessionId();
         if (allowNetwork)
         {
@@ -81,6 +82,7 @@ internal static partial class LiveHub
     // 唯一做副作用的地方：起中转 → 等 READY 拿到实际端口 → 回填 → 返回播放器启动信息
     private static ProcessStartInfo Launch(LaunchPlan plan)
     {
+        CurrentPlaybackCancellation.ThrowIfCancellationRequested();
         string arguments = plan.Arguments;
         if (!File.Exists(plan.FileName) || !LooksLikeExecutable(plan.FileName))
         {
@@ -116,7 +118,11 @@ internal static partial class LiveHub
                 arguments = QuoteWindowsArg("--config-dir=" + directory) + " " + arguments;
             }
         }
-        else if (style.CustomPotPlayerStyle) executable = PrepareStyledPotPlayer(executable);
+        else if (style.CustomPotPlayerStyle)
+        {
+            string prepared = TryCachedPotPlayer(executable, plan.Target);
+            if (prepared != null) executable = prepared;
+        }
         if (plan.NeedsRelay)
         {
             int port = StartRelay(plan.Target);
@@ -141,18 +147,33 @@ internal static partial class LiveHub
         return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "player-styles");
     }
 
-    private static string PrepareStyledPotPlayer(string player)
+    private static string TryCachedPotPlayer(string player, Target target)
+    {
+        try
+        {
+            string cached = PrepareStyledPotPlayer(player, true);
+            if (cached != null) return cached;
+            target.PotStylePreparationPlayer = player;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) { Diagnostics.Report("读取 Fluent Glass 缓存", ex); }
+        target.PotStyleNotice = "Fluent Glass 尚未就绪，本次沿用播放器外观。";
+        return null;
+    }
+
+    private static string PrepareStyledPotPlayer(string player, bool cacheOnly)
     {
         string script = Path.Combine(PlayerStyleDirectory(), "Prepare-PotPlayer.ps1");
         if (!File.Exists(script)) throw new FileNotFoundException("缺少 Fluent Glass 生成器。", script);
         string shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         int exit; bool truncated;
         var prepare = new ProcessStartInfo(shell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
-            + QuoteWindowsArg(script) + " -Player " + QuoteWindowsArg(player));
+            + QuoteWindowsArg(script) + " -Player " + QuoteWindowsArg(player) + (cacheOnly ? " -CacheOnly" : ""));
         // When launched from pwsh, its inherited module path can hide Windows PowerShell's Get-FileHash.
         prepare.EnvironmentVariables["PSModulePath"] = Path.Combine(Path.GetDirectoryName(shell), "Modules")
             + ";" + Environment.GetEnvironmentVariable("PSModulePath");
-        string path = CaptureProcessOutput(prepare, 660000, 8192, out exit, out truncated).Trim();
+        string path = CaptureProcessOutput(prepare, cacheOnly ? 3000 : 660000, 8192, out exit, out truncated).Trim();
+        if (cacheOnly && exit == 3) return null;
         if (exit != 0 || truncated || !Path.IsPathRooted(path) || !File.Exists(path))
             throw new InvalidOperationException("Fluent Glass 准备失败。请检查 64 位 PotPlayer、默认皮肤及 Python 3.10+，或切回沿用播放器设置。");
         return path;
@@ -196,6 +217,16 @@ internal static partial class LiveHub
         return quality == "high" || quality == "smooth" ? quality : "best";
     }
 
+    private static string SessionQualityLabel(Target target)
+    {
+        string requested = target.Quality == "smooth" ? "流畅" : target.Quality == "high" ? "高清" : "原画";
+        int actual = target.ActualBiliQuality;
+        if (actual <= 0) return "请求" + requested;
+        string quality = actual == 80 ? "流畅" : actual == 150 ? "高清" : actual == 250 ? "超清"
+            : actual == 400 ? "蓝光" : actual == 10000 ? "原画" : "qn " + actual.ToString(CultureInfo.InvariantCulture);
+        return quality + "（请求" + requested + "）";
+    }
+
     private static string MpvBufferArgs(Target target)
     {
         // ── 播放稳定性（2026-09-25 实测后补）────────────────────────────────────
@@ -220,7 +251,7 @@ internal static partial class LiveHub
         // 读失败就按关处理 —— 画质设置读不到不该让播放起不来。
         try
         {
-            string quality = DanmakuHost.LoadOrCreateConfig().MpvQuality;
+            string quality = DanmakuConfig.Load(DanmakuHost.ConfigPath()).MpvQuality;
             if (quality == "light")
                 common += " --scale-antiring=0.7";                       // GPU 平均几乎不涨
             else if (quality == "high")
@@ -447,7 +478,8 @@ internal static partial class LiveHub
         string url = BuildPotPlayerTitle(target, plan, allowSideEffects, out title, out probeUnused);
         if (url == null || url.Length == 0)
             throw new InvalidOperationException("没解析出 " + PlatformName(target.Platform) + " 的直播地址");
-        plan.Arguments = "/new " + QuoteWindowsArg(url) + " /title=" + QuoteWindowsArg(SafeTitle(title));
+        target.PotPlaybackTitle = SafeTitle(title);
+        plan.Arguments = PotPlayerArguments(url, target.PotPlaybackTitle);
         return plan;
     }
 
@@ -461,9 +493,16 @@ internal static partial class LiveHub
         string douyinProbe = null;   // 抖音：本次解析出的上游地址，直接拿它当画质探针，省一次抓页面
         if (target.Platform == "bili")
         {
-            url = TryBiliPlaybackUrl(target.Room, target.Quality, Cookie, target.RelayBiliFlv);
-            if (target.RelayBiliFlv && url != null) plan.NeedsRelay = true;
-            else if (target.RelayBiliFlv) url = TryBiliPlaybackUrl(target.Room, target.Quality, Cookie);
+            List<BiliStreamCandidate> bili = TryBiliPlaybackCandidates(target.Room, target.Quality, Cookie, target.RelayBiliFlv);
+            if (target.RelayBiliFlv && bili.Count != 0) plan.NeedsRelay = true;
+            else if (target.RelayBiliFlv) bili = TryBiliPlaybackCandidates(target.Room, target.Quality, Cookie);
+            BiliStreamCandidate first = bili.Count == 0 ? null : bili[0];
+            url = first == null ? null : first.Url;
+            if (first != null && !plan.NeedsRelay)
+            {
+                target.ActualBiliQuality = first.Quality;
+                if (allowSideEffects) target.PotBiliCandidates = SameQualityPotCandidates(bili);
+            }
             if (url == null)
             {
                 if (!File.Exists(YtDlp)) throw new FileNotFoundException("B站接口未返回可播地址，请检查房态或配置 yt-dlp 备用解析器。", YtDlp);
@@ -497,6 +536,12 @@ internal static partial class LiveHub
         }
         // 画质从「上游真实地址」读：斗鱼走中转时，本地地址是启动器自己的服务，元数据一样（原样转发），
         // 但为了不和播放抢连接，这里单独解析一个上游地址来探测。
+        if (allowSideEffects)
+        {
+            title = baseTitle;
+            probeUrl = null;
+            return target.Platform == "bili" && plan.NeedsRelay ? RelayUrl(target, RelayPortToken) : url;
+        }
         int douyuKbps = 0;
         string streamProbe = target.Platform == "douyu" ? ResolveDouyuUrl(target.Room, target.Quality, out douyuKbps)
             : target.Platform == "huya" ? ResolveHuyaUrl(target)
@@ -633,6 +678,7 @@ internal static partial class LiveHub
             request.ReadWriteTimeout = 5000;
             request.Proxy = null;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+            using (ObservePlaybackRequest(request))
             using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
             using (Stream stream = response.GetResponseStream())
             {

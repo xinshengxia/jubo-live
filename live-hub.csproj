@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- 2026-09-20：可选的第二条构建路径（给 IDE / 增量编译 / Roslyn 用）。
-       正式发行仍然走 Build-Hardened.ps1（legacy csc），两条路径产出同一个 exe。
-       本机没有 net48 的参考程序集（没装 VS/Build Tools），所以用 FrameworkPathOverride
-       直接指向已安装的 .NET Framework，**不需要联网还原 NuGet**。
-       dotnet build -c Release  →  bin\Release\net48\看直播-mpv.exe -->
+  <!-- SDK build entry point. Install the .NET Framework 4.8 Developer Pack or set the reference root below. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
@@ -23,23 +19,18 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>none</DebugType>
     <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
-    <FrameworkPathOverride Condition="'$(FrameworkPathOverride)' == ''">$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
+    <TargetFrameworkRootPath Condition="'$(LIVEHUB_NET48_REFERENCE_ROOT)' != ''">$(LIVEHUB_NET48_REFERENCE_ROOT)</TargetFrameworkRootPath>
+    <FrameworkPathOverride Condition="'$(LIVEHUB_NET48_REFERENCE_ROOT)' != '' and '$(FrameworkPathOverride)' == ''">$(LIVEHUB_NET48_REFERENCE_ROOT)\.NETFramework\v4.8</FrameworkPathOverride>
+    <LangVersion>5</LangVersion>
     <NoWarn>$(NoWarn);CS0618</NoWarn>
   </PropertyGroup>
 
-  <!-- 2026-09-25：单文件约束解除后，弹幕/SC 的分片源码直接参与编译。
-       它们和启动器互相引用（启动器调 DanmakuClientFactory，分片调 LiveHub.RuntimeDir），
-       所以必须在同一编译单元里 —— 原来的做法是把它们生成拼进 live-hub-v2.cs。 -->
   <ItemGroup>
-    <Compile Include="live-hub-v2.cs" />
-    <Compile Include="src\Danmaku\*.cs" />
-    <!-- 2026-09-27：partial 拆分出来的另一半（路径与配置解析） -->
-    <Compile Include="src\App\*.cs" />
-    <!-- 2026-11-07：B站弹幕 ver=3（brotli）解码子集 + 本地封层，见 src\Brotli\README.md -->
-    <Compile Include="src\Brotli\*.cs" />
+    <Compile Include="live-hub-v2.cs;src\*\*.cs" />
   </ItemGroup>
 
   <ItemGroup>
+    <Reference Include="Accessibility" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Web.Extensions" />

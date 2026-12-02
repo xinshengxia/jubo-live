@@ -264,8 +264,45 @@ internal static partial class HardeningTests
             }
             Control statusCancel = WorkbenchFind(form, "workbenchStatusCancel");
             Check(WorkbenchIsButton(statusCancel) && statusCancel.Text == "取消启动"
-                && WorkbenchInside(statusCancel, "workbenchFooter"),
-                "工作台：非收藏页也保留页内取消启动入口");
+                && WorkbenchInside(statusCancel, "workbenchFooter") && !WorkbenchActive(statusCancel),
+                "工作台：空闲时保留页内取消启动入口但不显示");
+            Type launcher = form.Tag.GetType();
+            FieldInfo preparation = launcher.GetField("potStylePreparation", ReviewInstance);
+            FieldInfo currentLaunch = launcher.GetField("currentLaunch", ReviewInstance);
+            Control localCancel = WorkbenchField(form, "cancelLaunch");
+            MethodInfo click = typeof(Control).GetMethod("OnClick", ReviewInstance);
+            using (var preparing = new CancellationTokenSource())
+            using (var launching = new CancellationTokenSource())
+            {
+                try
+                {
+                    preparation.SetValue(form.Tag, preparing);
+                    WorkbenchShowPage(form, "recent");
+                    Check(WorkbenchActive(statusCancel) && statusCancel.Enabled && statusCancel.Text == "取消外观准备"
+                        && WorkbenchField(form, "status").Right <= statusCancel.Left,
+                        "工作台：后台外观准备显示独立取消入口，状态文字保留空间");
+                    currentLaunch.SetValue(form.Tag, launching);
+                    localCancel.Enabled = true;
+                    WorkbenchShowPage(form, "recent");
+                    Check(WorkbenchActive(statusCancel) && statusCancel.Enabled && statusCancel.Text == "取消启动",
+                        "工作台：同时有启动与外观准备时，状态栏优先提供取消启动");
+                    click.Invoke(statusCancel, new object[] { EventArgs.Empty });
+                    Check(launching.IsCancellationRequested && !preparing.IsCancellationRequested && !statusCancel.Enabled,
+                        "工作台：取消启动只取消播放器启动");
+                    currentLaunch.SetValue(form.Tag, null);
+                    WorkbenchShowPage(form, "favorites");
+                    Check(WorkbenchActive(statusCancel) && statusCancel.Enabled && statusCancel.Text == "取消外观准备",
+                        "工作台：切回收藏页仍能取消后台外观准备");
+                    click.Invoke(statusCancel, new object[] { EventArgs.Empty });
+                    Check(preparing.IsCancellationRequested && !statusCancel.Enabled,
+                        "工作台：取消外观准备将请求传给后台任务");
+                }
+                finally
+                {
+                    currentLaunch.SetValue(form.Tag, null);
+                    preparation.SetValue(form.Tag, null);
+                }
+            }
             WorkbenchShowPage(form, "sessions");
             Control sessionControl = WorkbenchFind(form, "workbenchSessions");
             Check(sessionControl != null && WorkbenchInside(sessionControl, "workbenchPage_sessions"),

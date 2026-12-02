@@ -17,6 +17,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO.Compression;
+using System.Linq;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -182,48 +183,55 @@ internal static partial class LiveHub
 
     private static List<KeyValuePair<string, string>> LoadFavoritesCore(bool strict)
     {
-        if (File.Exists(Favorites))
+        try
         {
-            try
+            string json;
+            try { json = File.ReadAllText(Favorites, Encoding.UTF8); }
+            catch (FileNotFoundException) { return new FavoriteSnapshot(new List<KeyValuePair<string, string>>()); }
+            catch (DirectoryNotFoundException) { return new FavoriteSnapshot(new List<KeyValuePair<string, string>>()); }
+            var result = new List<KeyValuePair<string, string>>();
+            var serializer = new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes };
+            if (json.TrimStart().StartsWith("["))
             {
-                string json = File.ReadAllText(Favorites, Encoding.UTF8);
-                var result = new List<KeyValuePair<string, string>>();
-                var serializer = new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes };
-                if (json.TrimStart().StartsWith("["))
+                var entries = serializer.Deserialize<List<Dictionary<string, string>>>(json);
+                if (entries == null) throw new InvalidDataException("收藏文件内容为空");
+                foreach (var entry in entries)
                 {
-                    var entries = serializer.Deserialize<List<Dictionary<string, string>>>(json);
-                    if (strict && entries == null) throw new InvalidDataException("收藏文件内容为空");
-                    if (entries != null)
-                        foreach (var entry in entries)
-                        {
-                            string name, room;
-                            if (entry != null && entry.TryGetValue("name", out name) && entry.TryGetValue("room", out room)
-                                && !string.IsNullOrWhiteSpace(name) && Parse(room, "bili") != null)
-                                result.Add(new KeyValuePair<string, string>(name, room));
-                        }
+                    string name, room;
+                    if (entry != null && entry.TryGetValue("name", out name) && entry.TryGetValue("room", out room)
+                        && !string.IsNullOrWhiteSpace(name) && Parse(room, "bili") != null)
+                        result.Add(new KeyValuePair<string, string>(name, room));
                 }
-                else
-                {
-                    // 旧文件为 {收藏名: 房间号}，读取后首次保存自动迁移成列表。
-                    var data = serializer.Deserialize<Dictionary<string, string>>(json);
-                    if (strict && data == null) throw new InvalidDataException("收藏文件内容为空");
-                    if (data != null)
-                        foreach (var entry in data)
-                            if (Parse(entry.Value, "bili") != null) result.Add(entry);
-                }
-                return new FavoriteSnapshot(result);
             }
-            catch (Exception ex)
+            else
             {
-                if (strict) throw;
-                MessageBox.Show("收藏文件无法读取：\n" + ex.Message, "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return new FavoriteSnapshot(new List<KeyValuePair<string, string>>());
+                // 旧文件为 {收藏名: 房间号}，读取后首次保存自动迁移成列表。
+                var data = serializer.Deserialize<Dictionary<string, string>>(json);
+                if (data == null) throw new InvalidDataException("收藏文件内容为空");
+                foreach (var entry in data)
+                    if (Parse(entry.Value, "bili") != null) result.Add(entry);
             }
+            return new FavoriteSnapshot(result);
         }
-        // 没有收藏文件 = 全新安装：**给空的**（2026-10-16 改）。
-        // 原来这里塞了两条开发期示例（德云色 7777 / LPL赛事 6），发到公开包就成了
-        // 「作者预置的收藏」——用户第一次打开看到的应该是自己的空列表。
-        return new FavoriteSnapshot(new List<KeyValuePair<string, string>>());
+        catch (Exception ex)
+        {
+            if (strict) throw;
+            MessageBox.Show("收藏文件无法读取：\n" + ex.Message, "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return new FavoriteSnapshot(new List<KeyValuePair<string, string>>());
+        }
+    }
+
+    private static int ExportFavoritesFile(string path)
+    {
+        string destination = Path.GetFullPath(path);
+        foreach (string active in new[] { Favorites, History, PathConfigFile, DanmakuHost.ConfigPath() })
+            if (!string.IsNullOrEmpty(active) && string.Equals(Path.GetFullPath(active), destination, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("请选择独立的备份文件，避免覆盖应用正在使用的数据文件。");
+        List<KeyValuePair<string, string>> snapshot = null;
+        WithDataWriteLock(Favorites, delegate { snapshot = LoadFavoritesCore(true); });
+        if (snapshot.Count == 0) throw new InvalidDataException("没有可导出的收藏。");
+        AtomicWriteAllText(destination, ExportFavoritesJson(snapshot));
+        return snapshot.Count;
     }
 
     private static void SaveFavorites(List<KeyValuePair<string, string>> favorites)
@@ -293,6 +301,8 @@ internal static partial class LiveHub
     // 读取失败的快照可以记录本次播放，但不能在文件恢复可写后覆盖未读出的原历史。
     private sealed class UnreadableHistory : Dictionary<string, List<HistoryEntry>> { }
     private const string HistoryReadFailureMessage = "历史读取失败，本次启动不保存历史；请解除占用或修复文件后重启";
+    private static readonly string HistoryWriterId = Guid.NewGuid().ToString("N");
+    private static long historySequence;
 
     private static string ReadHistoryText()
     {
@@ -322,10 +332,11 @@ internal static partial class LiveHub
                             if (entry == null) continue;
                             Target target = Parse(entry.Room, pair.Key);
                             if (target == null || target.Platform != pair.Key || !rooms.Add(target.Room)) continue;
-                            entries.Add(new HistoryEntry { Room = target.Room, Name = entry.Name, At = entry.At });
+                            entry.Room = target.Room;
+                            entries.Add(entry);
                             if (entries.Count >= 15) break;
                         }
-                        clean[pair.Key] = entries;
+                        clean[pair.Key] = entries.OrderBy(entry => entry, Comparer<HistoryEntry>.Create(CompareHistory)).ToList();
                     }
                     return clean;
                 }
@@ -350,7 +361,7 @@ internal static partial class LiveHub
                     {
                         HistoryEntry entry = pair.Value[i];
                         if (snapshot != null && !snapshot.ChangedRooms.Contains(pair.Key + ":" + entry.Room)) continue;
-                        AddHistory(latest, Parse(pair.Key + ":" + entry.Room, "bili"), entry.Name);
+                        UpsertHistory(latest, pair.Key, entry);
                     }
                 AtomicWriteAllText(History, new JavaScriptSerializer().Serialize(latest));
                 history.Clear(); foreach (var pair in latest) history[pair.Key] = pair.Value;
@@ -363,24 +374,61 @@ internal static partial class LiveHub
 
     private static void AddHistory(Dictionary<string, List<HistoryEntry>> history, Target target, string name)
     {
+        UpsertHistory(history, target.Platform, CreateHistoryEntry(target.Room, name, DateTime.UtcNow));
+    }
+
+    private static HistoryEntry CreateHistoryEntry(string room, string name, DateTime utcNow)
+    {
+        return new HistoryEntry
+        {
+            Room = room, Name = name, AtUtcTicks = utcNow.Ticks,
+            EventId = HistoryWriterId + Interlocked.Increment(ref historySequence).ToString("D20", CultureInfo.InvariantCulture),
+            At = utcNow.ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)
+        };
+    }
+
+    private static string HistoryTimestamp(HistoryEntry entry)
+    {
+        return HasHistoryTimestamp(entry)
+            ? new DateTime(entry.AtUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : entry.At ?? "";
+    }
+
+    private static bool HasHistoryTimestamp(HistoryEntry entry)
+    {
+        return entry.AtUtcTicks > 0 && entry.AtUtcTicks <= DateTime.MaxValue.Ticks;
+    }
+
+    // Legacy rows have no year or timezone. Equal legacy rows keep their read order.
+    private static int CompareHistory(HistoryEntry left, HistoryEntry right)
+    {
+        bool leftDated = HasHistoryTimestamp(left), rightDated = HasHistoryTimestamp(right);
+        if (!leftDated || !rightDated) return rightDated.CompareTo(leftDated);
+        int order = right.AtUtcTicks.CompareTo(left.AtUtcTicks);
+        return order != 0 ? order : string.Compare(right.EventId, left.EventId, StringComparison.Ordinal);
+    }
+
+    private static void UpsertHistory(Dictionary<string, List<HistoryEntry>> history, string platform, HistoryEntry entry)
+    {
         List<HistoryEntry> list;
-        if (!history.TryGetValue(target.Platform, out list) || list == null)
+        if (!history.TryGetValue(platform, out list) || list == null)
         {
             list = new List<HistoryEntry>();
-            history[target.Platform] = list;
+            history[platform] = list;
         }
-        for (int i = list.Count - 1; i >= 0; i--)
-            if (list[i].Room == target.Room) list.RemoveAt(i);
-        HistoryEntry entry = new HistoryEntry();
-        entry.Room = target.Room;
-        entry.Name = name;
-        entry.At = DateTime.Now.ToString("MM-dd HH:mm");
-        list.Insert(0, entry);
+        int former = list.FindIndex(item => item.Room == entry.Room);
+        if (former >= 0)
+        {
+            if (CompareHistory(entry, list[former]) >= 0) return;
+            list.RemoveAt(former);
+        }
+        int insert = list.FindIndex(item => CompareHistory(entry, item) < 0);
+        if (insert < 0) list.Add(entry); else list.Insert(insert, entry);
         var snapshot = history as HistorySnapshot;
-        if (snapshot != null) snapshot.ChangedRooms.Add(target.Platform + ":" + target.Room);
+        if (snapshot != null) snapshot.ChangedRooms.Add(platform + ":" + entry.Room);
         while (list.Count > 15)
         {
-            if (snapshot != null) snapshot.ChangedRooms.Remove(target.Platform + ":" + list[list.Count - 1].Room);
+            if (snapshot != null) snapshot.ChangedRooms.Remove(platform + ":" + list[list.Count - 1].Room);
             list.RemoveAt(list.Count - 1);
         }
     }

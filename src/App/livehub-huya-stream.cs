@@ -35,6 +35,11 @@ internal static partial class LiveHub
         failureReason = null;
         string pageFailure;
         List<string> candidates = BuildHuyaUrlsFromPage(target.Room, target.Quality, out pageFailure);
+        if (MetadataRequestBudget.RemainingHostLimit("www.huya.com") > 0)
+        {
+            failureReason = "虎牙请求受限，等待平台允许重试";
+            return null;
+        }
         var failures = new List<string>();
         foreach (string candidate in candidates)
         {
@@ -53,7 +58,8 @@ internal static partial class LiveHub
                 : new string[] { "best[format_id^=14-]", "best[format_id^=3-]", "best[format_id^=5-]", "best" };
             foreach (string format in formats)
             {
-                string candidate = FirstUrl(RunCapture(YtDlp, "-g --no-warnings -f \"" + format + "\" \"" + target.Url + "\"", 30000));
+                string candidate = FirstUrl(RunCapture(YtDlp, "-g --no-warnings -f \"" + format + "\""
+                    + HuyaQualitySort(target.Quality) + " \"" + target.Url + "\"", 30000));
                 if (!IsSafeRemoteHttpUrl(candidate)) continue;
                 string probeFailure;
                 if (UrlResponds(candidate, out probeFailure)) return candidate;
@@ -63,6 +69,14 @@ internal static partial class LiveHub
         failureReason = failures.Count > 0 ? string.Join("；", failures.ToArray())
             : pageFailure ?? "页面没有可用的 FLV 直链";
         return null;
+    }
+
+    internal static string HuyaQualitySort(string quality)
+    {
+        string wanted = NormalizeQuality(quality);
+        if (wanted == "smooth") return " --format-sort-force -S \"+res,+tbr\"";
+        if (wanted == "high") return " --format-sort-force -S \"res:720,tbr:2500\"";
+        return "";
     }
 
     private static string BuildHuyaUrlFromPage(string room, string quality = "best")
@@ -87,10 +101,7 @@ internal static partial class LiveHub
             request.Accept = "*/*";
             // 关键：不带压缩就只有 15KB 空壳页面，拿不到 hyPlayerConfig
             request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            string page;
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                page = reader.ReadToEnd();
+            string page = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.PageBytes);
             observed = page;
             int config = page.IndexOf("hyPlayerConfig");
             if (config < 0) { ParserFailure("huya", observed); failureReason = "页面没有播放器配置"; return results; }
@@ -110,7 +121,6 @@ internal static partial class LiveHub
             if (list == null || list.Length == 0) { ParserFailure("huya", observed); failureReason = "页面没有可用的 FLV 直链"; return results; }
 
             // 画质档：iBitRate=0 表示原画(source)，取最大的那档
-            int bestRate = 0;
             var rates = new List<int>();
             object multiValue;
             var multi = first.TryGetValue("vMultiStreamInfo", out multiValue) ? AsArray(multiValue) : null;
@@ -122,14 +132,12 @@ internal static partial class LiveHub
                     object rateValue;
                     if (info.TryGetValue("iBitRate", out rateValue))
                     {
-                        int rate = Convert.ToInt32(rateValue);
-                        if (rate > bestRate) bestRate = rate;
-                        if (rate > 0 && !rates.Contains(rate)) rates.Add(rate);
+                        int rate;
+                        if (int.TryParse(Convert.ToString(rateValue, CultureInfo.InvariantCulture), out rate) && rate >= 0 && !rates.Contains(rate))
+                            rates.Add(rate);
                     }
                 }
-            rates.Sort();
-            if (rates.Count > 0 && NormalizeQuality(quality) == "smooth") bestRate = rates[0];
-            else if (rates.Count > 1 && NormalizeQuality(quality) == "high") bestRate = rates[rates.Count / 2];
+            int bestRate = PickHuyaRate(rates, quality);
 
             // CDN 选择：按实际地址判断（页面里的 sCdnType 不叫 HS，别按名字过滤），
             // 实测只有 hs.flv.huya.com 稳定（al 302 / tx 403），所以带 hs. 的排最前。
@@ -164,12 +172,24 @@ internal static partial class LiveHub
         }
         catch (Exception ex)
         {
+            CurrentPlaybackCancellation.ThrowIfCancellationRequested();
             PlatformHealth.Record("huya", "playback", PlatformHealth.Classify(ex));
             Diagnostics.Report("虎牙取流", ex);
             failureReason = ex is WebException && ((WebException)ex).Status == WebExceptionStatus.Timeout
                 ? "房间页请求超时" : "房间页请求失败：" + ex.GetType().Name;
             return results;
         }
+    }
+
+    internal static int PickHuyaRate(List<int> rates, string quality)
+    {
+        string wanted = NormalizeQuality(quality);
+        if (rates.Count == 0 || (wanted == "best" && rates.Contains(0))) return 0;
+        var transcodes = rates.FindAll(delegate(int rate) { return rate > 0; });
+        if (transcodes.Count == 0) return 0;
+        transcodes.Sort();
+        return wanted == "smooth" ? transcodes[0]
+            : wanted == "high" ? transcodes[transcodes.Count / 2] : transcodes[transcodes.Count - 1];
     }
 
     // 从 start（指向 '{'）开始做大括号配对，返回完整的 JSON 对象文本（跳过字符串里的括号）
@@ -210,10 +230,7 @@ internal static partial class LiveHub
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:154.0) Gecko/20100101 Firefox/154.0";
             request.Accept = "*/*";
             request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            string page;
-            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                page = reader.ReadToEnd();
+            string page = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.PageBytes);
             int config = page.IndexOf("hyPlayerConfig");
             if (config < 0) return "(页面里没有 hyPlayerConfig)";
             int streamAt = page.IndexOf("stream:", config, StringComparison.Ordinal);

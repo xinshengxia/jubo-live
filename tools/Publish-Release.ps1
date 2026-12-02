@@ -242,10 +242,6 @@ try {
     $stageDirty = @(Invoke-Native 'git' @('-C', $staging, 'status', '--porcelain=v1'))
     if ($stageDirty.Count -gt 0) { Fatal 'staging' 'staging 克隆出来却不干净（git clone 不该发生）' '检查源仓库是否有全局 hook/filter 改文件' 2 }
     Say '  已确认 staging 的 HEAD 与发布源一致，且工作区干净 OK'
-    foreach ($document in @('README.md','使用说明.md','THIRD_PARTY_NOTICES.md','LICENSE')) {
-        $publicDocument = Join-Path $staging ('release-docs\' + $document)
-        if (Test-Path -LiteralPath $publicDocument) { Copy-Item -LiteralPath $publicDocument -Destination (Join-Path $staging $document) -Force }
-    }
     $gitPrefix = (Join-Path $staging '.git') + [IO.Path]::DirectorySeparatorChar
     # repo: 资源必须来自本次干净检出的提交，不能从旧便携包覆盖回去。
     if ($script:srcPackages.ContainsKey('repo')) { $script:srcPackages['repo'] = $staging }
@@ -270,10 +266,7 @@ try {
     Say '  布局     : 隔离的离线工具占位布局；不依赖作者机器安装，不运行真实播放器'
     $buildArguments = @('-NoProfile', '-File', $buildScript, '-Out', $validationExe, '-Report', $offlineReportPath)
     if ($Headless) { $buildArguments += '-Headless' }
-    $previousReleaseEnv = $env:LIVEHUB_RELEASE_STAGING
-    $env:LIVEHUB_RELEASE_STAGING = '1'
-    try { $buildOut = @(Invoke-Native 'pwsh' $buildArguments) }
-    finally { if ($null -eq $previousReleaseEnv) { Remove-Item Env:\LIVEHUB_RELEASE_STAGING -ErrorAction SilentlyContinue } else { $env:LIVEHUB_RELEASE_STAGING = $previousReleaseEnv } }
+    $buildOut = @(Invoke-Native 'pwsh' $buildArguments)
     $buildExit = $script:lastExit
     $buildLog = Join-Path $outDir 'build-output.log'
     $buildOut | Out-File -LiteralPath $buildLog -Encoding utf8
@@ -285,6 +278,14 @@ try {
         foreach ($l in @($buildOut | Select-Object -Last 12)) { Say ('    ' + $l) }
         Say ('  完整构建输出： ' + $buildLog)
         Fatal '构建/离线回归' ('Build-Hardened.ps1 退出码 ' + $buildExit + '（编译失败或离线回归有失败用例）') '看上面的第一条失败与失败用例，日志路径就打印在它旁边。修完重新提交再发布' 3
+    }
+    $overlayHashes = [ordered]@{}
+    foreach ($document in @('README.md','使用说明.md','THIRD_PARTY_NOTICES.md','LICENSE')) {
+        $publicDocument = Join-Path $staging ('release-docs\' + $document)
+        if (Test-Path -LiteralPath $publicDocument) {
+            if($document -ne 'README.md' -or $IncludeSources){$overlayHashes[$document] = (Get-Sha256 $publicDocument).ToLowerInvariant()}
+            Copy-Item -LiteralPath $publicDocument -Destination (Join-Path $staging $document) -Force
+        }
     }
     Copy-Item -LiteralPath $validationExe -Destination $exePath -Force
     Copy-Item -LiteralPath ($validationExe + '.config') -Destination ($exePath + '.config') -Force
@@ -610,6 +611,11 @@ try {
         builtAt = $builtAtIso
         target = [ordered]@{ platform = 'windows'; architecture = 'x64'; framework = 'net48' }
         stagingHead = $stageHead[0].Trim()
+        buildInputs = [ordered]@{
+            compiler = 'legacy-csc'
+            dependencyLockSha256 = (Get-Sha256 $lockInStaging).ToLowerInvariant()
+            documentOverlays = $overlayHashes
+        }
         lockFile = [ordered]@{ path = 'deps.lock.json'; schema = [string]$lock.schema; generatedAt = $lockGeneratedAt }
         components = $componentsOut
         artifacts = $artifacts

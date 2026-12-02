@@ -91,6 +91,18 @@ try {
         foreach ($sdkFile in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','lib/webview2/x64/WebView2Loader.dll','lib/webview2/x86/WebView2Loader.dll')) {
             if (-not $listed.ContainsKey($sdkFile) -or $names[$sdkFile].Length -eq 0) { throw "ZIP 缺少网页辅助组件：$sdkFile" }
         }
+        if ($manifest.buildInputs) {
+            $inputs = $manifest.buildInputs
+            $lock = @($manifest.artifacts | Where-Object path -eq 'deps.lock.json')
+            if ($inputs.compiler -ne 'legacy-csc' -or $lock.Count -ne 1 -or
+                $inputs.dependencyLockSha256 -ne $lock[0].sha256) { throw '构建依赖锁摘要不一致' }
+            foreach ($overlay in $inputs.documentOverlays.PSObject.Properties) {
+                if ($overlay.Name -notin @('README.md','使用说明.md','LICENSE','THIRD_PARTY_NOTICES.md')) { throw '未知发布覆盖文件' }
+                $record = @($manifest.artifacts | Where-Object path -eq $overlay.Name)
+                if ($record.Count -ne 1 -or $record[0].sha256 -ne $overlay.Value) { throw '发布文档覆盖摘要不一致' }
+            }
+        }
+
         $requiredNotices = @('THIRD_PARTY_NOTICES.md', 'licenses/SOURCES.json',
             'licenses/douyinLive-LICENSE.txt', 'licenses/AllLive-LICENSE.txt', 'licenses/blivedm-LICENSE.txt',
             'licenses/libwebp-COPYING.txt', 'licenses/libwebp-PATENTS.txt', 'licenses/libwebp-AUTHORS.txt',

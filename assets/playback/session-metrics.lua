@@ -6,6 +6,20 @@ if not state or state == "" then return end
 local pid = mp.get_property_number("pid")
 if not pid then return end
 local loaded = false
+local phase, sequence, played, quality, confirmed_quality = nil, 0, false, 0, 0
+mp.register_script_message("livehub-playback-quality", function(value) quality = tonumber(value) or 0 end)
+
+local function playback_phase(value)
+    local actual = value == "playing" and quality or confirmed_quality
+    if phase == value and confirmed_quality == actual then return end
+    phase, confirmed_quality = value, actual
+    sequence = sequence + 1
+    if value == "playing" then played = true end
+    local f = io.open(state .. ".playback" .. (sequence % 2), "wb")
+    if not f then return end
+    f:write(string.format("v2 %d %d %s %d %d\n", pid, sequence, phase, played and 1 or 0, confirmed_quality))
+    f:close()
+end
 local function number(property, scale, format, signed)
     local value = mp.get_property_number(property)
     if not value or value ~= value or math.abs(value) == math.huge or (not signed and value < 0) then return "-" end
@@ -26,8 +40,30 @@ local function sample()
         f:close()
     end
 end
-mp.register_event("file-loaded", function() loaded = true; sample() end)
-mp.register_event("end-file", function() loaded = false; sample() end)
+playback_phase("waiting")
+mp.register_event("start-file", function()
+    quality = 0
+    playback_phase("loading")
+end)
+mp.register_event("file-loaded", function()
+    loaded = true
+    sample()
+end)
+mp.register_event("playback-restart", function()
+    if not loaded then return end
+    for _, track in ipairs(mp.get_property_native("track-list") or {}) do
+        if track.selected and (track.type == "audio" or track.type == "video") then
+            playback_phase("playing")
+            return
+        end
+    end
+end)
+mp.register_event("end-file", function(event)
+    loaded = false
+    if event.reason == "error" or event.reason == "eof" then playback_phase("retrying")
+    else playback_phase("ended") end
+    sample()
+end)
 mp.add_periodic_timer(1, sample)
 mp.register_event("shutdown", function()
     os.remove(state .. ".metrics0")

@@ -1,73 +1,98 @@
 using System;
 using System.Collections.Generic;
 
-// --------------------------------------------------------------------------------------------
-// 开播标记的调度策略（2026-09-30）
-//
-// 背景：启动器要为「收藏 + 最近播放」的每个房间查一次开播状态，用来显示 `[播]` / `[休]`。
-// 原来是**每 2 秒的定时器只发一个房间**（原注释：避免集中请求平台接口）——
-// 14 个房间就要串行等 14 个 tick ≈ 28 秒才把标记填满，用户看到的就是一个一个慢慢跳。
-//
-// 现在改成**有上限的并行**：同一轮最多同时查 MaxInFlight 个，回来一个立刻补一个。
-// 上限不是可有可无的 —— 抖音有风控，B站/斗鱼/虎牙也不该在同一秒被同一个客户端打十几个请求。
-// 并行的前提也核对过：四个 GetRoomState 都是无共享状态的（每次新建 HttpWebRequest），
-// HttpGetText 只读登录 cookie，没有可写的静态状态。
-//
-// 抽成静态纯函数是为了能离线回归：「谁该在什么时候发出去」本来就和 UI 无关，
-// 而 LauncherUi 是私有嵌套类，测试够不到它。
-// --------------------------------------------------------------------------------------------
-
-internal static class BadgeScheduler
+// First checks advance ahead of retries; within each priority, older checks win.
+internal sealed class BadgeScheduler
 {
-    /// <summary>同一时刻最多在途几个开播查询。</summary>
-    /// <remarks>
-    /// 取 4 是折中：14 个房间从「串行 14×2 秒」降到「约 4 轮」；
-    /// 又不至于同一秒给某个平台打十几个请求（抖音有风控）。要调就调这一个数。
-    /// </remarks>
-    internal const int MaxInFlight = 4;
+    private const int MaxInFlight = 4;
+    private const int FreshMinutes = 2;
+    private const int UnknownRetrySeconds = 20;
 
-    /// <summary>同一个房间多久之后允许重查（原来写死在调用处的 2 分钟）。</summary>
-    internal const int FreshMinutes = 2;
-
-    /// <summary>查询失败（Unknown）后多久允许重查 —— 比 FreshMinutes 短得多，
-    /// 平台限流/风控过去后能尽快自愈，不用让用户盯着「待查询」等 2 分钟。</summary>
-    internal const int UnknownRetrySeconds = 20;
-
-    /// <summary>把一次查询结果写进 times（Pick 的输入）。Unknown 把「上次时间」往前记，
-    /// 让它 UnknownRetrySeconds 后重新满足 FreshMinutes，而不是死等 2 分钟。</summary>
-    internal static void RecordResult(IDictionary<string, DateTime> times, string key, DateTime now, bool unknown)
+    private sealed class Attempt
     {
-        if (times == null || string.IsNullOrEmpty(key)) return;
-        times[key] = unknown ? now.AddMinutes(-FreshMinutes).AddSeconds(UnknownRetrySeconds) : now;
+        internal DateTime LastResult;
+        internal DateTime Due;
+        internal int Failures;
     }
 
-    /// <summary>
-    /// 从 <paramref name="orderedKeys"/>（收藏在前、最近播放在后）里挑出**这一轮该发出去**的键。
-    ///
-    /// 跳过：已在途（<paramref name="pending"/>）、最近 FreshMinutes 内查过（<paramref name="times"/>）、
-    /// 以及本轮已经挑过的重复键；总数受 <paramref name="maxInFlight"/> 限制 ——
-    /// pending 里可能还有别的房间在途，所以是「补到上限」而不是「一次挑 maxInFlight 个」。
-    ///
-    /// **不修改任何入参**：调用方负责把挑出来的键 Add 进 pending（我们只读它）。
-    /// </summary>
-    internal static List<string> Pick(IList<string> orderedKeys, ICollection<string> pending,
-        IDictionary<string, DateTime> times, DateTime now, int maxInFlight)
+    private readonly Dictionary<string, Attempt> attempts = new Dictionary<string, Attempt>(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> nextPlatformStart = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> platformCooldown = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+    private readonly HashSet<string> pending = new HashSet<string>(StringComparer.Ordinal);
+    private DateTime nextStart;
+
+    internal bool IsPending(string room) { return pending.Contains(room); }
+
+    internal bool CanStartPlatform(string platform, DateTime now)
     {
-        List<string> batch = new List<string>();
-        if (orderedKeys == null || maxInFlight <= 0) return batch;
-        int inFlight = pending == null ? 0 : pending.Count;
-        for (int i = 0; i < orderedKeys.Count && inFlight < maxInFlight; i++)
+        return pending.Count < MaxInFlight && now >= nextStart && PlatformReady(platform, now);
+    }
+
+    private bool PlatformReady(string platform, DateTime now)
+    {
+        DateTime allowed;
+        return (!nextPlatformStart.TryGetValue(platform, out allowed) || now >= allowed)
+            && (!platformCooldown.TryGetValue(platform, out allowed) || now >= allowed);
+    }
+
+    internal string TryStart(IList<string> orderedKeys, ISet<string> visible, DateTime now)
+    {
+        if (pending.Count >= MaxInFlight || now < nextStart) return null;
+        string best = null, bestPlatform = null;
+        int bestPriority = int.MaxValue;
+        DateTime oldest = DateTime.MaxValue;
+        foreach (string key in orderedKeys)
         {
-            string key = orderedKeys[i];
-            if (string.IsNullOrEmpty(key)) continue;
-            if (pending != null && pending.Contains(key)) continue;
-            if (batch.Contains(key)) continue;                        // 输入里可能有重复键
-            DateTime at;
-            if (times != null && times.TryGetValue(key, out at)
-                && (now - at).TotalMinutes < FreshMinutes) continue;
-            batch.Add(key);
-            inFlight++;                        // 本轮挑出来的也算在途，否则会超过上限
+            if (pending.Contains(key)) continue;
+            string platform = PlatformOf(key);
+            if (!PlatformReady(platform, now)) continue;
+            Attempt prior;
+            bool visited = attempts.TryGetValue(key, out prior);
+            if (visited && now < prior.Due) continue;
+            int priority = (visited ? 2 : 0) + (visible.Contains(key) ? 0 : 1);
+            DateTime lastResult = visited ? prior.LastResult : DateTime.MinValue;
+            if (priority > bestPriority || (priority == bestPriority && lastResult >= oldest)) continue;
+            best = key; bestPlatform = platform; bestPriority = priority; oldest = lastResult;
+            if (priority == 0) break;
         }
-        return batch;
+        if (best != null)
+        {
+            pending.Add(best);
+            nextStart = now.AddMilliseconds(150);
+            nextPlatformStart[bestPlatform] = now.AddMilliseconds(500);
+        }
+        return best;
+    }
+
+    internal bool Finish(string key, DateTime began, DateTime now, bool unknown, bool rateLimited, bool current)
+    {
+        pending.Remove(key);
+        Attempt prior;
+        if (!current || (attempts.TryGetValue(key, out prior) && prior.LastResult > began)) return false;
+        Observe(key, now, unknown, rateLimited);
+        return true;
+    }
+
+    internal void Observe(string key, DateTime now, bool unknown, bool rateLimited)
+    {
+        Attempt result;
+        if (!attempts.TryGetValue(key, out result)) attempts.Add(key, result = new Attempt());
+        result.LastResult = now;
+        result.Failures = unknown ? Math.Min(5, result.Failures + 1) : 0;
+        int jitter = (StringComparer.Ordinal.GetHashCode(key) & int.MaxValue) % 5;
+        result.Due = unknown ? now.AddSeconds((UnknownRetrySeconds << (result.Failures - 1)) + jitter) : now.AddMinutes(FreshMinutes);
+        if (rateLimited) platformCooldown[PlatformOf(key)] = now.AddSeconds(20 + jitter);
+    }
+
+    internal void RetainCandidates(ISet<string> keys)
+    {
+        foreach (string key in new List<string>(attempts.Keys))
+            if (!keys.Contains(key)) attempts.Remove(key);
+    }
+
+    private static string PlatformOf(string key)
+    {
+        int delimiter = key.IndexOf(':');
+        return delimiter < 0 ? key : key.Substring(0, delimiter);
     }
 }

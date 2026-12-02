@@ -1,6 +1,8 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -14,17 +16,21 @@ internal static partial class LiveHub
             using (Process player = Process.GetProcessById(pid))
             {
                 if (player.HasExited || player.StartTime.ToUniversalTime().Ticks != startTicks) return;
+                Target target = Parse(platform + ":" + room, "bili");
+                if (target == null) return;
+                target.SessionId = sessionId;
+                string relayState = SessionRelayStatePath(target);
                 if (watchRoom)
                 {
                     // The room lookup can block. Keep window events on their own queue
                     // while the existing watcher polls and clears the room status file.
-                    var keys = new Thread(new ThreadStart(delegate { WatchPotPlayerKeys(player); }));
+                    var keys = new Thread(new ThreadStart(delegate { WatchPotPlayerKeys(player, relayState); }));
                     keys.IsBackground = true;
                     keys.SetApartmentState(ApartmentState.STA);
                     keys.Start();
-                    RunRoomWatcher(platform, room, sessionId, pid);
+                    RunOwnedRoomWatcher(platform, room, sessionId, player, startTicks);
                 }
-                else WatchPotPlayerKeys(player);
+                else WatchPotPlayerKeys(player, relayState);
             }
         }
         // The player can exit before the watcher attaches or while the room lookup is pending.
@@ -33,9 +39,9 @@ internal static partial class LiveHub
         catch (Win32Exception ex) { Diagnostics.Report("PotPlayer 窗口监控", ex); }
     }
 
-    private static void WatchPotPlayerKeys(Process player)
+    private static void WatchPotPlayerKeys(Process player, string relayState)
     {
-        try { using (var key = new PotPlayerRefreshKey(player)) Application.Run(); }
+        try { using (var key = new PotPlayerRefreshKey(player, relayState)) Application.Run(); }
         catch (Win32Exception ex) { Diagnostics.Report("PotPlayer 刷新键", ex); }
         catch (InvalidOperationException ex) { Diagnostics.Report("PotPlayer 刷新键已结束", ex); }
     }
@@ -60,7 +66,7 @@ internal static partial class LiveHub
         private IntPtr registeredFor;
         private int registrationId;
 
-        internal PotPlayerRefreshKey(Process owner)
+        internal PotPlayerRefreshKey(Process owner, string relayState = null)
         {
             player = owner;
             CreateHandle(new CreateParams { Caption = "LiveHub.PotPlayerRefresh", Parent = new IntPtr(-3) });
@@ -69,10 +75,22 @@ internal static partial class LiveHub
             timer.Interval = hook == IntPtr.Zero ? 50 : 250;
             timer.Tick += delegate {
                 if (player.HasExited) Application.ExitThread();
-                else RefreshOwnership(GetForegroundWindow());
+                else
+                {
+                    if (RelayEnded(relayState)) player.CloseMainWindow();
+                    RefreshOwnership(GetForegroundWindow());
+                }
             };
             RefreshOwnership(GetForegroundWindow());
             timer.Start();
+        }
+
+        private static bool RelayEnded(string relayState)
+        {
+            if (relayState == null || !File.Exists(relayState)) return false;
+            try { return File.ReadAllText(relayState, Encoding.UTF8).Trim() == RelayOfflineEnded; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         private void RefreshOwnership(IntPtr foreground)

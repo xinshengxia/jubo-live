@@ -3,6 +3,28 @@ using System.IO;
 
 internal static partial class HardeningTests
 {
+    private static void TestOwnedPlaybackPhase()
+    {
+        string directory = ReviewDirectory();
+        string path = Path.Combine(directory, "room");
+        try
+        {
+            File.WriteAllText(path + ".playback0", "v2 42 1 loading 0 0\n");
+            object[] args = { path, 42, false, 0 };
+            Check((string)Call("ReadPlaybackPhase", args) == "loading" && !(bool)args[2],
+                "只有加载信号时不计入最近播放");
+            File.WriteAllText(path + ".playback1", "v2 42 2 playing 1 400\n");
+            Check((string)Call("ReadPlaybackPhase", args) == "playing" && (bool)args[2] && (int)args[3] == 400,
+                "读取播放器已确认起播及真实档位");
+            File.WriteAllText(path + ".playback0", "v2 42 3 retrying 1 400\n");
+            Check((string)Call("ReadPlaybackPhase", args) == "retrying" && (bool)args[2],
+                "退出前快速切入重试仍保留起播确认");
+            args[1] = 43;
+            Check(Call("ReadPlaybackPhase", args) == null && !(bool)args[2], "拒绝其他播放器身份的播放确认");
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
     private static void TestPlayerMetrics()
     {
         string directory = ReviewDirectory();

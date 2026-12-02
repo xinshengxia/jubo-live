@@ -19,20 +19,24 @@ internal static class PlatformHealth
     }
     internal static void RecordRoomState(string platform, string room, RoomStateKind state)
     {
-        SetRoom(platform, room);
-        Record(platform, "room", state == RoomStateKind.Live ? "live"
+        RecordForRoom(platform, "room", state == RoomStateKind.Live ? "live"
             : state == RoomStateKind.Offline ? "offline"
-            : state == RoomStateKind.Replay ? "replay" : "unknown");
+            : state == RoomStateKind.Replay ? "replay" : "unknown", room);
     }
     internal static void Record(string platform, string stage, string state)
     {
+        RecordForRoom(platform, stage, state, null);
+    }
+    internal static void RecordForRoom(string platform, string stage, string state, string explicitRoom)
+    {
         if (LiveHub.Platforms.Get(platform) == null || (stage != "room" && stage != "playback" && stage != "danmaku" && stage != "login")) return;
-        if (Array.IndexOf(new string[] { "live", "replay", "unknown", "ready", "connecting", "retrying", "offline", "parse-error", "rate-limited", "timeout", "network-error", "auth-required", "saved-unverified", "save-failed", "logged-out", "cleanup-failed", "stopped", "error" }, state) < 0) return;
+        if (Array.IndexOf(new string[] { "live", "replay", "unknown", "ready", "connecting", "retrying", "offline", "parse-error", "rate-limited", "timeout", "network-error", "http-error", "canceled", "auth-required", "saved-unverified", "save-failed", "logged-out", "cleanup-failed", "stopped", "error" }, state) < 0) return;
         lock (Gate)
         {
             string key = Path.Combine(LiveHub.RuntimeDir ?? ".", "health-" + platform + "-" + stage + ".state.txt");
             string old, room; DateTime previous;
-            Rooms.TryGetValue(Path.Combine(LiveHub.RuntimeDir ?? ".", platform), out room);
+            if (explicitRoom == null) Rooms.TryGetValue(Path.Combine(LiveHub.RuntimeDir ?? ".", platform), out room);
+            else room = System.Text.RegularExpressions.Regex.IsMatch(explicitRoom, @"^[A-Za-z0-9_-]{1,128}$") ? explicitRoom : null;
             string signature = state + "|" + room;
             if (Last.TryGetValue(key, out old) && old == signature && Written.TryGetValue(key, out previous)
                 && (DateTime.UtcNow - previous).TotalSeconds < 30) return;
@@ -48,18 +52,27 @@ internal static class PlatformHealth
     internal static string Classify(Exception exception)
     {
         while (exception is AggregateException && exception.InnerException != null) exception = exception.InnerException;
+        var platform = exception as PlatformResponseException;
+        if (platform != null) return ClassifyHttp(platform.StatusCode);
         WebException web = exception as WebException;
         if (web != null)
         {
             HttpWebResponse response = web.Response as HttpWebResponse;
-            if (response != null && (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)) return "auth-required";
+            if (response != null) return ClassifyHttp((int)response.StatusCode);
             return web.Status == WebExceptionStatus.Timeout ? "timeout" : "network-error";
         }
+        if (exception is OperationCanceledException) return "canceled";
         if (exception is System.Security.Authentication.AuthenticationException) return "auth-required";
         if (exception is TimeoutException) return "timeout";
         if (exception is InvalidDataException || exception is FormatException) return "parse-error";
         if (exception is System.Net.Sockets.SocketException || exception is System.Net.WebSockets.WebSocketException) return "network-error";
         return "error";
+    }
+
+    private static string ClassifyHttp(int statusCode)
+    {
+        if (statusCode == 401 || statusCode == 403) return "auth-required";
+        return statusCode == 429 ? "rate-limited" : "http-error";
     }
 
     internal static void ResolutionResult(string platform, string url, bool offline)
@@ -133,6 +146,8 @@ internal static class PlatformHealth
             case "auth-required": return "认证 / 权限受阻，可能需网页验证";
             case "timeout": return "请求超时";
             case "network-error": return "网络异常";
+            case "http-error": return "平台 HTTP 请求失败";
+            case "canceled": return "已取消";
             case "parse-error": return "响应解析失败";
             case "rate-limited": return "平台限流（风控），稍后自动重试";
             default: return "其他异常";

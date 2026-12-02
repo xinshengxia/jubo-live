@@ -45,7 +45,7 @@ internal static partial class HardeningTests
     {
         string dir = ReviewDirectory();
         string[] names = { "RuntimeDir", "ScopedGetTransportForTest", "DouyinIpv4Cache", "DouyinIpv4CacheAt",
-            "DouyinNeedsProxy", "DouyinCaptchaBlocked", "DouyinLastFailure", "DouyinShellSeenAt",
+            "DouyinNeedsProxy",
             "DouyinShellRetryDelayMs", "DouyinMaxInFlight", "DouyinFetchSpacingMs", "DouyinRoomCacheSeconds",
             "DouyinLiteralBroken", "DouyinLiteralFailures", "DouyinCooldownMs", "DouyinCooldownUntil", "DouyinShellStreak" };
         Dictionary<string, object> saved = new Dictionary<string, object>();
@@ -108,21 +108,22 @@ internal static partial class HardeningTests
                     request.Proxy = null;
                     return (HttpWebResponse)request.GetResponse();
                 }));
-            MethodInfo fetch = hub.GetMethod("FetchDouyinRoom", ReviewStatic, null, new Type[] { typeof(string) }, null);
+            MethodInfo fetch = hub.GetMethod("FetchDouyinRoomResult", ReviewStatic);
 
             mode = 0; calls = 0;
             Call("ResetDouyinFetchStateForTest");
-            object room = fetch.Invoke(null, new object[] { "123456789012" });
+            object success = fetch.Invoke(null, new object[] { "123456789012", true, "playback", CancellationToken.None });
+            object room = LookupGet(success, "Room");
             Check(room != null && Equals(DouyinField(room, "Status"), 4), "空壳页后重试一次即拿到房间状态");
             Check(calls == 3, "空壳页重试只多抓一轮（实得请求数 " + calls + "）");
-            Check((string)Call("DouyinFailureNote") == "抓不到房间页（网络或页面改版）",
-                "重试成功后不再提示限流（实得 " + Call("DouyinFailureNote") + "）");
+            Check((string)LookupGet(success, "FailureNote") == "抓不到房间页（网络或页面改版）",
+                "重试成功后不再提示限流（实得 " + LookupGet(success, "FailureNote") + "）");
 
             mode = 1; calls = 0;
             Call("ResetDouyinFetchStateForTest");
-            object failed = fetch.Invoke(null, new object[] { "123456789012" });
-            Check(failed == null, "连续空壳页时不产出房间信息（不猜状态）");
-            string note = (string)Call("DouyinFailureNote");
+            object failed = fetch.Invoke(null, new object[] { "123456789012", true, "playback", CancellationToken.None });
+            Check(LookupGet(failed, "Room") == null, "连续空壳页时不产出房间信息（不猜状态）");
+            string note = (string)LookupGet(failed, "FailureNote");
             Check(note != null && note.Contains("限流"), "连续空壳页的提示是临时限流（实得：" + note + "）");
             Check(File.ReadAllText(Path.Combine(dir, "health-douyin-playback.state.txt")).Split('|')[1] == "rate-limited",
                 "空壳页的观测状态标记为 rate-limited");
@@ -139,7 +140,7 @@ internal static partial class HardeningTests
     {
         string dir = ReviewDirectory();
         string[] names = { "RuntimeDir", "ScopedGetTransportForTest", "DouyinIpv4Cache", "DouyinIpv4CacheAt",
-            "DouyinNeedsProxy", "DouyinCaptchaBlocked", "DouyinLastFailure", "DouyinShellSeenAt",
+            "DouyinNeedsProxy",
             "DouyinShellRetryDelayMs", "DouyinMaxInFlight", "DouyinFetchSpacingMs", "DouyinRoomCacheSeconds",
             "DouyinLiteralBroken", "DouyinLiteralFailures", "DouyinCooldownMs" };
         Dictionary<string, object> saved = new Dictionary<string, object>();
@@ -186,7 +187,6 @@ internal static partial class HardeningTests
             hub.GetField("DouyinIpv4Cache", ReviewStatic).SetValue(null, new string[0]);
             hub.GetField("DouyinIpv4CacheAt", ReviewStatic).SetValue(null, DateTime.UtcNow);
             hub.GetField("DouyinNeedsProxy", ReviewStatic).SetValue(null, false);
-            hub.GetField("DouyinCaptchaBlocked", ReviewStatic).SetValue(null, false);
             hub.GetField("DouyinShellRetryDelayMs", ReviewStatic).SetValue(null, 5);
             hub.GetField("DouyinMaxInFlight", ReviewStatic).SetValue(null, 2);
             hub.GetField("DouyinFetchSpacingMs", ReviewStatic).SetValue(null, 0);
@@ -203,18 +203,18 @@ internal static partial class HardeningTests
                     request.Proxy = null;
                     return (HttpWebResponse)request.GetResponse();
                 }));
-            MethodInfo fetch = hub.GetMethod("FetchDouyinRoom", ReviewStatic, null, new Type[] { typeof(string) }, null);
+            MethodInfo fetch = hub.GetMethod("FetchDouyinRoomResult", ReviewStatic);
 
             Call("ResetDouyinFetchStateForTest");
-            object first = fetch.Invoke(null, new object[] { "123456789012" });
-            Check(first == null, "连续空壳页不产出房间信息");
+            object first = fetch.Invoke(null, new object[] { "123456789012", true, "playback", CancellationToken.None });
+            Check(LookupGet(first, "Room") == null, "连续空壳页不产出房间信息");
             Check(calls == 4, "首次空壳页：先取一次 + 重试一次（实得请求数 " + calls + "）");
-            object second = fetch.Invoke(null, new object[] { "123456789012" });
-            Check(second == null && calls == 4, "冷却期内不再发请求（实得请求数 " + calls + "）");
+            object second = fetch.Invoke(null, new object[] { "123456789012", true, "playback", CancellationToken.None });
+            Check(LookupGet(second, "Room") == null && calls == 4, "冷却期内不再发请求（实得请求数 " + calls + "）");
             Thread.Sleep(220);
-            object third = fetch.Invoke(null, new object[] { "123456789012" });
-            Check(third == null && calls == 6, "冷却结束后只再取一轮、不再做立即重试（实得请求数 " + calls + "）");
-            string note = (string)Call("DouyinFailureNote");
+            object third = fetch.Invoke(null, new object[] { "123456789012", true, "playback", CancellationToken.None });
+            Check(LookupGet(third, "Room") == null && calls == 6, "冷却结束后只再取一轮、不再做立即重试（实得请求数 " + calls + "）");
+            string note = (string)LookupGet(third, "FailureNote");
             Check(note != null && note.Contains("限流"), "冷却期间提示仍是临时限流（实得：" + note + "）");
             Check(serverFailure == null, "合成 HTTP 服务器没有失败");
         }

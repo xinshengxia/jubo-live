@@ -28,6 +28,7 @@ internal static class ModernTheme
     // 深色不是把浅色取反（那样会得到一堆脏灰），是**另一组独立挑过的值**。
     // 浅色取 Windows 11 的中性灰阶，深色取 Win11 深色主题的那几个档，不自创色值。
     private static bool _dark;
+    private static bool highContrast = SystemInformation.HighContrast;
 
     // 浅色
     private static readonly Color LSurface = Color.FromArgb(0xF5, 0xF6, 0xFA);
@@ -35,7 +36,7 @@ internal static class ModernTheme
     private static readonly Color LBorder = Color.FromArgb(0xE4, 0xE6, 0xEF);
     private static readonly Color LBorderHover = Color.FromArgb(0xB0, 0xB0, 0xB0);
     private static readonly Color LAccent = Color.FromArgb(0x79, 0x62, 0xDF);
-    private static readonly Color LAccentHover = Color.FromArgb(0x87, 0x72, 0xE5);
+    private static readonly Color LAccentHover = Color.FromArgb(0x70, 0x58, 0xD6);
     private static readonly Color LAccentPressed = Color.FromArgb(0x66, 0x50, 0xCA);
     private static readonly Color LOnAccent = Color.FromArgb(0xFF, 0xFF, 0xFF);
     private static readonly Color LText = Color.FromArgb(0x1A, 0x1A, 0x1A);
@@ -64,7 +65,7 @@ internal static class ModernTheme
     private static readonly Color DBorder = Color.FromArgb(0x2C, 0x31, 0x40);
     private static readonly Color DBorderHover = Color.FromArgb(0x5A, 0x5A, 0x5A);
     private static readonly Color DAccent = Color.FromArgb(0x79, 0x62, 0xDF);
-    private static readonly Color DAccentHover = Color.FromArgb(0x87, 0x72, 0xE5);
+    private static readonly Color DAccentHover = Color.FromArgb(0x70, 0x58, 0xD6);
     private static readonly Color DAccentPressed = Color.FromArgb(0x66, 0x50, 0xCA);
     private static readonly Color DOnAccent = Color.FromArgb(0xFF, 0xFF, 0xFF);
     private static readonly Color DText = Color.FromArgb(0xF2, 0xF2, 0xF2);
@@ -86,38 +87,40 @@ internal static class ModernTheme
     private static readonly Color DDanger = Color.FromArgb(0xFF, 0x99, 0xA4);
 
     public static bool IsDark { get { return _dark; } }
+    internal static bool HighContrast { get { return highContrast; } }
 
-    public static Color Surface { get { return _dark ? DSurface : LSurface; } }
-    public static Color Card { get { return _dark ? DCard : LCard; } }
-    public static Color Border { get { return _dark ? DBorder : LBorder; } }
-    public static Color BorderHover { get { return _dark ? DBorderHover : LBorderHover; } }
-    public static Color Accent { get { return _dark ? DAccent : LAccent; } }
-    public static Color AccentHover { get { return _dark ? DAccentHover : LAccentHover; } }
-    public static Color AccentPressed { get { return _dark ? DAccentPressed : LAccentPressed; } }
+    public static Color Surface { get { return highContrast ? SystemColors.Window : _dark ? DSurface : LSurface; } }
+    public static Color Card { get { return highContrast ? SystemColors.Window : _dark ? DCard : LCard; } }
+    public static Color Border { get { return highContrast ? SystemColors.WindowText : _dark ? DBorder : LBorder; } }
+    public static Color BorderHover { get { return highContrast ? SystemColors.WindowText : _dark ? DBorderHover : LBorderHover; } }
+    public static Color Accent { get { return highContrast ? SystemColors.Highlight : _dark ? DAccent : LAccent; } }
+    public static Color AccentHover { get { return highContrast ? SystemColors.Highlight : _dark ? DAccentHover : LAccentHover; } }
+    public static Color AccentPressed { get { return highContrast ? SystemColors.Highlight : _dark ? DAccentPressed : LAccentPressed; } }
+    internal static Color AccentText { get { return highContrast ? SystemColors.WindowText : _dark ? Color.FromArgb(0xA8, 0x95, 0xFF) : LAccentPressed; } }
     /// 压在强调色上面的前景色（主按钮的文字/对勾）
-    public static Color OnAccent { get { return _dark ? DOnAccent : LOnAccent; } }
-    public static Color Text { get { return _dark ? DText : LText; } }
-    public static Color TextSecondary { get { return _dark ? DTextSecondary : LTextSecondary; } }
-    public static Color TextDisabled { get { return _dark ? DTextDisabled : LTextDisabled; } }
-    public static Color Hover { get { return _dark ? DHover : LHover; } }
-    public static Color Selection { get { return _dark ? DSelection : LSelection; } }
+    public static Color OnAccent { get { return highContrast ? SystemColors.HighlightText : _dark ? DOnAccent : LOnAccent; } }
+    public static Color Text { get { return highContrast ? SystemColors.WindowText : _dark ? DText : LText; } }
+    public static Color TextSecondary { get { return highContrast ? SystemColors.WindowText : _dark ? DTextSecondary : LTextSecondary; } }
+    public static Color TextDisabled { get { return highContrast ? SystemColors.GrayText : _dark ? DTextDisabled : LTextDisabled; } }
+    public static Color Hover { get { return highContrast ? SystemColors.Window : _dark ? DHover : LHover; } }
+    public static Color Selection { get { return highContrast ? SystemColors.Highlight : _dark ? DSelection : LSelection; } }
     /// 选中态的悬停档（同色系提亮）—— 选中后悬停不能闪回紫色。
-    public static Color SelectionHover { get { return _dark ? DSelectionHover : LSelectionHover; } }
+    public static Color SelectionHover { get { return highContrast ? SystemColors.Highlight : _dark ? DSelectionHover : LSelectionHover; } }
     /// 选中态的按下档（同色系压深）。
-    public static Color SelectionPressed { get { return _dark ? DSelectionPressed : LSelectionPressed; } }
+    public static Color SelectionPressed { get { return highContrast ? SystemColors.Highlight : _dark ? DSelectionPressed : LSelectionPressed; } }
     /// 压在选中橙底上的前景色（文字/图标/对勾）。**不要用 Text / OnAccent** —— 白字压亮橙 1.58:1。
-    public static Color SelectionText { get { return _dark ? DSelectionText : LSelectionText; } }
+    public static Color SelectionText { get { return highContrast ? SystemColors.HighlightText : _dark ? DSelectionText : LSelectionText; } }
     /// 压在选中橙底上的次要文字（实测 浅 5.11:1 / 深 7.32:1，仍高于 4.5）。
-    public static Color SelectionTextSecondary { get { return _dark ? DSelectionTextSecondary : LSelectionTextSecondary; } }
+    public static Color SelectionTextSecondary { get { return highContrast ? SystemColors.HighlightText : _dark ? DSelectionTextSecondary : LSelectionTextSecondary; } }
     /// 选中态描边：画在卡片/页面底上（浅 #D97706 对白卡 3.19:1，深亮橙对深卡 12.25:1）。
-    public static Color SelectionBorder { get { return _dark ? DSelectionBorder : LSelectionBorder; } }
+    public static Color SelectionBorder { get { return highContrast ? SystemColors.WindowText : _dark ? DSelectionBorder : LSelectionBorder; } }
     /// 整卡/整行选中用的浅琥珀底（配 SelectionBorder 用，正文与次要文字都保持可读）。
-    public static Color SelectionSoft { get { return _dark ? DSelectionSoft : LSelectionSoft; } }
-    public static Color DisabledFill { get { return _dark ? DDisabledFill : LDisabledFill; } }
+    public static Color SelectionSoft { get { return highContrast ? SystemColors.Window : _dark ? DSelectionSoft : LSelectionSoft; } }
+    public static Color DisabledFill { get { return highContrast ? SystemColors.Window : _dark ? DDisabledFill : LDisabledFill; } }
     /// 成功提示（登录成功 / 打开成功）。**不要用 Color.SeaGreen** —— 深底上读不清。
-    public static Color Success { get { return _dark ? DSuccess : LSuccess; } }
+    public static Color Success { get { return highContrast ? SystemColors.WindowText : _dark ? DSuccess : LSuccess; } }
     /// 错误提示。**不要用 Color.Firebrick** —— 同上。
-    public static Color Danger { get { return _dark ? DDanger : LDanger; } }
+    public static Color Danger { get { return highContrast ? SystemColors.WindowText : _dark ? DDanger : LDanger; } }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -147,7 +150,7 @@ internal static class ModernTheme
         {
             // subIdList is a part mapping, not a filter: mapping an Edit/Header to
             // ScrollBar paints scrollbar parts inside it (black strips and grips).
-            SetWindowTheme(control.Handle, _dark ? "DarkMode_Explorer" : "Explorer", null);
+            SetWindowTheme(control.Handle, highContrast ? null : _dark ? "DarkMode_Explorer" : "Explorer", null);
             ModernScrollbarSkin.Apply(control);
             ScrollbarError = "";
         }
@@ -162,7 +165,7 @@ internal static class ModernTheme
         if (control == null || !control.IsHandleCreated) return;
         // A single-line borderless edit has no scrollbar. Disable native edit
         // theming so its entire background follows the surrounding card.
-        SetWindowTheme(control.Handle, "", "");
+        SetWindowTheme(control.Handle, highContrast ? null : "", highContrast ? null : "");
     }
 
     public static void ApplyWindowChrome(Form form)
@@ -171,7 +174,7 @@ internal static class ModernTheme
         try
         {
             if (!form.IsHandleCreated) { IntPtr force = form.Handle; }   // 触发句柄创建
-            int value = _dark ? 1 : 0;
+            int value = _dark && !highContrast ? 1 : 0;
             if (DwmSetWindowAttribute(form.Handle, 20, ref value, sizeof(int)) != 0)
                 DwmSetWindowAttribute(form.Handle, 19, ref value, sizeof(int));
             int corner = 2; // DWMWA_WINDOW_CORNER_PREFERENCE: round
@@ -198,6 +201,15 @@ internal static class ModernTheme
         Action handler = Changed;
         if (handler != null) handler();
         return true;
+    }
+
+    internal static void RefreshSystemColors()
+    {
+        bool enabled = SystemInformation.HighContrast;
+        if (!enabled && !highContrast) return;
+        highContrast = enabled;
+        Action handler = Changed;
+        if (handler != null) handler();
     }
 
     /// 界面字体。Microsoft YaHei UI 是 Win10+ 的中文 UI 字面（比「微软雅黑」更贴 UI），
@@ -601,7 +613,12 @@ internal sealed class ModernButton : Button
     public bool Selected
     {
         get { return _selected; }
-        set { if (_selected != value) { _selected = value; Invalidate(); } }
+        set
+        {
+            if (_selected == value) return;
+            _selected = value; Invalidate();
+            if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.StateChange, -1);
+        }
     }
 
     /// <summary>Text-style tab: no border or card fill until selected.</summary>
@@ -616,6 +633,21 @@ internal sealed class ModernButton : Button
     protected override void OnMouseDown(MouseEventArgs e) { _pressed = true; Invalidate(); base.OnMouseDown(e); }
     protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+    protected override AccessibleObject CreateAccessibilityInstance() { return new ModernButtonAccessibleObject(this); }
+
+    private sealed class ModernButtonAccessibleObject : ButtonBaseAccessibleObject
+    {
+        private readonly ModernButton button;
+        internal ModernButtonAccessibleObject(ModernButton owner) : base(owner) { button = owner; }
+        public override AccessibleRole Role { get { return button.Tab ? AccessibleRole.PageTab : base.Role; } }
+        public override AccessibleStates State
+        {
+            get { return button.Selected ? base.State | AccessibleStates.Selected : base.State; }
+        }
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -624,6 +656,7 @@ internal sealed class ModernButton : Button
         g.Clear(Parent != null ? Parent.BackColor : ModernTheme.Surface);
 
         Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+        Rectangle focusRect = Rectangle.Inflate(rect, -DpiLayout.S(this, 4), -DpiLayout.S(this, 4));
         using (GraphicsPath path = ModernTheme.RoundRect(rect, DpiLayout.S(this, 8)))
         {
             Color fill, border, fore;
@@ -658,11 +691,11 @@ internal sealed class ModernButton : Button
             {
                 fill = _hover ? ModernTheme.Hover : Color.Transparent;
                 border = Color.Transparent;
-                fore = ModernTheme.Accent;
+                fore = ModernTheme.AccentText;
             }
             else
             {
-                fill = _pressed ? ModernTheme.Border : (_hover ? ModernTheme.Hover : ModernTheme.Card);
+                fill = _pressed && !ModernTheme.HighContrast ? ModernTheme.Border : (_hover ? ModernTheme.Hover : ModernTheme.Card);
                 border = _hover ? ModernTheme.BorderHover : ModernTheme.Border;
                 fore = ModernTheme.Text;
             }
@@ -684,7 +717,7 @@ internal sealed class ModernButton : Button
                 {
                     g.TranslateTransform(left, (Height - size) / 2f);
                     g.ScaleTransform(size / 24f, size / 24f);
-                    using (Pen line = new Pen(Enabled && Style != Kind.Primary ? ModernTheme.Accent : fore, 2f))
+                    using (Pen line = new Pen(Enabled && Style != Kind.Primary ? ModernTheme.AccentText : fore, 2f))
                     {
                         line.StartCap = line.EndCap = LineCap.Round;
                         line.LineJoin = LineJoin.Round;
@@ -701,6 +734,8 @@ internal sealed class ModernButton : Button
             }
             TextRenderer.DrawText(g, Text, Font, rect, fore,
                 alignment | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (Focused && ShowFocusCues && focusRect.Width > 0 && focusRect.Height > 0)
+                ControlPaint.DrawFocusRectangle(g, focusRect, fore, fill.A > 0 ? fill : ModernTheme.Card);
         }
     }
 

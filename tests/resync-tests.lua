@@ -6,10 +6,11 @@ local function write(path, text)
     local f = assert(io.open(path, "wb")); f:write(text); f:close()
 end
 
-local function fixture(in_session)
+local function fixture(in_session, fail_first)
     write(room_file, "LIVE"); write(relay_file, "")
     local target = "https://example.invalid/synthetic"
-    local props = {path=target, idle="no", pause=false, ["time-pos"]=0}
+    local props = {path=target, idle="no", pause=false, ["time-pos"]=0,
+        ["track-list"]={{type="video",selected=true}}}
     local callbacks, bindings, ticks, loads = {}, {}, {}, {}
     local state = {now=0, remaining_errors=0, props=props, loads=loads}
     local fake = {
@@ -28,6 +29,7 @@ local function fixture(in_session)
         add_key_binding=function(_,key,fn) bindings[key]=fn end,
         add_periodic_timer=function(_,fn) ticks[#ticks+1]=fn;return {kill=function() end} end,
         commandv=function(command,path)
+            if command == "quit" then state.quit_requested = (state.quit_requested or 0) + 1; return end
             if command ~= "loadfile" then return end
             loads[#loads+1]=state.now
             callbacks["end-file"]({reason="stop"})
@@ -36,13 +38,15 @@ local function fixture(in_session)
                 state.remaining_errors=state.remaining_errors-1
                 props.path=nil; callbacks["end-file"]({reason="error"})
             else
-                props["eof-reached"]=false;props["time-pos"]=0;callbacks["file-loaded"]()
+                props["eof-reached"]=false;props["time-pos"]=0;callbacks["file-loaded"]();callbacks["playback-restart"]()
             end
         end
     }
     package.loaded.mp=fake
     dofile(options.recovery_source)
-    callbacks["start-file"]();callbacks["file-loaded"]()
+    callbacks["start-file"]()
+    if fail_first then props.path=nil;callbacks["end-file"]({reason="error"})
+    else callbacks["file-loaded"]();callbacks["playback-restart"]() end
     function state:tick(seconds)
         for _=1,seconds do
             self.now=self.now+1
@@ -61,7 +65,14 @@ local function fixture(in_session)
 end
 
 local ok,err=pcall(function()
-    local s=fixture(false);s:eof();s:tick(100);assert(#s.loads==0 and s.props.idle=="no","normal mpv file must not auto-reload")
+    local s=fixture(true, true)
+    assert(s.props.idle=="yes", "idle owned before the first successfully loaded file")
+    s:tick(4);assert(#s.loads==1 and s.props.path, "recover from failure before first file-loaded")
+    s=fixture(true,true);s.remaining_errors=20;s:tick(55)
+    assert(#s.loads==4 and s.quit_requested==1 and s.props.idle=="no","startup failure has bounded retries")
+    s=fixture(true);write(relay_file,"OFFLINE-ENDED");s:tick(100)
+    assert(#s.loads==0 and s.quit_requested==1 and s.props.idle=="no","confirmed terminal ends the owned playback")
+    s=fixture(false);s:eof();s:tick(100);assert(#s.loads==0 and s.props.idle=="no","normal mpv file must not auto-reload")
     s:manual();assert(#s.loads==1,"ordinary explicit binding remains available")
     s=fixture(true);s:eof();s.props.pause=true;s:tick(60);assert(#s.loads==0,"respect explicit pause")
     s:manual();assert(#s.loads==1 and s.props.pause,"manual refresh preserves deliberate pause")

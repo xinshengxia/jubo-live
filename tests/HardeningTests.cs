@@ -673,8 +673,12 @@ internal static partial class HardeningTests
                     ReadRequest(stream);
                     Thread.Sleep(600);          // 故意晚于播放器断开，复现「首包还没到，播放器已经走了」
                     byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: video/x-flv\r\nConnection: close\r\n\r\n");
-                    stream.Write(response, 0, response.Length);
-                    stream.Write(segment, 0, segment.Length);
+                    try
+                    {
+                        stream.Write(response, 0, response.Length);
+                        stream.Write(segment, 0, segment.Length);
+                    }
+                    catch (IOException) { } // 中转会在播放器走后主动中止上游，本夹具允许提前断开。
                 }
             }
         });
@@ -998,6 +1002,10 @@ internal static partial class HardeningTests
         TestRunner.Add("启动器", "mpv 空格、中文和逗号路径参数往返", TestMpvPathArguments);
         TestRunner.Add("播放", "mpv 直播音频时钟与缓冲画质策略", TestMpvLiveClockPolicy);
         TestRunner.Add("播放", "所选播放器指标的来源、丢帧与过期", TestPlayerMetrics);
+        TestRunner.Add("播放", "播放确认归属、加载与实际画质", TestOwnedPlaybackPhase);
+        TestRunner.Add("播放", "有效媒体推进与中转会话主连接", TestRelayMediaOwnership);
+        TestRunner.Add("播放", "取消启动会中断外部解析等待", TestLaunchCaptureCancellation);
+        TestRunner.Add("播放", "PotPlayer 有归属窗口才确认同档换线", TestPotCandidatePolicy);
         TestRunner.Add("解析", "B站原生流格式优先级与失败回退", TestBiliPlaybackUrl);
         TestRunner.Add("中转", "关闭等待后本次会话持续返回下播", TestStopAfterOffline);
         TestRunner.Add("凭据", "当前用户加密、临时解析与无损回退", TestReversibleLoginStorage);
@@ -1042,6 +1050,7 @@ internal static partial class HardeningTests
         RegisterReviewFixCases(launcher, self);
         RegisterCloseoutCases(launcher);
         RegisterDouyinRateLimitCases();
+        RegisterPlatformNetworkRegressionCases();
         RegisterFavoritesTransferCases();
         RegisterLoginHealthCases();
         RegisterWorkbenchUiCases();
@@ -1054,6 +1063,7 @@ internal static partial class HardeningTests
         RegisterUiPolishCases();
         RegisterDetailReviewCases(launcher);
         RegisterPersistenceConcurrencyCases(launcher, self);
+        RegisterUiDataFixCases();
         RegisterAuditPendingCases();
     }
 }

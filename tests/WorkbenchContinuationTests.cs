@@ -93,7 +93,7 @@ internal static partial class HardeningTests
             Control capacity = ContinuationSetting(page, "QueueCapacity");
             Check((int)capacity.GetType().GetProperty("Value", ReviewInstance).GetValue(capacity, null) == 55,
                 "未编辑的更多设置同步其他入口的最新值");
-            Check((bool)page.GetType().GetMethod("SaveChanges", ReviewInstance).Invoke(page, new object[] { false }), "嵌入更多设置保存成功");
+            Check(WaitWorkbenchSettingsSave(page), "嵌入更多设置保存成功");
             object result = ContinuationLoad(config, path);
             Check(!(bool)config.GetField("ShowScrolling").GetValue(result), "更多页实际修改被持久保存");
             Check((int)config.GetField("FontScalePercent").GetValue(result) == 130, "同次保存包含基本页实际修改");

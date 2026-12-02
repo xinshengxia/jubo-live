@@ -1,6 +1,6 @@
 {
   "schema": "livehub-deps-lock/1",
-  "generatedAt": "2026-11-26",
+  "generatedAt": "2026-12-02",
   "hashAlgorithm": "SHA-256；文件哈希与 components/bundles.files 里的 sha256 存小写十六进制，用于比较时统一转大写",
   "treeHashRule": "目录内每个文件写成一行 <小写相对路径（/ 分隔）>LF<大写文件 sha256>LF，行按小写相对路径字典序排列，对拼接后的 UTF-8 字节取 SHA-256（小写 hex）",
   "sourcePackages": [
@@ -43,13 +43,13 @@
     {
       "name": "yt-dlp",
       "distribution": "external",
-      "download": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp.exe",
+      "download": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe",
       "target": "bin/yt-dlp.exe",
       "source": "installed:bin/yt-dlp.exe",
-      "version": "2026.08.19",
+      "version": "2026.10.26",
       "versionEvidence": "yt-dlp.exe --version",
-      "sha256": "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a",
-      "size": 17840399,
+      "sha256": "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d",
+      "size": 23575744,
       "license": "Unlicense（public domain）",
       "note": "直播流地址解析兜底"
     },
@@ -70,8 +70,8 @@
       "source": "repo:live-title.lua",
       "version": "repository",
       "versionEvidence": "本次发布 commit 中的 live-title.lua；已通过控制条标题/时钟回归",
-      "sha256": "73894d9372776ad5e4bdf86f9d7a55fdf80d29f5739d335989a012383923bd5b",
-      "size": 12408,
+      "sha256": "54596bde8e45e20efc1ccdb003f5107851c99900696013a9ee6df6a021176ce7",
+      "size": 12549,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "mpv 窗口标题脚本；便携布局下启动器从 exe 旁边的 lua\\ 找它（livehub-paths.cs 的 Portable 分支）"
     },
@@ -81,8 +81,8 @@
       "source": "repo:live-resync.lua",
       "version": "unknown（脚本文件没有版本号）",
       "versionEvidence": "受跟踪脚本与固定 SHA-256 一致，复制到显式加载目录",
-      "sha256": "22d4bd58e9c1f216a232562679542cc6f101f1b85627e1b1bdb84e86103585fd",
-      "size": 6575,
+      "sha256": "de8f3fec144e932c33e0c4de6c3b603cf16d7930f878a17bce4f963efbab1295",
+      "size": 7649,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "重连/重新同步脚本；来源为当前干净源码检出"
     },
@@ -165,8 +165,8 @@
       ],
       "note": "Windows x86_64 mpv runtime with byte-identical copies of the launcher playback scripts.",
       "fileCount": 4,
-      "bytes": 122825255,
-      "treeSha256": "66f3b57679821bdbab7e88a4130942a49dc77333acf3b89637a4a31f5f1d6b39",
+      "bytes": 122826470.0,
+      "treeSha256": "abb375dfa6261ce202d475a292ef0026193ed2bfb0293e1e98ec920e2d4acd46",
       "files": [
         {
           "path": "mpv.com",
@@ -180,13 +180,13 @@
         },
         {
           "path": "portable_config/scripts/live-resync.lua",
-          "sha256": "22d4bd58e9c1f216a232562679542cc6f101f1b85627e1b1bdb84e86103585fd",
-          "size": 6575
+          "sha256": "de8f3fec144e932c33e0c4de6c3b603cf16d7930f878a17bce4f963efbab1295",
+          "size": 7649
         },
         {
           "path": "portable_config/scripts/live-title.lua",
-          "sha256": "73894d9372776ad5e4bdf86f9d7a55fdf80d29f5739d335989a012383923bd5b",
-          "size": 12408
+          "sha256": "54596bde8e45e20efc1ccdb003f5107851c99900696013a9ee6df6a021176ce7",
+          "size": 12549
         }
       ]
     },

@@ -46,7 +46,7 @@ internal sealed class ModernScrollbarSkin : NativeWindow
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        if (painting || Handle == IntPtr.Zero || owner.IsDisposed) return;
+        if (ModernTheme.HighContrast || painting || Handle == IntPtr.Zero || owner.IsDisposed) return;
         if (m.Msg == 0x0085 || m.Msg == 0x000F || m.Msg == 0x0317 || m.Msg == 0x0318
             || m.Msg == 0x0114 || m.Msg == 0x0115 || m.Msg == 0x00A0)
         {

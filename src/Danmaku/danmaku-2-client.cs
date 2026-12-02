@@ -22,6 +22,7 @@ using System.Web.Script.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using BrotliSharpLib;
 // --------------------------------------------------------------------------------------------
@@ -51,14 +52,15 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
 
     private readonly string _roomArg;
     private readonly string _cookieFile;
-    private volatile bool _stopping;
+    private readonly CancellationTokenSource _stop = new CancellationTokenSource();
+    private bool Stopping { get { return _stop.IsCancellationRequested; } }
+    private string _metadataRoom;
 
-    /// 房间表情字典（`[大笑]` 这类方括号代码 → 图片）。内容在 FetchEmoticons() 里原地填充，
-    /// 所以渲染器**可以一直持有这个引用**，不必每次重新获取。
-    private readonly EmoticonDictionary _emoticons = new EmoticonDictionary();
+    // 发布完整快照，避免覆盖层读字典时后台还在逐条添加。
+    private volatile EmoticonDictionary _emoticons = new EmoticonDictionary();
     public EmoticonDictionary Emoticons { get { return _emoticons; } }
 
-    private string _realRoomId = "0";
+    private volatile string _realRoomId = "0";
     private string _roomTitle = "";
     private string _anchorName = "";
     private int _liveStatus = -1;
@@ -107,35 +109,31 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
 
     public void Stop()
     {
-        _stopping = true;
+        _stop.Cancel();
     }
 
     // ------------------------------------------------------------------ 主循环
     public void Run()
     {
         int attempt = 0;
-        while (!_stopping)
+        bool needsHandshake = true;
+        while (!Stopping)
         {
             try
             {
-                if (attempt == 0) Handshake();
+                if (needsHandshake) { Handshake(); needsHandshake = false; }
                 RunOnce();
-                attempt = 0;                       // 正常断开（服务端换了节点之类）→ 立刻重连一次
+                attempt = 0;
+                needsHandshake = true;
             }
             catch (Exception ex)
             {
                 attempt++;
-                if (!_stopping) { PlatformHealth.Record("bili", "danmaku", PlatformHealth.Classify(ex)); Say("弹幕连接中断：" + Describe(ex)); }
+                if (attempt >= 2 || ex is System.Security.Authentication.AuthenticationException) needsHandshake = true;
+                if (!Stopping) { PlatformHealth.Record("bili", "danmaku", PlatformHealth.Classify(ex)); Say("弹幕连接中断：" + Describe(ex)); }
             }
-            if (_stopping) break;
-            // 指数退避 1s → 2s → 4s → … 上限 30s；认证失败会重跑 Handshake 换 token
-            int wait = (int)Math.Min(30, Math.Pow(2, Math.Min(attempt, 5)));
-            for (int i = 0; i < wait * 10 && !_stopping; i++) Thread.Sleep(100);
-            if (attempt >= 2)
-            {
-                try { Handshake(); attempt = 0; }
-                catch (Exception ex) { if (!_stopping) Say("重新握手失败：" + Describe(ex)); }
-            }
+            int seconds = Math.Min(30, 1 << Math.Min(Math.Max(attempt - 1, 0), 5));
+            if (_stop.Token.WaitHandle.WaitOne(seconds * 1000)) break;
         }
     }
 
@@ -183,22 +181,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
             _liveStatus = Int(data, "live_status", -1);
         }
         if (_realRoomId == "0") _realRoomId = _roomArg;
-        try
-        {
-            Dictionary<string, object> anchor = Json(HttpGet(
-                "https://api.live.bilibili.com/live_user/v1/UserInfo/get_anchor_in_room?roomid=" + _realRoomId,
-                "https://live.bilibili.com/"));
-            Dictionary<string, object> ad = Dict(anchor == null ? null : Val(anchor, "data"));
-            Dictionary<string, object> ai = Dict(ad == null ? null : Val(ad, "info"));
-            if (ai != null) _anchorName = Str(ai, "uname");
-        }
-        catch (Exception) { }
-        Info("真实房号 " + _realRoomId
-            + "｜" + (_roomTitle == null ? "" : _roomTitle)
-            + "｜" + (_liveStatus == 1 ? "直播中" : _liveStatus == 2 ? "轮播中" : "未开播"));
-
-        // ①.5 房间表情字典 —— 必须在真实房号之后。
-        FetchEmoticons();
+        PublishRoomInfo();
 
         // ② 登录态：带了 uid 却配着失效 token 会被服务端踢，所以先问清楚
         _uid = 0;
@@ -266,6 +249,41 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
             }
         if (_hosts.Count == 0) _hosts.Add("broadcastlv.chat.bilibili.com");
         Say("B站：已获取弹幕服务器，等待认证");
+        QueueRoomMetadata(_realRoomId);
+    }
+
+    private void PublishRoomInfo()
+    {
+        if (!Stopping) Info("真实房号 " + _realRoomId + "｜" + (_roomTitle ?? "")
+            + "｜" + (_liveStatus == 1 ? "直播中" : _liveStatus == 2 ? "轮播中" : _liveStatus == 0 ? "未开播" : "状态未知"));
+    }
+
+    private void QueueRoomMetadata(string room)
+    {
+        if (Stopping || Volatile.Read(ref _metadataRoom) == room) return;
+        Volatile.Write(ref _metadataRoom, room);
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                var anchor = Json(HttpGet("https://api.live.bilibili.com/live_user/v1/UserInfo/get_anchor_in_room?roomid="
+                    + Uri.EscapeDataString(room), "https://live.bilibili.com/"));
+                var info = Dict(Val(Dict(Val(anchor, "data")), "info"));
+                if (info != null && !Stopping && _realRoomId == room)
+                {
+                    _anchorName = Str(info, "uname");
+                    PublishRoomInfo();
+                }
+            }
+            catch (Exception ex) { if (!Stopping) Diagnostics.Report("bili-anchor", ex); }
+            if (!Stopping && _realRoomId == room)
+            {
+                EmoticonDictionary before = _emoticons;
+                FetchEmoticons(room);
+                if (ReferenceEquals(before, _emoticons))
+                    Interlocked.CompareExchange(ref _metadataRoom, null, room);
+            }
+        });
     }
 
     /// 拉取当前房间的**表情字典**并把 `[名称]` → 图片 URL 填进 _emoticons。
@@ -279,13 +297,14 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
     ///   · platform 必须是 `pc`：传 `web` → 「参数错误，平台来源错误」
     ///
     /// 失败只记一行日志：表情退化回方括号文本，**不能影响弹幕接收**。
-    private void FetchEmoticons()
+    private void FetchEmoticons(string room)
     {
         try
         {
             string url = "https://api.live.bilibili.com/xlive/web-ucenter/v2/emoticon/GetEmoticons"
-                + "?platform=pc&room_id=" + Uri.EscapeDataString(_realRoomId);
+                + "?platform=pc&room_id=" + Uri.EscapeDataString(room);
             Dictionary<string, object> root = Json(HttpGet(url, "https://live.bilibili.com/"));
+            if (Stopping || _realRoomId != room) return;
             if (root == null)
             {
                 DanmakuHost.Log("表情字典：接口没返回可解析的 JSON，表情按文本显示");
@@ -312,6 +331,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
                 return;
             }
 
+            var emoticons = new EmoticonDictionary();
             foreach (object packageObj in packages)
             {
                 Dictionary<string, object> package = Dict(packageObj);
@@ -323,20 +343,21 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
                     Dictionary<string, object> item = Dict(itemObj);
                     if (item == null) continue;
                     // emoji 字段**本身就带方括号**（实测值形如 "[大笑]"），Add 里会规范化
-                    _emoticons.Add(Str(item, "emoji"), Str(item, "url"));
+                    emoticons.Add(Str(item, "emoji"), Str(item, "url"));
                 }
             }
 
-            if (_emoticons.Count > 0)
+            if (Stopping || _realRoomId != room) return;
+            if (emoticons.Count > 0)
             {
                 // ⚠️ 打到**日志**里，不能只走状态栏。用户报「某个表情不显示」时，
                 //    第一个要回答的问题就是「字典拿到几条、里面到底有没有那个代码」，
                 //    而状态栏一闪就过去了、事后查不到。
                 string probeUrl;
-                DanmakuHost.Log("表情字典 " + _emoticons.Count + " 个"
-                    + "｜有[大笑]=" + (_emoticons.TryGet("[大笑]", out probeUrl) ? "是" : "否")
-                    + "｜有[虎年]=" + (_emoticons.TryGet("[虎年]", out probeUrl) ? "是" : "否"));
-                Say("表情字典 " + _emoticons.Count + " 个");
+                DanmakuHost.Log("表情字典 " + emoticons.Count + " 个"
+                    + "｜有[大笑]=" + (emoticons.TryGet("[大笑]", out probeUrl) ? "是" : "否")
+                    + "｜有[虎年]=" + (emoticons.TryGet("[虎年]", out probeUrl) ? "是" : "否"));
+                _emoticons = emoticons;
                 Action handler = EmoticonsLoaded;
                 if (handler != null) handler();
             }
@@ -350,8 +371,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         }
         catch (Exception ex)
         {
-            Diagnostics.Report("bili-emoticon", ex);
-            Say("表情字典拉取失败，表情按文本显示");
+            if (!Stopping) Diagnostics.Report("bili-emoticon", ex);
         }
     }
 
@@ -381,52 +401,102 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
             // 实测：net48 的 ClientWebSocketOptions 用 WebHeaderCollection，User-Agent 是受限标头，
             // SetRequestHeader 会抛 ArgumentException。不设 UA 也能正常认证收包，所以不设。
 
-            ManualResetEventSlim done = new ManualResetEventSlim(false);
-            Exception failure = null;
-
             Uri uri = new Uri("wss://" + host + ":443/sub");
             Say("连接 " + host + " …");
-            ws.ConnectAsync(uri, CancellationToken.None).Wait(10000);
+            using (_stop.Token.Register(delegate { DanmakuSocket.Abort(ws); }))
+                SocketOperation(delegate(CancellationToken token) { return ws.ConnectAsync(uri, token); },
+                    10000, "B站弹幕连接超时");
+            RunConnected(ws, 8000, 10000, 25000, HeartbeatAckWatch.TimeoutMs);
+        }
+    }
 
-            SendPacket(ws, 7, Encoding.UTF8.GetBytes(AuthPayload()));
-
-            // 收包线程
-            Thread receiver = new Thread(delegate ()
+    internal void RunConnected(WebSocket socket, int sendTimeoutMs, int authTimeoutMs,
+        int heartbeatIntervalMs, int heartbeatTimeoutMs)
+    {
+        var watch = new HeartbeatAckWatch(heartbeatTimeoutMs);
+        int authenticated = 0;
+        Task receiver = null;
+        using (_stop.Token.Register(delegate { socket.Abort(); }))
+        try
+        {
+            SendPacket(socket, 7, Encoding.UTF8.GetBytes(AuthPayload()), sendTimeoutMs);
+            int authStarted = Environment.TickCount;
+            Action<int> observeControl = delegate(int operation)
+            {
+                if (operation == 8) Interlocked.Exchange(ref authenticated, 1);
+                else if (operation == 3) watch.Acknowledge();
+            };
+            receiver = Task.Run(delegate
             {
                 byte[] buffer = new byte[16 * 1024];
-                try
+                while (!Stopping)
                 {
-                    while (!_stopping && ws.State == WebSocketState.Open)
+                    byte[] packet = DanmakuSocket.ReceiveMessage(socket, buffer);
+                    if (packet == null) return;
+                    FeedConnectionPacket(packet, observeControl);
+                }
+            });
+            int? lastBeat = null;
+            while (!Stopping && !receiver.IsCompleted)
+            {
+                int tick = Environment.TickCount;
+                if (Volatile.Read(ref authenticated) == 0)
+                {
+                    if (unchecked(tick - authStarted) >= authTimeoutMs)
+                        throw new TimeoutException("B站弹幕认证回执超时");
+                }
+                else
+                {
+                    if (watch.ShouldReconnect(tick)) throw new TimeoutException("B站弹幕连续两次心跳无回包");
+                    if (!lastBeat.HasValue || unchecked(tick - lastBeat.Value) >= heartbeatIntervalMs)
                     {
-                        byte[] packet;
-                        try { packet = DanmakuSocket.ReceiveMessage(ws, buffer); }
-                        catch (Exception ex) { failure = ex; break; }
-                        if (packet == null) break;
-                        Feed(packet);
+                        lastBeat = tick;
+                        watch.Begin(tick);
+                        SendPacket(socket, 2, Encoding.UTF8.GetBytes("[object Object]"), sendTimeoutMs);
                     }
                 }
-                catch (Exception ex) { failure = ex; }
-                finally { done.Set(); }
-            });
-            receiver.IsBackground = true;
-            receiver.Start();
-
-            // 心跳：25 秒一次；超过 60 秒不发会被服务端断开
-            DateTime lastBeat = DateTime.MinValue;
-            while (!_stopping && ws.State == WebSocketState.Open && !done.IsSet)
-            {
-                if ((DateTime.UtcNow - lastBeat).TotalSeconds >= 25)
-                {
-                    try { SendPacket(ws, 2, Encoding.UTF8.GetBytes("[object Object]")); }
-                    catch (Exception ex) { failure = ex; break; }
-                    lastBeat = DateTime.UtcNow;
-                }
-                done.Wait(200);
+                _stop.Token.WaitHandle.WaitOne(Math.Max(1, Math.Min(100, Math.Min(authTimeoutMs, heartbeatTimeoutMs) / 2)));
             }
+            if (!Stopping)
+            {
+                receiver.GetAwaiter().GetResult();
+                if (Volatile.Read(ref authenticated) == 0) throw new IOException("B站弹幕在认证回执前断开");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (!Stopping) throw;
+        }
+        finally
+        {
+            socket.Abort();
+            if (receiver != null)
+                try { receiver.GetAwaiter().GetResult(); }
+                catch (Exception) { /* 首个连接失败已交给外层，终止接收的异常无需重复报告。 */ }
+        }
+    }
 
-            try { ws.Abort(); } catch (Exception) { }
-            done.Wait(2000);
-            if (failure != null) throw failure;
+    private void SocketOperation(Func<CancellationToken, Task> start, int timeoutMs, string timeoutMessage)
+    {
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
+        {
+            _stop.Token.ThrowIfCancellationRequested();
+            deadline.CancelAfter(timeoutMs);
+            Task operation = start(deadline.Token);
+            try { operation.Wait(deadline.Token); }
+            catch (Exception ex)
+            {
+                if (!deadline.IsCancellationRequested)
+                {
+                    if (ex is AggregateException) operation.GetAwaiter().GetResult();
+                    throw;
+                }
+                operation.ContinueWith(delegate(Task failed) { GC.KeepAlive(failed.Exception); },
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                _stop.Token.ThrowIfCancellationRequested();
+                throw new TimeoutException(timeoutMessage);
+            }
         }
     }
 
@@ -445,7 +515,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
             + (_token == null ? "" : ",\"key\":\"" + _token + "\"") + "}";
     }
 
-    private static void SendPacket(ClientWebSocket ws, int operation, byte[] body)
+    private void SendPacket(WebSocket ws, int operation, byte[] body, int timeoutMs)
     {
         byte[] packet = new byte[16 + body.Length];
         WriteBe32(packet, 0, packet.Length);
@@ -454,18 +524,25 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         WriteBe32(packet, 8, operation);
         WriteBe32(packet, 12, 1);
         Array.Copy(body, 0, packet, 16, body.Length);
-        ws.SendAsync(new ArraySegment<byte>(packet), WebSocketMessageType.Binary, true, CancellationToken.None)
-            .Wait(8000);
+        SocketOperation(delegate(CancellationToken token)
+        {
+            return ws.SendAsync(new ArraySegment<byte>(packet), WebSocketMessageType.Binary, true, token);
+        }, timeoutMs, "B站弹幕发送超时");
     }
 
     // ------------------------------------------------------------------ 解包
     private void Feed(byte[] chunk)
     {
-        int remaining = DanmakuMessageLimits.MaxExpandedBytes;
-        FeedBounded(chunk, 0, ref remaining);
+        FeedConnectionPacket(chunk, null);
     }
 
-    private void FeedBounded(byte[] chunk, int depth, ref int remaining)
+    private void FeedConnectionPacket(byte[] chunk, Action<int> onControl)
+    {
+        int remaining = DanmakuMessageLimits.MaxExpandedBytes;
+        FeedBounded(chunk, 0, ref remaining, onControl);
+    }
+
+    private void FeedBounded(byte[] chunk, int depth, ref int remaining, Action<int> onControl)
     {
         if (depth > DanmakuMessageLimits.MaxCompressionDepth) throw new InvalidDataException("弹幕压缩嵌套过深");
         DanmakuMessageLimits.CheckAppend(0, chunk.Length, remaining);
@@ -493,17 +570,23 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
                         : "B站弹幕认证回执缺少有效结果码";
                     throw new System.Security.Authentication.AuthenticationException(reason);
                 }
+                if (onControl != null) onControl(op);
                 PlatformHealth.Record("bili", "danmaku", "ready");
                 Say("B站弹幕已认证，等待新消息");
                 continue;
             }
+            if (op == 3)
+            {
+                if (onControl != null) onControl(op);
+                continue;
+            }
             if (op != 5) continue;
 
-            if (ver == 2) FeedBounded(Inflate(body), depth + 1, ref remaining);
+            if (ver == 2) FeedBounded(Inflate(body), depth + 1, ref remaining, onControl);
             // 2026-11-07：ver=3 = 原始 brotli 流，解出的同样是嵌套帧（与 ver=2 结构一致）。
             // 认证包仍请求 protover=2（现网主路径）；这里只是服务端升级/异常时的防御性兼容，
             // 解码走仓库内 vendored 的 BrotliSharpLib 解码子集（src\Brotli），预算/深度限制沿用上方。
-            else if (ver == 3) FeedBounded(DecompressBrotli(body), depth + 1, ref remaining);
+            else if (ver == 3) FeedBounded(DecompressBrotli(body), depth + 1, ref remaining, onControl);
             else if (ver == 0 || ver == 1) Dispatch(Encoding.UTF8.GetString(body));
         }
     }
@@ -705,9 +788,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         if (referer != null) request.Referer = referer;
         request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
         request.Headers["Accept-Encoding"] = "gzip, deflate";
-        using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-        using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            return reader.ReadToEnd();
+        return MetadataRequestBudget.ReadResponse(request, _stop.Token, MetadataRequestBudget.PageBytes);
     }
 
     private void LoadCookies()

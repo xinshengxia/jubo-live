@@ -229,6 +229,9 @@ mp.add_periodic_timer(2, function()
         local reason = relay:match("^REPLAY%-UNAVAILABLE|(.+)$") or "未解析到可用直链"
         want = "[重播流不可用]"
         text = "重播流取不到（" .. reason .. "）"
+    elseif relay == "OFFLINE-ENDED" then
+        want = "[下播已结束]"
+        text = "主播已下播，本次中转会话结束"
     elseif room:match("^OFFLINE") or relay:match("^OFFLINE") then
         -- 中转写 OFFLINE 说明它已经确认「主播没在播」（不是网络问题），所以立刻按已下播提示
         want = "[已下播]"
@@ -253,7 +256,7 @@ mp.add_periodic_timer(2, function()
         applyTitle()
         if text then
             mp.osd_message(text, 8)
-        elseif notice and (room == "LIVE" or relay == "ONLINE")
+        elseif notice and (room:match("^LIVE") or relay == "ONLINE")
             and not mp.get_property_native("eof-reached") and not mp.get_property_native("core-idle") then
             mp.osd_message("已恢复播放", 4)
         end

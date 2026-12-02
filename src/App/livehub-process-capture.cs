@@ -12,6 +12,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -24,6 +25,13 @@ using System.Windows.Forms;
 // 从主 partial 原样搬运；仍在同一 net48 编译单元。
 internal static partial class LiveHub
 {
+    private static CancellationTokenRegistration ObservePlaybackRequest(HttpWebRequest request)
+    {
+        CancellationToken token = CurrentPlaybackCancellation;
+        token.ThrowIfCancellationRequested();
+        return token.Register(delegate { request.Abort(); });
+    }
+
     private static string FirstUrl(string text)
     {
         if (text == null) return null;
@@ -60,37 +68,63 @@ internal static partial class LiveHub
         psi.CreateNoWindow = true;
         psi.StandardOutputEncoding = Encoding.UTF8;
         psi.StandardErrorEncoding = Encoding.UTF8;
+        CancellationToken token = CurrentPlaybackCancellation;
+        token.ThrowIfCancellationRequested();
         using (Process p = new Process())
         {
             p.StartInfo = psi;
-            var stdout = new StringBuilder();
-            bool overflow = false;
-            p.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)
-            {
-                if (e.Data == null) return;
-                lock (stdout)
-                {
-                    // 超限后继续排空管道（不然子进程会卡在写满的管道上），但不再占用内存。
-                    if (maxChars > 0 && stdout.Length + e.Data.Length + 1 > maxChars) { overflow = true; return; }
-                    stdout.AppendLine(e.Data);
-                }
-            };
-            p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { }; // 必须并发排空 stderr
+            var clock = Stopwatch.StartNew();
             p.Start();
-            p.BeginOutputReadLine();
-            p.BeginErrorReadLine();
-            if (!p.WaitForExit(timeoutMs))
+            using (OwnCaptureProcessTree(p))
+            using (token.Register(delegate { StopCapture(p); }))
             {
-                try { p.Kill(); } catch (Exception) { }
-                try { p.WaitForExit(5000); } catch (Exception) { }
-                throw new InvalidOperationException("解析超时：" + Path.GetFileName(psi.FileName));
+                Task<Tuple<string, bool>> stdout = DrainCapture(p.StandardOutput, maxChars, true);
+                Task<Tuple<string, bool>> stderr = DrainCapture(p.StandardError, 0, false);
+                try
+                {
+                    while (!p.WaitForExit(Math.Max(0, Math.Min(100, timeoutMs - (int)clock.ElapsedMilliseconds))))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (clock.ElapsedMilliseconds >= timeoutMs) throw CaptureTimeout(psi);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    if (!Task.WaitAll(new Task[] { stdout, stderr },
+                        Math.Max(0, timeoutMs - (int)clock.ElapsedMilliseconds), token)) throw CaptureTimeout(psi);
+                    exitCode = p.ExitCode;
+                    truncated = stdout.Result.Item2;
+                    return stdout.Result.Item1;
+                }
+                finally { if (!p.HasExited) StopCapture(p); }
             }
-            p.WaitForExit(); // 等待异步输出事件处理完毕
-            exitCode = p.ExitCode;
-            string output;
-            lock (stdout) { truncated = overflow; output = stdout.ToString(); }
-            return output;
         }
+    }
+
+    private static InvalidOperationException CaptureTimeout(ProcessStartInfo start)
+    {
+        return new InvalidOperationException("解析超时：" + Path.GetFileName(start.FileName));
+    }
+
+    private static void StopCapture(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception ex) { Diagnostics.Report("停止解析进程", ex); }
+    }
+
+    private static async Task<Tuple<string, bool>> DrainCapture(StreamReader reader, int maxChars, bool retain)
+    {
+        char[] buffer = new char[4096];
+        var output = new StringBuilder();
+        bool truncated = false;
+        int count;
+        while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+        {
+            if (!retain) continue;
+            int keep = maxChars == 0 ? count : Math.Min(count, maxChars - output.Length);
+            output.Append(buffer, 0, keep);
+            truncated |= keep < count;
+        }
+        return Tuple.Create(output.ToString(), truncated);
     }
 
     // B站：查一下主播名（公开接口、匿名、不读 Cookie），用作「主播 - 标题」的前缀。

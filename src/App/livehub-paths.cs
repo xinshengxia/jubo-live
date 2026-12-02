@@ -213,7 +213,7 @@ internal static partial class LiveHub
             Note(key, resolved, "命令行 --" + key + "=（覆盖便携布局默认）");
             return resolved;
         }
-        if (PathConfigValues.TryGetValue(key, out value) && value.Length > 0)
+        if (TryConfiguredToolPath(key, out value) && value.Length > 0)
         {
             string resolved = ExpandPath(value, Path.GetDirectoryName(Application.ExecutablePath));
             Note(key, resolved, "配置文件（界面里选的播放器）");
@@ -237,24 +237,31 @@ internal static partial class LiveHub
             string target = PathConfigFile;
             if (string.IsNullOrEmpty(target))
                 target = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "live-hub.json");
-            var root = new Dictionary<string, object>();
-            if (File.Exists(target))
-            {
-                try
-                {
-                    var loaded = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(target, Encoding.UTF8));
-                    if (loaded != null) root = loaded;
-                }
-                catch (Exception ex) { Diagnostics.Report("旧 live-hub.json 损坏，按新文件重写", ex); }
-            }
             string configKey = tool == "yt-dlp" ? "ytdlp" : tool;
-            root[configKey] = path;
-            AtomicWriteAllText(target, new JavaScriptSerializer().Serialize(root));
-            PathConfigFile = target;
-            PathConfigValues[configKey.ToLowerInvariant()] = path;
+            WithDataWriteLock(target, delegate
+            {
+                var serializer = new JavaScriptSerializer();
+                string json;
+                try { json = File.ReadAllText(target, Encoding.UTF8); }
+                catch (FileNotFoundException) { json = null; }
+                catch (DirectoryNotFoundException) { json = null; }
+                var root = json == null ? new Dictionary<string, object>() : serializer.Deserialize<Dictionary<string, object>>(json);
+                if (root == null) throw new InvalidDataException("播放器路径配置必须是 JSON 对象");
+                foreach (string key in new List<string>(root.Keys))
+                    if (string.Equals(key, configKey, StringComparison.OrdinalIgnoreCase)) root.Remove(key);
+                root[configKey] = path;
+                AtomicWriteAllText(target, serializer.Serialize(root));
+                PathConfigFile = target;
+                lock (PathConfigValues) PathConfigValues[configKey.ToLowerInvariant()] = path;
+            });
             return true;
         }
         catch (Exception ex) { error = ex.GetType().Name + "：" + ex.Message; return false; }
+    }
+
+    private static bool TryConfiguredToolPath(string key, out string value)
+    {
+        lock (PathConfigValues) return PathConfigValues.TryGetValue(key, out value);
     }
 
     /// <summary>界面用：当前生效的播放器路径（tool = "mpv" / "potplayer"）。</summary>
@@ -310,7 +317,7 @@ internal static partial class LiveHub
             return resolved;
         }
         // ② 配置文件
-        if (PathConfigValues.TryGetValue(configKey, out value) && value.Length > 0)
+        if (TryConfiguredToolPath(configKey, out value) && value.Length > 0)
         {
             Note(key, value, "配置文件 " + Path.GetFileName(PathConfigFile));
             return value;
@@ -350,7 +357,7 @@ internal static partial class LiveHub
             dir = ExpandPath(value, Path.GetDirectoryName(Application.ExecutablePath));
             source = "命令行 --" + key + "=";
         }
-        else if (PathConfigValues.TryGetValue(configKey, out value) && value.Length > 0)
+        else if (TryConfiguredToolPath(configKey, out value) && value.Length > 0)
         {
             dir = value;
             source = "配置文件 " + Path.GetFileName(PathConfigFile);

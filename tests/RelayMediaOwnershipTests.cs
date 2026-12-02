@@ -1,0 +1,127 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+
+internal static partial class HardeningTests
+{
+    private static object RelayPolicy(string name)
+    {
+        return Activator.CreateInstance(hub.GetNestedType(name, BindingFlags.NonPublic), true);
+    }
+
+    private static object CallPolicy(object policy, string method, params object[] args)
+    {
+        return policy.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(policy, args);
+    }
+
+    private static void TestPotCandidatePolicy()
+    {
+        Type state = hub.GetNestedType("PotStartupState", BindingFlags.NonPublic);
+        var ready = Enum.Parse(state, "Ready");
+        var noMedia = Enum.Parse(state, "NoMedia");
+        var unknown = Enum.Parse(state, "Unknown");
+        var first = new IntPtr(10);
+        var second = new IntPtr(20);
+        var sample = RelayPolicy("PotStartupObservation");
+        Check(!(bool)CallPolicy(sample, "ShouldSwitch", IntPtr.Zero, noMedia, 0L), "无归属窗口无法判断线路故障");
+        for (long time = 0; time < 3500; time += 500)
+            Check(!(bool)CallPolicy(sample, "ShouldSwitch", first, noMedia, time), "开始加载期间不得重开");
+        Check((bool)CallPolicy(sample, "ShouldSwitch", first, noMedia, 3500L), "稳定无媒体窗口可请求换线");
+        Check(!(bool)CallPolicy(sample, "ShouldSwitch", first, unknown, 3600L)
+            && !(bool)CallPolicy(sample, "ShouldSwitch", first, noMedia, 3700L),
+            "未知响应中断连续无媒体证明");
+        Check(!(bool)CallPolicy(sample, "ShouldSwitch", second, noMedia, 9000L)
+            && !(bool)CallPolicy(sample, "ShouldSwitch", second, ready, 12000L),
+            "新窗口重新计时，已播放或暂停保持当前播放器");
+
+        Type candidate = hub.GetNestedType("BiliStreamCandidate", BindingFlags.NonPublic);
+        Type listType = typeof(System.Collections.Generic.List<>).MakeGenericType(candidate);
+        var choices = (System.Collections.IList)Activator.CreateInstance(listType);
+        foreach (int quality in new[] { 400, 250, 400, 0, 400, 400 })
+        {
+            object item = Activator.CreateInstance(candidate, true);
+            candidate.GetProperty("Quality").SetValue(item, quality, null);
+            choices.Add(item);
+        }
+        var matching = (System.Collections.IList)Call("SameQualityPotCandidates", choices);
+        Check(matching.Count == 3 && matching[0] == choices[0] && matching[1] == choices[2] && matching[2] == choices[4],
+            "只尝试相同实际档位，保留顺序且最多三路");
+
+        int closeCalls = 0;
+        Func<bool> acknowledged = delegate { closeCalls++; return true; };
+        Func<bool> denied = delegate { closeCalls++; return false; };
+        Func<bool> stillAlive = delegate { return false; };
+        Func<bool> exited = delegate { return true; };
+        Check(!(bool)Call("ConfirmPotExitForRetry", denied, exited, CancellationToken.None),
+            "未受理关闭请求时不换线");
+        Check(!(bool)Call("ConfirmPotExitForRetry", acknowledged, stillAlive, CancellationToken.None),
+            "未确认原播放器退出时不换线");
+        Check(!(bool)Call("ConfirmPotExitForRetry", acknowledged, exited, new CancellationToken(true)) && closeCalls == 2,
+            "取消时不触碰原播放器");
+        Check((bool)Call("ConfirmPotExitForRetry", acknowledged, exited, CancellationToken.None),
+            "原播放器确认退出才允许下一路");
+    }
+
+    private static void TestLaunchCaptureCancellation()
+    {
+        FieldInfo field = hub.GetField("launchCancellation", BindingFlags.Static | BindingFlags.NonPublic);
+        object previous = field.GetValue(null);
+        string shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        if (!File.Exists(shell)) TestRunner.Skip("没有可用的合成解析辅助进程");
+        using (var request = new CancellationTokenSource())
+        {
+            try
+            {
+                field.SetValue(null, request.Token);
+                request.CancelAfter(250);
+                var clock = Stopwatch.StartNew();
+                bool cancelled = false;
+                try
+                {
+                    Call("RunCaptureBounded", shell, "-NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 6\"",
+                        8000, 128, -1, false);
+                }
+                catch (TargetInvocationException ex) { cancelled = ex.InnerException is OperationCanceledException; }
+                Check(cancelled && clock.ElapsedMilliseconds < 4000, "取消请求可以中断正在等待的辅助进程");
+            }
+            finally { field.SetValue(null, previous); }
+        }
+    }
+
+    private static void TestRelayMediaOwnership()
+    {
+        var progress = RelayPolicy("RelayTrackProgress");
+        Check((int)CallPolicy(progress, "Observe", AuditMediaTag(18, 1, 64)) == -1, "元数据不构成媒体推进");
+        Check((int)CallPolicy(progress, "Observe", VideoTag(42, 0)) == -1, "初始化包不构成媒体推进");
+        Check((int)CallPolicy(progress, "Observe", VideoTag(42, 1)) == 1, "视频首帧可确认媒体");
+        Check((int)CallPolicy(progress, "Observe", VideoTag(42, 1)) == -1, "重复视频时间戳不构成推进");
+        Check((int)CallPolicy(progress, "Observe", AuditMediaTag(8, 43, 64)) == 0, "音频独立判断进展");
+        Check((int)CallPolicy(progress, "Observe", VideoTag(44, 1)) == 1, "视频只有自己的时间戳变大才推进");
+
+        var output = RelayPolicy("RelayOutputOwnership");
+        long older = (long)CallPolicy(output, "Attach");
+        long newer = (long)CallPolicy(output, "Attach");
+        int writes = 0;
+        Action write = delegate { writes++; };
+        CallPolicy(output, "Publish", older, true, write);
+        CallPolicy(output, "Publish", newer, true, write);
+        Check(writes == 1, "仅完成连接的探测不覆盖现有输出");
+        CallPolicy(output, "Confirm", newer);
+        CallPolicy(output, "Publish", older, true, write);
+        CallPolicy(output, "Publish", newer, false, write);
+        Check(writes == 2, "新媒体连接取得所有权，旧连接状态被拒绝");
+        CallPolicy(output, "Detach", newer);
+        CallPolicy(output, "Publish", older, false, write);
+        Check(writes == 3, "新连接退出后恢复现有连接的发布权");
+
+        var first = Activator.CreateInstance(hub.GetNestedType("RelayFirstAddress", BindingFlags.NonPublic),
+            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { "fixture-first" }, null);
+        Check((string)CallPolicy(first, "Take") == "fixture-first" && CallPolicy(first, "Take") == null,
+            "预取斗鱼地址只交给第一条有效连接");
+        Check((string)Call("RelayStreamlinkQuality", "best") == "best"
+            && ((string)Call("RelayStreamlinkQuality", "high")).StartsWith("1080p")
+            && ((string)Call("RelayStreamlinkQuality", "smooth")).EndsWith("worst"), "备用解析保留请求档位");
+    }
+}

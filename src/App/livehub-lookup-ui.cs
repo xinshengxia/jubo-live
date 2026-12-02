@@ -5,14 +5,19 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Threading;
 using System.Windows.Forms;
+using System.Threading.Tasks;
 
 internal static partial class LiveHub
 {
     private static readonly LookupService SharedLookupService = new LookupService();
     private static readonly LookupVerifier SharedLookupVerifier = new LookupVerifier();
-    private static void ShowLookup(Form owner, Action<LookupCandidate, string> save)
+    private static void ShowLookup(Form owner, Func<LookupCandidate, string, Task> save)
     {
-        using (var ui = new LookupUi("all", "", save, SharedLookupService, SharedLookupVerifier)) ui.Form.ShowDialog(owner);
+        using (var ui = new LookupUi("all", "", null, SharedLookupService, SharedLookupVerifier))
+        {
+            ui.SaveAsync = save;
+            ui.Form.ShowDialog(owner);
+        }
     }
 
     internal sealed class LookupUi : IDisposable
@@ -42,9 +47,10 @@ internal static partial class LiveHub
         internal readonly LookupVerifier Verifier;
         private readonly LookupGeneration queries = new LookupGeneration(), selections = new LookupGeneration();
         private readonly Action<LookupCandidate, string> save;
+        internal Func<LookupCandidate, string, Task> SaveAsync;
         private CancellationTokenSource queryCancel, verifyCancel;
         private LookupCandidate selected;
-        private bool replacing, closed;
+        private bool replacing, closed, savingFavorite;
         private LookupResult lastResult;
         private string shownQueryContext;
         private readonly Dictionary<string, int> nextPages = new Dictionary<string, int>();
@@ -222,12 +228,34 @@ internal static partial class LiveHub
             Web.Click += delegate { OpenPlatformSearch(); };
             Config.Click += delegate { ShowDeepSeekSettings(Form); Service.ClearCache(); };
             DouyinBrowser.Click += delegate { BeginBrowserSearch(); };
-            Add.Click += delegate
+            Add.Click += async delegate
             {
-                if (selected == null || !Add.Enabled) return;
+                if (selected == null || !Add.Enabled || savingFavorite) return;
                 var candidate = LookupData.Copy(selected); candidate.user_confirmed = true;
-                try { save(candidate, Name.Text); Status.Text = "收藏操作已完成，可回到启动器播放。"; Add.Enabled = false; }
-                catch (Exception ex) { Status.Text = "收藏失败：" + ex.Message; }
+                string name = Name.Text;
+                LookupCandidate savingSelection = selected;
+                savingFavorite = true; UpdateAdd();
+                bool saved = false;
+                try
+                {
+                    if (SaveAsync == null) save(candidate, name);
+                    else await SaveAsync(candidate, name);
+                    saved = true;
+                    if (!closed && !View.IsDisposed) Status.Text = "收藏操作已完成，可回到启动器播放。";
+                }
+                catch (Exception ex)
+                {
+                    if (!closed && !View.IsDisposed) Status.Text = "收藏失败：" + ex.Message;
+                }
+                finally
+                {
+                    savingFavorite = false;
+                    if (!closed && !View.IsDisposed)
+                    {
+                        UpdateAdd();
+                        if (saved && ReferenceEquals(savingSelection, selected) && name == Name.Text) Add.Enabled = false;
+                    }
+                }
             };
             Form.FormClosing += delegate { CloseLookupWork(); };
             View.Disposed += delegate { CloseLookupWork(); };
@@ -627,7 +655,7 @@ internal static partial class LiveHub
         }
         private void UpdateAdd()
         {
-            Add.Enabled = verifyCancel == null && LookupData.VerifiedRoomKey(selected) != null && !string.IsNullOrWhiteSpace(Name.Text);
+            Add.Enabled = !savingFavorite && verifyCancel == null && LookupData.VerifiedRoomKey(selected) != null && !string.IsNullOrWhiteSpace(Name.Text);
             OpenRoom.Enabled = verifyCancel == null && selected != null && selected.verification == "verified" && LookupData.Digits(selected.room_id);
         }
         private void OpenSource()

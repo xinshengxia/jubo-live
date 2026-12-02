@@ -1,5 +1,7 @@
-﻿param([Parameter(Mandatory)][string]$Player)
+﻿param([Parameter(Mandatory)][string]$Player, [switch]$CacheOnly,
+    [string]$CacheRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'JuboLive/player-styles'))
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath=(Join-Path $PSHOME 'Modules')+';'+$env:PSModulePath
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 try {
@@ -21,17 +23,26 @@ try {
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($keyParts -join '|')))).Replace('-','') }
     finally { $sha.Dispose() }
 
-    $cache = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'JuboLive/player-styles'
-    [IO.Directory]::CreateDirectory($cache) | Out-Null
+    $cache = [IO.Path]::GetFullPath($CacheRoot)
     $runtime = Join-Path $cache $key
     $exe = Join-Path $runtime 'PotPlayerMini64.exe'
+    $requiredFiles = @('PotPlayerMini64.exe','PotPlayer64.dll','Skins/FluentGlass.dsf','PotPlayerMini64.ini')
+    $missing = @($requiredFiles | Where-Object { ![IO.File]::Exists((Join-Path $runtime $_)) })
+    if ($missing.Count -eq 0) {
+        [Console]::Write($exe)
+        exit 0
+    }
+    if ($CacheOnly) { exit 3 }
+    [IO.Directory]::CreateDirectory($cache) | Out-Null
     $mutex = [Threading.Mutex]::new($false, "Local\JuboLive-FluentGlass-$key")
     $held = $false
     try {
         try { $held = $mutex.WaitOne([TimeSpan]::FromMinutes(10)) }
         catch [Threading.AbandonedMutexException] { $held = $true }
         if (-not $held) { throw '另一场皮肤准备尚未完成，请稍后重试。' }
-        if (-not [IO.File]::Exists($exe)) {
+        $missing = @($requiredFiles | Where-Object { ![IO.File]::Exists((Join-Path $runtime $_)) })
+        if ($missing.Count -ne 0) {
+            if ([IO.Directory]::Exists($runtime)) { throw '外观缓存不完整，原播放器仍可使用。' }
             $stage = Join-Path $cache ([Guid]::NewGuid().ToString('N'))
             [IO.Directory]::CreateDirectory($stage) | Out-Null
             try {
@@ -46,7 +57,7 @@ try {
                 }
                 & (Join-Path $stage 'tools/install.ps1') -PlayerDirectory $installed -PrepareOnly -Json *> $null
                 $built = Join-Path $stage '.runtime'
-                foreach ($required in @('PotPlayerMini64.exe','PotPlayer64.dll','Skins/FluentGlass.dsf','PotPlayerMini64.ini')) {
+                foreach ($required in $requiredFiles) {
                     if (-not [IO.File]::Exists((Join-Path $built $required))) { throw '定制播放器生成不完整。' }
                 }
                 # install.json records build-only absolute paths to the temporary Python environment.

@@ -176,12 +176,16 @@ internal sealed class DanmakuOverlayForm : Form
     private bool _compositionFailed;
     private bool _loggedComposition;
     private readonly object _gate = new object();
-    private readonly Queue<object> _inbox = new Queue<object>();
+    private readonly OverlayInbox _inbox = new OverlayInbox();
     private const int MaxInbox = 2048;
     private const int MaxPendingDanmaku = 1024;
     private long _inboxDropped;
     private long _inboxDropsReported;
     private long _pendingDropped;
+    private long _staleDanmaku;
+    private readonly long[] _recentDanmakuAges = new long[256];
+    private long _ageSamples;
+    internal Func<long> ArrivalClock = Stopwatch.GetTimestamp;
     private int _hotkeyFailures;
     private bool _hotkeysActive;
     private DateTime _lastHotkeyRetry;
@@ -203,9 +207,10 @@ internal sealed class DanmakuOverlayForm : Form
     private struct PendingDanmaku
     {
         public DanmakuItem Item;
-        public DateTime ArrivedAt;
+        public long ArrivedAt;
     }
-    private readonly List<PendingDanmaku> _pendingDanmaku = new List<PendingDanmaku>();
+    private readonly Queue<PendingDanmaku> _pendingDanmaku = new Queue<PendingDanmaku>();
+    internal const int DanmakuFreshnessGraceMs = 5000;
 
     private System.Windows.Forms.Timer _tick;
     private long _lastFrame = Stopwatch.GetTimestamp();
@@ -326,6 +331,88 @@ internal sealed class DanmakuOverlayForm : Form
         if (message is StatusNote || message is EmoticonsNote) return 2;
         return message is LiveEvent ? 1 : 0;
     }
+
+    private struct InboxEntry
+    {
+        internal object Message;
+        internal long ArrivedAt;
+        internal long Sequence;
+    }
+
+    private sealed class OverlayInbox : System.Collections.IEnumerable
+    {
+        private readonly LinkedList<InboxEntry>[] _queues = new LinkedList<InboxEntry>[5];
+        private LinkedListNode<InboxEntry> _status, _emoticons;
+        private long _sequence;
+        public int Count { get; private set; }
+
+        public OverlayInbox()
+        {
+            for (int i = 0; i < _queues.Length; i++) _queues[i] = new LinkedList<InboxEntry>();
+        }
+
+        internal bool Add(object message, long arrivedAt)
+        {
+            if (message is StatusNote && _status != null) Remove(_status);
+            if (message is EmoticonsNote && _emoticons != null) Remove(_emoticons);
+            int priority = InboxPriority(message);
+            bool dropped = Count >= MaxInbox;
+            if (dropped)
+            {
+                int weakest = 0;
+                while (_queues[weakest].Count == 0) weakest++;
+                // Ordinary comments favor the freshest; retained SC events keep their order.
+                if (weakest > priority || (weakest == priority && priority > 0)) return true;
+                Remove(_queues[weakest].First);
+            }
+            var node = _queues[priority].AddLast(new InboxEntry
+                { Message = message, ArrivedAt = arrivedAt, Sequence = _sequence++ });
+            if (message is StatusNote) _status = node;
+            if (message is EmoticonsNote) _emoticons = node;
+            Count++;
+            return dropped;
+        }
+
+        internal InboxEntry Take()
+        {
+            var paid = _queues[3].First;
+            var deleted = _queues[4].First;
+            if (paid != null || deleted != null)
+                return Remove(deleted == null || (paid != null && paid.Value.Sequence < deleted.Value.Sequence) ? paid : deleted);
+            for (int i = 2; i >= 0; i--)
+                if (_queues[i].Count > 0) return Remove(_queues[i].First);
+            throw new InvalidOperationException("弹幕收件箱为空");
+        }
+
+        private InboxEntry Remove(LinkedListNode<InboxEntry> node)
+        {
+            if (node == _status) _status = null;
+            if (node == _emoticons) _emoticons = null;
+            node.List.Remove(node);
+            Count--;
+            return node.Value;
+        }
+
+        internal void ClearDanmaku()
+        {
+            Count -= _queues[0].Count;
+            _queues[0].Clear();
+        }
+
+        public void Clear()
+        {
+            foreach (var queue in _queues) queue.Clear();
+            _status = _emoticons = null;
+            Count = 0;
+        }
+
+        public System.Collections.IEnumerator GetEnumerator()
+        {
+            foreach (var queue in _queues)
+                foreach (InboxEntry item in queue) yield return item.Message;
+        }
+    }
+
     private void EnqueueBounded(object message)
     {
         if (message == null) return;
@@ -333,28 +420,9 @@ internal sealed class DanmakuOverlayForm : Form
         lock (_gate)
         {
             if (message is DanmakuItem && !_renderer.DanmakuVisible) return;
-            bool keep = true;
-            if (_inbox.Count >= MaxInbox)
+            if (_inbox.Add(message, ArrivalClock()))
             {
-                // Evict the oldest item at the lowest priority, not the first item
-                // weaker than the incoming event. A deletion must evict queued chat
-                // before an older SC; otherwise mixed-priority floods lose paid cards.
-                int weakestPriority = InboxPriority(message), weakestIndex = -1, index = 0;
-                foreach (object queued in _inbox)
-                {
-                    int priority = InboxPriority(queued);
-                    if (priority < weakestPriority) { weakestPriority = priority; weakestIndex = index; }
-                    index++;
-                }
-                int existing = _inbox.Count;
-                if (weakestIndex >= 0)
-                    for (int i = 0; i < existing; i++)
-                    {
-                        object old = _inbox.Dequeue();
-                        if (i != weakestIndex) _inbox.Enqueue(old);
-                    }
                 _inboxDropped++;
-                if (weakestIndex < 0) keep = false;
                 if (_inboxDropped == 1 || _inboxDropped - _inboxDropsReported >= 500)
                 {
                     _inboxDropsReported = _inboxDropped;
@@ -362,7 +430,6 @@ internal sealed class DanmakuOverlayForm : Form
                         + _inboxDropped + " 条；优先保留 SC/删除等事件，同级满载时仍可能丢弃";
                 }
             }
-            if (keep) _inbox.Enqueue(message);
         }
         // 文件日志放在锁外：日志慢不能拖住收包线程，也不能在锁里再抢日志互斥量。
         if (report != null) DanmakuHost.Log(report);
@@ -715,21 +782,33 @@ internal sealed class DanmakuOverlayForm : Form
 
     /// 按到达顺序释放，统一使用当前延迟。托盘、快捷键和热重载调低延迟时，
     /// 积压消息一起提前；关闭补偿后新消息也不能越过积压队列。
-    private void ReleasePendingDanmaku(DateTime now)
+    private void ReleasePendingDanmaku(long now)
     {
         if (_pendingDanmaku.Count == 0) return;
         int delayMs = Math.Max(0, _config.DanmakuDelayMs);
         int released = 0;
         long start = Stopwatch.GetTimestamp();
-        while (_pendingDanmaku.Count > 0 && (delayMs == 0
-            || _pendingDanmaku[0].ArrivedAt.AddMilliseconds(delayMs) <= now))
+        while (_pendingDanmaku.Count > 0 && DanmakuAgeMs(now, _pendingDanmaku.Peek().ArrivedAt) >= delayMs)
         {
-            if (!_renderer.IsBlocked(_pendingDanmaku[0].Item))
-                _renderer.AddDanmaku(_pendingDanmaku[0].Item);
-            _pendingDanmaku.RemoveAt(0);
+            PendingDanmaku pending = _pendingDanmaku.Dequeue();
+            ShowFreshDanmaku(pending.Item, now, pending.ArrivedAt, delayMs);
             released++;
             if (released >= 32 || Stopwatch.GetTimestamp() - start >= Stopwatch.Frequency / 500) break;
         }
+    }
+
+    private static long DanmakuAgeMs(long now, long arrival)
+    {
+        return (long)Math.Max(0, (now - arrival) * (1000.0 / Stopwatch.Frequency));
+    }
+
+    private void ShowFreshDanmaku(DanmakuItem item, long now, long arrival, int delayMs)
+    {
+        long age = DanmakuAgeMs(now, arrival);
+        if (age > delayMs + DanmakuFreshnessGraceMs) { _staleDanmaku++; return; }
+        _recentDanmakuAges[_ageSamples % _recentDanmakuAges.Length] = age;
+        _ageSamples++;
+        _renderer.AddDanmaku(item);
     }
 
     /// 调弹幕延迟（毫秒）。步进 500ms —— 各平台缓冲差 2.6~3.9 秒，
@@ -784,7 +863,7 @@ internal sealed class DanmakuOverlayForm : Form
         DrainInbox();
         ReloadConfigIfChanged();
         // 即使窗口暂时消失也清理过期弹幕，恢复时不会灌出积攒的旧消息。
-        ReleasePendingDanmaku(now);
+        ReleasePendingDanmaku(ArrivalClock());
         _renderer.Advance(now, dt);
         int interval = _composition == null && _overlayVisible && _renderer.ActiveCount > 0
             ? ScrollingIntervalMs : IdleIntervalMs;
@@ -1019,6 +1098,17 @@ internal sealed class DanmakuOverlayForm : Form
             + " 累计释放=" + SharedBitmap.FreedTotal
             + " 弹幕数=" + _renderer.ActiveCount);
         DanmakuHost.Log("弹幕统计：" + _renderer.StatisticsText.Replace("\r\n", "；"));
+        int inputDepth;
+        long inputDropped;
+        lock (_gate) { inputDepth = _inbox.Count; inputDropped = _inboxDropped; }
+        int count = (int)Math.Min(_recentDanmakuAges.Length, _ageSamples);
+        long[] ages = new long[count];
+        Array.Copy(_recentDanmakuAges, ages, count);
+        Array.Sort(ages);
+        long p95 = count == 0 ? 0 : ages[(int)Math.Ceiling(count * 0.95) - 1];
+        DanmakuHost.Log("弹幕入箱=" + inputDepth + " 延迟队列=" + _pendingDanmaku.Count
+            + " 入箱丢弃=" + inputDropped + " 延迟队列丢弃=" + _pendingDropped
+            + " 超龄丢弃=" + _staleDanmaku + " 送入排版 P95=" + p95 + "ms（样本 " + count + "）");
     }
 
     private DateTime _lastStatsAt = DateTime.UtcNow;
@@ -1442,12 +1532,13 @@ internal sealed class DanmakuOverlayForm : Form
         for (int guard = 0; guard < 32; guard++)
         {
             if (guard > 0 && Stopwatch.GetTimestamp() - start >= Stopwatch.Frequency / 500) break;
-            object message;
+            InboxEntry entry;
             lock (_gate)
             {
                 if (_inbox.Count == 0) break;
-                message = _inbox.Dequeue();
+                entry = _inbox.Take();
             }
+            object message = entry.Message;
             DanmakuItem danmaku = message as DanmakuItem;
             if (danmaku != null)
             {
@@ -1456,18 +1547,18 @@ internal sealed class DanmakuOverlayForm : Form
                 {
                     PendingDanmaku pending;
                     pending.Item = danmaku;
-                    pending.ArrivedAt = DateTime.UtcNow;
+                    pending.ArrivedAt = entry.ArrivedAt;
                     if (_pendingDanmaku.Count >= MaxPendingDanmaku)
                     {
-                        _pendingDanmaku.RemoveAt(0);
+                        _pendingDanmaku.Dequeue();
                         _pendingDropped++;
                         if (_pendingDropped == 1 || _pendingDropped % 500 == 0)
                             DanmakuHost.Log("弹幕延迟队列已满（" + MaxPendingDanmaku + "），累计丢弃最旧 "
-                                + _pendingDropped + " 条（先保障已到显示期的弹幕）");
+                                + _pendingDropped + " 条");
                     }
-                    _pendingDanmaku.Add(pending);
+                    _pendingDanmaku.Enqueue(pending);
                 }
-                else _renderer.AddDanmaku(danmaku);
+                else ShowFreshDanmaku(danmaku, ArrivalClock(), entry.ArrivedAt, 0);
                 continue;
             }
             LiveEvent liveEvent = message as LiveEvent;
@@ -1580,15 +1671,7 @@ internal sealed class DanmakuOverlayForm : Form
         lock (_gate)
         {
             _renderer.ShortcutDanmaku = !_renderer.DanmakuVisible;
-            if (!_renderer.DanmakuVisible)
-            {
-                int count = _inbox.Count;
-                for (int i = 0; i < count; i++)
-                {
-                    object item = _inbox.Dequeue();
-                    if (!(item is DanmakuItem)) _inbox.Enqueue(item);
-                }
-            }
+            if (!_renderer.DanmakuVisible) _inbox.ClearDanmaku();
         }
         if (!_renderer.DanmakuVisible)
         {

@@ -361,8 +361,9 @@ internal static partial class LiveHub
         public override RoomStateKind GetRoomStateKind(string room, out string note)
         {
             note = null;
-            DouyinRoom info = FetchDouyinRoom(room);
-            if (info == null) { note = DouyinFailureNote(); return RoomStateKind.Unknown; }
+            var result = FetchDouyinRoomResult(room, true, "playback", CurrentPlaybackCancellation);
+            DouyinRoom info = result.Room;
+            if (info == null) { note = result.FailureNote; return RoomStateKind.Unknown; }
             if (info.Status == 2) return RoomStateKind.Live;
             if (info.Status == 4) return RoomStateKind.Offline;   // 4=未开播
             // 非 2/4 一律当「查不到」：解析器在字段缺失时把 Status 置 0，若在这里 return false，

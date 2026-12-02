@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.Serialization;
@@ -62,6 +63,8 @@ internal static partial class HardeningTests
         DanmakuScene.Set(form, "_config", scene.Config);
         DanmakuScene.Set(form, "_renderer", scene.Renderer);
         DanmakuScene.Set(form, "_gate", new object());
+        DanmakuScene.Set(form, "_recentDanmakuAges", new long[256]);
+        DanmakuScene.Set(form, "ArrivalClock", new Func<long>(Stopwatch.GetTimestamp));
         foreach (string field in new[] { "_inbox", "_pendingDanmaku" })
             DanmakuScene.Set(form, field, Activator.CreateInstance(overlay.GetField(field, ReviewInstance).FieldType));
         return form;
@@ -75,30 +78,35 @@ internal static partial class HardeningTests
         form.GetType().GetMethod("DrainInbox", ReviewInstance).Invoke(form, null);
     }
 
-    private static void LogicAuditSetArrival(object form, int index, DateTime arrived)
-    {
-        IList pending = (IList)DanmakuScene.Get(form, "_pendingDanmaku");
-        object item = pending[index]; DanmakuScene.Set(item, "ArrivedAt", arrived); pending[index] = item;
-    }
+    private static void LogicAuditClock(object form, long tick)
+    { DanmakuScene.Set(form, "ArrivalClock", new Func<long>(delegate { return tick; })); }
 
-    private static void LogicAuditRelease(object form, DateTime now)
-    { form.GetType().GetMethod("ReleasePendingDanmaku", ReviewInstance).Invoke(form, new object[] { now }); }
+    private static long LogicAuditMs(int ms)
+    { return (long)(Stopwatch.Frequency * (ms / 1000.0)); }
+
+    private static void LogicAuditRelease(object form, long now)
+    {
+        MethodInfo release = form.GetType().GetMethod("ReleasePendingDanmaku", ReviewInstance);
+        // A first-time font render can use the entire frame budget. Advance multiple UI
+        // ticks at the same synthetic time to test scheduling independently of the host CPU.
+        for (int frame = 0; frame < 4; frame++) release.Invoke(form, new object[] { now });
+    }
 
     private static string LogicAuditFlyingText(DanmakuScene scene, int index)
     { return (string)DanmakuScene.Get(DanmakuScene.Get(scene.Flying[index], "Source"), "Text"); }
 
     private static void TestLogicAuditDelayChanges()
     {
-        DateTime start = DateTime.UtcNow;
+        const long start = 1000;
         using (DanmakuScene scene = new DanmakuScene(1280, 720))
         {
             object form = LogicAuditOverlay(scene);
             DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 5000);
-            LogicAuditPost(form, "first"); LogicAuditSetArrival(form, 0, start);
+            LogicAuditClock(form, start); LogicAuditPost(form, "first");
             DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 2000);
-            LogicAuditPost(form, "second"); LogicAuditSetArrival(form, 1, start.AddMilliseconds(100));
-            LogicAuditRelease(form, start.AddMilliseconds(2500));
-            Check(scene.Flying.Count == 2 && ((IList)DanmakuScene.Get(form, "_pendingDanmaku")).Count == 0,
+            LogicAuditClock(form, start + LogicAuditMs(100)); LogicAuditPost(form, "second");
+            LogicAuditRelease(form, start + LogicAuditMs(2500));
+            Check(scene.Flying.Count == 2 && ((ICollection)DanmakuScene.Get(form, "_pendingDanmaku")).Count == 0,
                 "延迟从 5 秒降低到 2 秒，原积压与新消息按新延迟准时释放");
             Check(LogicAuditFlyingText(scene, 0) == "first" && LogicAuditFlyingText(scene, 1) == "second",
                 "降低延迟保持原始消息顺序");
@@ -107,10 +115,10 @@ internal static partial class HardeningTests
         {
             object form = LogicAuditOverlay(scene);
             DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 5000);
-            LogicAuditPost(form, "old"); LogicAuditSetArrival(form, 0, start);
+            LogicAuditClock(form, start); LogicAuditPost(form, "old");
             DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 0);
-            LogicAuditPost(form, "new"); LogicAuditSetArrival(form, 1, start.AddMilliseconds(100));
-            LogicAuditRelease(form, start.AddMilliseconds(200));
+            LogicAuditClock(form, start + LogicAuditMs(100)); LogicAuditPost(form, "new");
+            LogicAuditRelease(form, start + LogicAuditMs(200));
             Check(scene.Flying.Count == 2 && LogicAuditFlyingText(scene, 0) == "old"
                 && LogicAuditFlyingText(scene, 1) == "new", "关闭延迟先释放积压，再显示新消息，不丢失或倒序");
             LogicAuditPost(form, "immediate");
@@ -121,13 +129,13 @@ internal static partial class HardeningTests
         {
             object form = LogicAuditOverlay(scene);
             DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 2000);
-            LogicAuditPost(form, "reload"); LogicAuditSetArrival(form, 0, start);
+            LogicAuditClock(form, start); LogicAuditPost(form, "reload");
             object fresh = Activator.CreateInstance(DanmakuType("DanmakuConfig"));
             DanmakuScene.Set(fresh, "DanmakuDelayMs", 5000);
             form.GetType().GetMethod("CopyInto", ReviewStatic).Invoke(null, new[] { scene.Config, fresh });
-            LogicAuditRelease(form, start.AddMilliseconds(3000));
+            LogicAuditRelease(form, start + LogicAuditMs(3000));
             Check(scene.Flying.Count == 0, "配置热重载增加延迟后，积压消息使用新延迟");
-            LogicAuditRelease(form, start.AddMilliseconds(5500));
+            LogicAuditRelease(form, start + LogicAuditMs(5500));
             Check(scene.Flying.Count == 1 && LogicAuditFlyingText(scene, 0) == "reload",
                 "增加延迟后到点继续释放，保留积压消息");
         }

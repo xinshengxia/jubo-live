@@ -2,37 +2,66 @@
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))|Out-Null
     $temp=$target+'.'+[guid]::NewGuid().ToString('N')+'.update-tmp'
     try {
-        [IO.File]::Copy($source,$temp)
+        $sourceStream=[IO.File]::OpenRead($source)
+        try {
+            $output=[IO.File]::Open($temp,'CreateNew','Write','None')
+            try {$sourceStream.CopyTo($output);$output.Flush($true)}finally{$output.Dispose()}
+        }finally{$sourceStream.Dispose()}
         if([IO.File]::Exists($target)){[IO.File]::Replace($temp,$target,[System.Management.Automation.Language.NullString]::Value)}
         else {[IO.File]::Move($temp,$target)}
     }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
-function Install-InPlace([string]$payload) {
-    # Keep the archive, per-file backups and a journal separate from application data.
-    $backupParent=if($devLayout){Safe-Child $installRoot 'artifacts/updater'}else{Safe-Child $installRoot '.jubo-updates'}
-    $pending=Join-Path $backupParent 'pending.txt'
-    function Restore-Plan([string]$dir){
-        $journal=Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $dir 'plan.json')|ConvertFrom-Json
-        foreach($item in $journal){
-            $rel=[string]$item.rel
-            if(!(Is-Managed $rel) -and !($Product -eq 'cs' -and $rel -in @($exeName,($exeName+'.config'))) -and !($devLayout -and $rel -in @('看直播-mpv.exe','看直播-mpv.exe.config','live-title.lua','live-resync.lua'))){throw '回退清单路径无效'}
-            $target=Safe-Child $installRoot $rel
-            $actual=if([IO.File]::Exists($target)){(Get-FileHash -LiteralPath $target).Hash}else{''}
-            if($actual -eq $item.old){continue}
-            if($actual -ne $item.next){throw '安装期间有文件被其他程序修改，已保留回退副本'}
-            if($item.old){
-                $copy=Safe-Child (Join-Path $dir 'files') $rel
-                if((Get-FileHash -LiteralPath $copy).Hash -ne $item.old){throw '回退文件校验失败'}
-                Replace-FromFile $copy $target
-            }else{[IO.File]::Delete($target)}
+function Get-CSharpUpdateMutex([string]$root,[string]$role) {
+    $path=[IO.Path]::GetFullPath($root).TrimEnd('\').ToUpperInvariant()
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($path))).Replace('-','') }
+    finally { $sha.Dispose() }
+    return 'Local\JuboLive.CSharp.'+$role+'.'+$hash.Substring(0,32)
+}
+function Get-UpdateBackupParent {
+    if($devLayout){return Safe-Child $installRoot 'artifacts/updater'}
+    return Safe-Child $installRoot '.jubo-updates'
+}
+function Resolve-UpdateTarget([string]$rel) {
+    $namedExe=$Product -eq 'cs' -and $rel -in @($exeName,($exeName+'.config'))
+    $developerMirror=$devLayout -and $rel -in @('live-title.lua','live-resync.lua')
+    if(!(Is-Managed $rel) -and !$namedExe -and !$developerMirror){throw '回退清单路径无效'}
+    return Safe-Child $installRoot $rel
+}
+function Complete-UpdateJournal([string]$backupParent,[string]$id) {
+    if($id -cnotmatch '^[a-f0-9]{32}$'){throw '回退记录无效'}
+    $dir=Safe-Child $backupParent $id
+    $pending=Safe-Child $backupParent 'pending.txt'
+    $committed=[IO.File]::Exists((Safe-Child $dir 'committed'))
+    $journal=Get-Content -Raw -Encoding utf8 -LiteralPath (Safe-Child $dir 'plan.json') | ConvertFrom-Json
+    $restore=@(foreach($item in $journal){
+        $rel=[string]$item.rel
+        $target=Resolve-UpdateTarget $rel
+        $actual=if([IO.File]::Exists($target)){(Get-FileHash -LiteralPath $target).Hash}else{''}
+        if($committed){
+            if($actual -ne [string]$item.next){throw '已提交的程序文件发生变化，已保留恢复记录'}
+            continue
         }
-        [IO.File]::Delete($pending)
+        if($actual -eq [string]$item.old){continue}
+        if($actual -ne [string]$item.next){throw '安装期间有文件被其他程序修改，已保留回退副本'}
+        $copy=''
+        if($item.old){
+            $copy=Safe-Child (Safe-Child $dir 'files') $rel
+            if((Get-FileHash -LiteralPath $copy).Hash -ne $item.old){throw '回退文件校验失败'}
+        }
+        [pscustomobject]@{target=$target;backup=$copy}
+    })
+    foreach($item in $restore){
+        if($item.backup){Replace-FromFile $item.backup $item.target}
+        else{[IO.File]::Delete($item.target)}
     }
-    if([IO.File]::Exists($pending)){
-        $id=[IO.File]::ReadAllText($pending).Trim()
-        if($id -notmatch '^[a-f0-9]{32}$'){throw '回退记录无效'}
-        Restore-Plan (Safe-Child $backupParent $id)
-    }
+    if($committed){Write-AtomicText (Safe-Child $backupParent 'previous.txt') $id}
+    [IO.File]::Delete($pending)
+}
+function Install-InPlace([string]$payload) {
+    $backupParent=Get-UpdateBackupParent
+    $pending=Safe-Child $backupParent 'pending.txt'
+    if([IO.File]::Exists($pending)){Complete-UpdateJournal $backupParent ([IO.File]::ReadAllText($pending).Trim())}
     $id=[guid]::NewGuid().ToString('N');$backup=Safe-Child $backupParent $id
     $oldMap=@{}
     if(!$devLayout -and (Test-Path -LiteralPath "$installRoot/manifest.json")){
@@ -68,12 +97,20 @@ function Install-InPlace([string]$payload) {
         if($before){
             $save=Safe-Child (Join-Path $backup 'files') $key
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($save))|Out-Null
-            [IO.File]::Copy($target,$save)
+            Replace-FromFile $target $save
             if((Get-FileHash -LiteralPath $save).Hash -ne $before){throw '备份校验失败'}
         }
         [pscustomobject]@{rel=$key;old=$before;next=$after}
     })
     Write-AtomicText (Join-Path $backup 'plan.json') (ConvertTo-Json -InputObject $plan -Compress)
+    if($Product -eq 'cs'){
+        # Retain the recovery engine outside the files the transaction can replace.
+        $engine=Safe-Child $backup 'engine'
+        [IO.Directory]::CreateDirectory($engine)|Out-Null
+        foreach($name in 'Core.ps1','Install.ps1','Recover-Update.ps1'){
+            Replace-FromFile (Join-Path $PSScriptRoot $name) (Safe-Child $engine $name)
+        }
+    }
     Write-AtomicText $pending $id
     try {
         foreach($item in $plan){
@@ -83,9 +120,12 @@ function Install-InPlace([string]$payload) {
             if($item.next){Replace-FromFile $files[$item.rel] $target;if((Get-FileHash -LiteralPath $target).Hash -ne $item.next){throw '安装后回读失败'}}
             else{[IO.File]::Delete($target)}
         }
-        [IO.File]::Delete($pending)
-        Write-AtomicText (Join-Path $backupParent 'previous.txt') $id
-    }catch{Restore-Plan $backup;throw}
+        Write-AtomicText (Join-Path $backup 'committed') $id
+        Complete-UpdateJournal $backupParent $id
+    }catch{
+        if([IO.File]::Exists($pending)){Complete-UpdateJournal $backupParent $id}
+        throw
+    }
 }
 function Install-ManagedRust([string]$payload,[string]$version){
     $parent=Split-Path -Parent $installRoot;$link=Join-Path $parent 'current'
@@ -149,8 +189,9 @@ function Apply-Update {
     }
     Set-ProgressText '正在核对安装包与文件清单…'
     $null=Expand-VerifiedPackage $download $payload $asset $record.version
-    $mutex=[Threading.Mutex]::new($false,('Local\JuboLive.Install.'+$Product))
-    $held=$false;$restart=$false
+    $lockName=if($Product -eq 'cs'){Get-CSharpUpdateMutex $installRoot 'Worker'}else{'Local\JuboLive.Install.'+$Product}
+    $mutex=[Threading.Mutex]::new($false,$lockName)
+    $held=$false;$restart=$false;$gate=$null;$gateHeld=$false
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(!$held){throw '已有更新正在安装'}
@@ -165,6 +206,11 @@ function Apply-Update {
         if(![IO.File]::Exists((Join-Path $requestDir 'idle-ok'))){throw '启动器未确认会话已结束，已保留旧版。请重开后再更新'}
         $restart=$true
         if([IO.File]::Exists($cancelFile)){throw '已取消更新'}
+        if($Product -eq 'cs'){
+            $gate=[Threading.Mutex]::new($false,(Get-CSharpUpdateMutex $installRoot 'Gate'))
+            try{$gateHeld=$gate.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$gateHeld=$true}
+            if(!$gateHeld){throw '无法锁定安装目录，请稍后重试'}
+        }
         # A second launcher, relay or bundled player may still hold program files.
         $rootPrefix=$installRoot.TrimEnd('\')+'\'
         $linkPrefix=if($managedRust){(Join-Path (Split-Path $installRoot -Parent) 'current')+'\'}else{$rootPrefix}
@@ -177,11 +223,19 @@ function Apply-Update {
             if([DateTime]::UtcNow -gt $until -or [IO.File]::Exists($cancelFile)){throw '等待其他会话超时或已取消'}
             Start-Sleep -Seconds 2
         }
+        if($Product -eq 'cs'){
+            $backupParent=Get-UpdateBackupParent
+            $pending=Safe-Child $backupParent 'pending.txt'
+            if([IO.File]::Exists($pending)){Complete-UpdateJournal $backupParent ([IO.File]::ReadAllText($pending).Trim())}
+            $installed=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $installRoot $exeName)).FileVersion
+            if($installed -and [version]$installed -ge [version]($record.version+'.0')){return}
+        }
         Set-ProgressText '正在替换程序文件…'
         if($managedRust){Install-ManagedRust $payload $record.version}else{Install-InPlace $payload}
         Set-ProgressText ("已安装 "+$record.version+"，正在重新打开程序。")
     }finally{
         if([IO.File]::Exists((Join-Path $requestDir 'ready'))){[IO.File]::Delete((Join-Path $requestDir 'ready'))}
+        if($gate){if($gateHeld){$gate.ReleaseMutex()};$gate.Dispose()}
         if($held){$mutex.ReleaseMutex()};$mutex.Dispose()
         if($restart){Restart-Owner}
     }

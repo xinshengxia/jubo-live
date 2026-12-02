@@ -175,11 +175,17 @@ internal static partial class LiveHub
     internal static HttpWebResponse OpenRemoteResponse(string url, int timeoutMs, string userAgent, string referer,
                                                       Action<HttpWebRequest> extra, bool literalIsTrusted)
     {
+        return OpenRemoteResponseResolved(url, timeoutMs, userAgent, referer, extra, literalIsTrusted, null);
+    }
+
+    private static HttpWebResponse OpenRemoteResponseResolved(string url, int timeoutMs, string userAgent, string referer,
+        Action<HttpWebRequest> extra, bool literalIsTrusted, Func<string, IPAddress[]> resolver)
+    {
         Uri uri;
         if (!Uri.TryCreate(url, UriKind.Absolute, out uri))
             throw new InvalidDataException("远端地址无效，已拒绝连接");
         string hostHeader;
-        string[] candidates = PinnedCandidatesFor(url, null, literalIsTrusted, out hostHeader);
+        string[] candidates = PinnedCandidatesFor(url, resolver, literalIsTrusted, out hostHeader);
         if (candidates.Length == 0)
             throw new InvalidDataException("远端域名没有可用公网地址，已拒绝连接");
         for (int i = 0; i < candidates.Length; i++)
@@ -210,7 +216,8 @@ internal static partial class LiveHub
         if (userAgent != null) request.UserAgent = userAgent;
         if (referer != null) request.Referer = referer;
         if (extra != null) extra(request);
-        return (HttpWebResponse)request.GetResponse();
+        using (ObservePlaybackRequest(request))
+            return (HttpWebResponse)request.GetResponse();
     }
 
     // 抖音房间页的 IPv4 与 IPv6 CDN 可能返回不同内容，包括缺少 __pace_f 的验证中间页。

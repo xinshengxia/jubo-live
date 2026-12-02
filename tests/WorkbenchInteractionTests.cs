@@ -110,9 +110,10 @@ internal static partial class HardeningTests
             favorites.Clear();
             for (int i = 0; i < 9; i++) favorites.Add(new KeyValuePair<string, string>("合成主播" + i, "bili:" + (700100 + i)));
             ui.GetMethod("RefreshLists", ReviewInstance).Invoke(form.Tag, null);
-            ListBox model = (ListBox)WorkbenchField(form, "favList");
             ScrollableControl browser = (ScrollableControl)WorkbenchFind(form, "favoritesBrowser");
-            model.SelectedIndex = 7;
+            PropertyInfo selectedIndex = browser.GetType().GetProperty("SelectedIndex");
+            PropertyInfo selectedRoom = browser.GetType().GetProperty("SelectedRoomKey");
+            selectedIndex.SetValue(browser, 7, null);
             ComboBox quality = (ComboBox)WorkbenchField(form, "qualityBox"), buffer = (ComboBox)WorkbenchField(form, "bufferBox"), danmaku = (ComboBox)WorkbenchField(form, "danmakuBox");
             quality.SelectedIndex = 2; buffer.SelectedIndex = 0; danmaku.SelectedIndex = 2;
             Control input = WorkbenchField(form, "input"), status = WorkbenchField(form, "status");
@@ -123,18 +124,16 @@ internal static partial class HardeningTests
             int optionSizes = 0, selections = 0;
             foreach (string name in new[] { "qualityBox", "bufferBox", "danmakuBox", "scBox", "enhanceBox" })
                 WorkbenchField(form, name).SizeChanged += delegate { optionSizes++; };
-            model.SelectedIndexChanged += delegate { selections++; };
+            browser.GetType().GetEvent("SelectionChanged").AddEventHandler(browser, (Action<string>)delegate { selections++; });
             MethodInfo refresh = ui.GetMethod("RefreshLists", ReviewInstance);
             for (int i = 0; i < 4; i++) { refresh.Invoke(form.Tag, null); status.Text = "合成房间：状态更新 " + i; }
-            Check(selections == 0 && model.SelectedIndex == 7, "相同状态刷新不清空模型或撤销选择");
+            Check(selections == 0 && (int)selectedIndex.GetValue(browser, null) == 7, "相同状态刷新不撤销选择");
             Check(optionSizes == 0, "短状态提示变化不重新设置五个选项尺寸");
             Check(browser.AutoScrollPosition == scroll, "后台刷新不拉回收藏滚动位置");
             Type state = hub.Assembly.GetType("RoomStateKind");
             ui.GetMethod("UpdateBadge", ReviewInstance).Invoke(form.Tag, new[] { Call("Parse", "bili:700107", "bili"), Enum.Parse(state, "Live") });
-            IList current = (IList)ui.GetField("currentFavorites", ReviewInstance).GetValue(form.Tag);
-            var selected = (KeyValuePair<string, string>)current[model.SelectedIndex];
-            Check(selected.Value == "bili:700107" && model.SelectedIndex == 0, "开播排序变化后仍选中同一个房间");
-            Check((int)browser.GetType().GetProperty("SelectedIndex").GetValue(browser, null) == model.SelectedIndex, "可见收藏卡片与模型选择一致");
+            Check((string)selectedRoom.GetValue(browser, null) == "bili:700107"
+                && (int)selectedIndex.GetValue(browser, null) == 0, "开播排序变化后仍选中同一个房间");
             Check(input.Text == "douyu:700999", "后台排序不覆盖后来输入的房间");
             Check(quality.SelectedIndex == 2 && buffer.SelectedIndex == 0 && danmaku.SelectedIndex == 2, "后台刷新保留本次播放选项");
             Check(optionSizes == 0, "开播标记刷新不重排播放选项");
@@ -350,10 +349,10 @@ internal static partial class HardeningTests
             ui.GetMethod("RefreshLists", ReviewInstance).Invoke(form.Tag, null);
             WorkbenchShowPage(form, "favorites");
             Control browser = WorkbenchFind(form, "favoritesBrowser");
-            Control favList = WorkbenchField(form, "favList");
+            PropertyInfo selectedRoom = browser.GetType().GetProperty("SelectedRoomKey");
             browser.GetType().GetProperty("SelectedIndex").SetValue(browser, 2, null);
             Application.DoEvents();
-            Check((int)favList.GetType().GetProperty("SelectedIndex").GetValue(favList, null) == 2, "选中卡片回填同一房间");
+            Check((string)selectedRoom.GetValue(browser, null) == "bili:702102", "选中卡片回填同一房间");
             int[] before = new int[] {
                 WorkbenchComboIndex(form, "qualityBox"), WorkbenchComboIndex(form, "bufferBox"),
                 WorkbenchComboIndex(form, "danmakuBox"), WorkbenchComboIndex(form, "scBox"),
@@ -368,10 +367,7 @@ internal static partial class HardeningTests
                 new[] { Call("Parse", "bili:702102", "bili"), Enum.Parse(state, "Live") });
             ui.GetMethod("RefreshLists", ReviewInstance).Invoke(form.Tag, null);
             Application.DoEvents();
-            IList current = (IList)ui.GetField("currentFavorites", ReviewInstance).GetValue(form.Tag);
-            int listIndex = (int)favList.GetType().GetProperty("SelectedIndex").GetValue(favList, null);
-            Check(listIndex >= 0 && ((KeyValuePair<string, string>)current[listIndex]).Value == "bili:702102"
-                && (int)browser.GetType().GetProperty("SelectedIndex").GetValue(browser, null) == listIndex,
+            Check((string)selectedRoom.GetValue(browser, null) == "bili:702102",
                 "状态与开播标记刷新后仍选中同一房间");
             Check(WorkbenchComboIndex(form, "qualityBox") == before[0] && WorkbenchComboIndex(form, "bufferBox") == before[1]
                 && WorkbenchComboIndex(form, "danmakuBox") == before[2] && WorkbenchComboIndex(form, "scBox") == before[3]
@@ -379,10 +375,7 @@ internal static partial class HardeningTests
             WorkbenchShowPage(form, "danmaku");
             WorkbenchShowPage(form, "favorites");
             Application.DoEvents();
-            current = (IList)ui.GetField("currentFavorites", ReviewInstance).GetValue(form.Tag);
-            listIndex = (int)favList.GetType().GetProperty("SelectedIndex").GetValue(favList, null);
-            Check(listIndex >= 0 && ((KeyValuePair<string, string>)current[listIndex]).Value == "bili:702102"
-                && (int)browser.GetType().GetProperty("SelectedIndex").GetValue(browser, null) == listIndex,
+            Check((string)selectedRoom.GetValue(browser, null) == "bili:702102",
                 "切到设置页再回来仍选中同一房间");
             Check(WorkbenchComboIndex(form, "qualityBox") == before[0] && WorkbenchComboIndex(form, "scBox") == before[3]
                 && WorkbenchComboIndex(form, "enhanceBox") == before[4], "切页不重置五个播放设置");

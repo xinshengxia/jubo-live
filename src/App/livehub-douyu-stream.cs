@@ -47,7 +47,7 @@ internal static partial class LiveHub
             if (entry == null) continue;
             int rate, bit;
             if (!int.TryParse(Field(entry, "rate"), out rate)
-                || !int.TryParse(Field(entry, "bit"), out bit) || bit <= 0) continue;
+                || !int.TryParse(Field(entry, "bit"), out bit) || rate < 0 || bit <= 0) continue;
             if (rate == 0) { originalBit = bit; continue; }
             rates.Add(new KeyValuePair<int, int>(bit, rate));
         }
@@ -69,7 +69,7 @@ internal static partial class LiveHub
         return ResolveDouyuUrl(room, quality, out kbps);
     }
 
-    // kbps：这一档的码率，来自接口响应里的 multirates[].bit（bits/s）。
+    // kbps：这一档的码率，来自接口响应里的 multirates[].bit（kbps）。
     // 斗鱼 FLV 的 onMetaData 不带 videodatarate，但接口白送这个字段 ——
     // 于是标题与 --streaminfo 不用为了码率再去读一遍流。
     private static string ResolveDouyuUrl(string room, string quality, out int kbps)
@@ -84,19 +84,15 @@ internal static partial class LiveHub
             encryption.ReadWriteTimeout = 6000;
             encryption.Proxy = null;
             encryption.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-            string encryptionJson;
-            int ts = (int)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
-            using (HttpWebResponse response = (HttpWebResponse)encryption.GetResponse())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            {
-                encryptionJson = reader.ReadToEnd();
-                try
+            int ts = (int)BiliDanmakuClient.ToUnixSeconds(DateTime.UtcNow);
+            string encryptionJson = MetadataRequestBudget.ReadResponse(encryption, CurrentPlaybackCancellation,
+                MetadataRequestBudget.JsonBytes, null, delegate(HttpWebResponse response)
                 {
-                    ts = (int)(DateTime.Parse(response.Headers["Date"]).ToUniversalTime()
-                        - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
-                }
-                catch (Exception) { }
-            }
+                    DateTimeOffset serverTime;
+                    if (DateTimeOffset.TryParseExact(response.Headers["Date"], "r", CultureInfo.InvariantCulture,
+                        DateTimeStyles.AssumeUniversal, out serverTime))
+                        ts = (int)BiliDanmakuClient.ToUnixSeconds(serverTime.UtcDateTime);
+                });
             observed = encryptionJson;
             var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(encryptionJson);
             object errorValue, dataValue;
@@ -116,71 +112,103 @@ internal static partial class LiveHub
                 + "&did=" + DouyuDid
                 + "&auth=" + auth
                 + "&cdn=&rate=0&hevc=0&fa=0&ive=0";
-            HttpWebRequest play = (HttpWebRequest)WebRequest.Create("https://www.douyu.com/lapi/live/getH5PlayV1/" + room);
-            play.Method = "POST";
-            play.ContentType = "application/x-www-form-urlencoded";
-            play.Timeout = 6000;
-            play.ReadWriteTimeout = 6000;
-            play.Proxy = null;
-            play.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-            byte[] payload = Encoding.UTF8.GetBytes(body);
-            play.ContentLength = payload.Length;
-            using (Stream stream = play.GetRequestStream()) stream.Write(payload, 0, payload.Length);
-            string playJson;
-            using (HttpWebResponse response = (HttpWebResponse)play.GetResponse())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                playJson = reader.ReadToEnd();
+            string playJson = ReadDouyuPlayResponse(room, body);
             observed = playJson;
             var playRoot = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(playJson);
-            if (playRoot == null || !playRoot.TryGetValue("error", out errorValue) || Convert.ToInt32(errorValue) != 0) return ParserFailure("douyu", observed);
-            var playData = playRoot.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
-            if (playData == null) return ParserFailure("douyu", observed);
-            // 2026-09-20：multirates 以前只在选「高清/流畅」时才解析，于是「原画」路径拿不到码率，
-            // 标题与 --streaminfo 只能显示缺字段的 0。现在顺带读出来。
-            // ⚠️ 注意两个坑：① rate=0 是**原画**那一档，原来的过滤条件 `rate > 0` 把它整个排除了；
-            //    ② 原画不能混进 rates 列表 —— 那个列表是拿来挑「高清/流畅」档位的（取中间/最小），
-            //    多一个元素会把「高清优先」从 2000 变成 4000（改错档位）。所以原画单独用 originalBit 记。
-            object ratesValue;
-            playData.TryGetValue("multirates", out ratesValue);
-            string wanted = NormalizeQuality(quality);
-            int selectedRate = PickDouyuRate(ratesValue, wanted, out kbps);
-            if (wanted != "best" && selectedRate > 0)
+            var original = DouyuPlayData(playRoot);
+            if (original == null) return ParserFailure("douyu", observed);
+
+            object rates;
+            original.TryGetValue("multirates", out rates);
+            int requestedKbps;
+            int wantedRate = PickDouyuRate(rates, quality, out requestedKbps);
+            Dictionary<string, object> chosen = null;
+            if (wantedRate > 0)
             {
-                int selected = selectedRate;
-                byte[] qualityPayload = Encoding.UTF8.GetBytes(body.Replace("&rate=0&", "&rate=" + selected + "&"));
-                HttpWebRequest qualityRequest = (HttpWebRequest)WebRequest.Create("https://www.douyu.com/lapi/live/getH5PlayV1/" + room);
-                qualityRequest.Method = "POST";
-                qualityRequest.ContentType = "application/x-www-form-urlencoded";
-                qualityRequest.Timeout = 6000;
-                qualityRequest.ReadWriteTimeout = 6000;
-                qualityRequest.Proxy = null;
-                qualityRequest.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-                qualityRequest.ContentLength = qualityPayload.Length;
-                using (Stream stream = qualityRequest.GetRequestStream()) stream.Write(qualityPayload, 0, qualityPayload.Length);
-                using (HttpWebResponse response = (HttpWebResponse)qualityRequest.GetResponse())
-                using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                string selectedBody = body.Replace("&rate=0&", "&rate=" + wantedRate.ToString(CultureInfo.InvariantCulture) + "&");
+                try
                 {
-                    var selectedRoot = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                    object selectedData;
-                    if (selectedRoot != null && selectedRoot.TryGetValue("data", out selectedData)
-                        && selectedData is Dictionary<string, object>) playData = (Dictionary<string, object>)selectedData;
+                    var selectedRoot = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadDouyuPlayResponse(room, selectedBody));
+                    chosen = DouyuPlayData(selectedRoot);
+                    if (chosen != null && !IsSafeRemoteHttpUrl(DouyuPlayUrl(chosen))) chosen = null;
+                }
+                catch (Exception ex)
+                {
+                    CurrentPlaybackCancellation.ThrowIfCancellationRequested();
+                    Diagnostics.Report("斗鱼指定画质取流", ex);
                 }
             }
-            string rtmpUrl = Field(playData, "rtmp_url");
-            string rtmpLive = Field(playData, "rtmp_live");
-            if (rtmpUrl == null || rtmpLive == null) return ParserFailure("douyu", observed);
-            string result = rtmpUrl + "/" + rtmpLive;
-            return IsSafeRemoteHttpUrl(result) ? result : null;
+
+            int actualRate;
+            string result = PickDouyuPlayback(original, chosen, wantedRate, requestedKbps, out kbps, out actualRate);
+            if (!IsSafeRemoteHttpUrl(result)) { kbps = 0; return null; }
+            if (actualRate != wantedRate || (wantedRate == 0 && NormalizeQuality(quality) != "best"))
+                RelayLog("斗鱼画质回退：请求档=" + NormalizeQuality(quality) + "，实际档编号=" + actualRate);
+            return result;
         }
         catch (Exception ex)
         {
+            CurrentPlaybackCancellation.ThrowIfCancellationRequested();
             PlatformHealth.Record("douyu", "playback", PlatformHealth.Classify(ex));
             Diagnostics.Report("斗鱼取流", ex);
             return null;
         }
     }
 
-    // JavaScriptSerializer 里 JSON 数组不一定是 object[]，统一转一下
+    private static string ReadDouyuPlayResponse(string room, string body)
+    {
+        var request = (HttpWebRequest)WebRequest.Create("https://www.douyu.com/lapi/live/getH5PlayV1/" + room);
+        request.Method = "POST";
+        request.ContentType = "application/x-www-form-urlencoded";
+        request.Timeout = request.ReadWriteTimeout = 6000;
+        request.Proxy = null;
+        request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+        return MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes,
+            Encoding.UTF8.GetBytes(body));
+    }
+
+    internal static Dictionary<string, object> DouyuPlayData(Dictionary<string, object> root)
+    {
+        if (Field(root, "error") != "0") return null;
+        var data = NestedDict(root, "data");
+        return DouyuPlayUrl(data) == null ? null : data;
+    }
+
+    private static string DouyuPlayUrl(Dictionary<string, object> data)
+    {
+        string host = Field(data, "rtmp_url"), path = Field(data, "rtmp_live");
+        return string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(path) ? null : host + "/" + path;
+    }
+
+    internal static string PickDouyuPlayback(Dictionary<string, object> original, Dictionary<string, object> selected,
+        int wantedRate, int requestedKbps, out int kbps, out int actualRate)
+    {
+        string originalUrl = DouyuPlayUrl(original), selectedUrl = DouyuPlayUrl(selected);
+        actualRate = 0;
+        object rates = null;
+        if (original != null) original.TryGetValue("multirates", out rates);
+        if (wantedRate > 0 && selectedUrl != null && !string.Equals(originalUrl, selectedUrl, StringComparison.Ordinal))
+        {
+            if (!int.TryParse(Field(selected, "rate"), out actualRate) || actualRate < 0) actualRate = wantedRate;
+            kbps = actualRate == wantedRate ? requestedKbps : DouyuBitrateForRate(rates, actualRate);
+            return selectedUrl;
+        }
+        kbps = originalUrl == null ? 0 : DouyuBitrateForRate(rates, 0);
+        return originalUrl;
+    }
+
+    private static int DouyuBitrateForRate(object rates, int wanted)
+    {
+        foreach (object row in AsArray(rates) ?? new object[0])
+        {
+            var entry = row as Dictionary<string, object>;
+            int rate, bit;
+            if (int.TryParse(Field(entry, "rate"), out rate) && rate == wanted
+                && int.TryParse(Field(entry, "bit"), out bit) && bit > 0) return bit;
+        }
+        return 0;
+    }
+
     private static object[] AsArray(object value)
     {
         object[] array = value as object[];

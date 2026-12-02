@@ -90,30 +90,36 @@ internal sealed partial class DanmakuRenderer
         int priority = MessagePriority(item);
         if (_admission.Count >= _config.QueueCapacity)
         {
-            int weakest = 0;
-            for (int i = 1; i < _admission.Count; i++) if (_admission[i].Priority < _admission[weakest].Priority) weakest = i;
+            int weakest = _admission.Count - 1;
+            while (weakest > 0 && _admission[weakest - 1].Priority == _admission[weakest].Priority) weakest--;
             if (_admission[weakest].Priority >= priority) { _stats.QueueFull++; DroppedCount++; return; }
             _admission.RemoveAt(weakest); _stats.QueueFull++; DroppedCount++;
         }
         AdmissionItem queued = new AdmissionItem();
         queued.Item = item; queued.Key = key; queued.Priority = priority; queued.Expires = Now.AddMilliseconds(_config.QueueWaitMs);
-        _admission.Add(queued); _stats.Queued++;
+        int index = _admission.Count;
+        while (index > 0)
+        {
+            AdmissionItem earlier = _admission[index - 1];
+            if (earlier.Priority > priority || (earlier.Priority == priority && earlier.Expires <= queued.Expires)) break;
+            index--;
+        }
+        _admission.Insert(index, queued); _stats.Queued++;
     }
     private void DrainAdmission(DateTime now)
     {
+        if (_admission.Count == 0) return;
         for (int i = _admission.Count - 1; i >= 0; i--)
             if (now >= _admission[i].Expires) { _admission.RemoveAt(i); _stats.QueueExpired++; DroppedCount++; }
-        List<AdmissionItem> ordered = new List<AdmissionItem>(_admission);
-        ordered.Sort(delegate (AdmissionItem a, AdmissionItem b) { int priority = b.Priority.CompareTo(a.Priority); return priority != 0 ? priority : a.Expires.CompareTo(b.Expires); });
         int attempts = 0, admitted = 0;
-        foreach (AdmissionItem pending in ordered)
+        int index = 0;
+        while (index < _admission.Count && attempts++ < 8 && admitted < 2)
         {
-            if (attempts++ >= 8 || admitted >= 2) break;
-            if (IsBlocked(pending.Item)) { _admission.Remove(pending); _stats.Filtered++; continue; }
-            if (MergeActive(pending.Key, pending.Count)) { _admission.Remove(pending); _stats.Merged++; continue; }
-            if (RateBusy(pending.Item)) continue;
-            if (!TryAdmit(pending.Item, pending.Key, pending.Count)) continue;
-            _admission.Remove(pending); Admitted(); admitted++;
+            AdmissionItem pending = _admission[index];
+            if (IsBlocked(pending.Item)) { _admission.RemoveAt(index); _stats.Filtered++; continue; }
+            if (MergeActive(pending.Key, pending.Count)) { _admission.RemoveAt(index); _stats.Merged++; continue; }
+            if (RateBusy(pending.Item) || !TryAdmit(pending.Item, pending.Key, pending.Count)) { index++; continue; }
+            _admission.RemoveAt(index); Admitted(); admitted++;
         }
     }
 }

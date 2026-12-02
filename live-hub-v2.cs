@@ -47,6 +47,11 @@ internal static partial class LiveHub
         public Process PendingRelay;
         public bool MonitorRoom = true;
         public bool RelayBiliFlv;
+        public int ActualBiliQuality;
+        public List<BiliStreamCandidate> PotBiliCandidates;
+        public string PotPlaybackTitle;
+        public string PotStyleNotice;
+        public string PotStylePreparationPlayer;
     }
 
     private sealed class PlaybackSession
@@ -58,10 +63,13 @@ internal static partial class LiveHub
         public int PlayerProcessId;
         public DateTime PlayerStartedUtc;
         public RoomStateKind LiveState = RoomStateKind.Unknown;
-        public bool Polling;
+        public bool HistoryRecorded;
+        public bool UserStopped;
+        public long LaunchAt;
+        public string PlaybackPhase = "waiting";
+        public string DisplayState = "等待媒体";
         public long PotStatusAt;
         public string PotStatus;
-        public DateTime LastPoll;
         public bool Ended;
     }
 
@@ -69,15 +77,16 @@ internal static partial class LiveHub
     private static string RelayQuality = "best";
     private static string RelayPlatform;
     private static string RelayRoom;
-    // 单飞（界面同一时刻只允许一次启动，见 currentLaunch 守卫），所以普通静态字段就够；
-    // 原先是 [ThreadStatic]，把"当前启动"绑在某个线程上，换线程就悄悄失效。
-    private static CancellationToken LaunchCancellation;
+    [ThreadStatic] private static CancellationToken launchCancellation;
+    private static CancellationToken CurrentPlaybackCancellation { get { return launchCancellation; } }
 
     private sealed class HistoryEntry
     {
         public string Room;
         public string Name;
         public string At;
+        public long AtUtcTicks;
+        public string EventId;
     }
 
     // InitPaths()（便携包 / 开发机两种布局的路径解析）2026-09-27 搬到 src\App\livehub-paths.cs，
@@ -221,23 +230,39 @@ internal static partial class LiveHub
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Length == 4 && args[0] == "--bili-native-url")
+        if (AdmitLaunch(args)) RunApplication(args);
+    }
+
+    private static void RunApplication(string[] args)
+    {
+        if (args.Length == 4 && (args[0] == "--bili-native-url" || args[0] == "--bili-native-candidates" || args[0] == "--bili-backup-candidate"))
         {
-            string url = null;
             try
             {
                 InstallSafetyNets();
                 Target room = Parse("bili:" + args[1], "bili");
                 if (room == null || room.Platform != "bili") { Environment.ExitCode = 2; return; }
                 room.Quality = NormalizeQuality(args[2]);
-                url = TryBiliPlaybackUrl(room.Room, room.Quality, args[3]);
-                string tool = Environment.GetEnvironmentVariable("JUBO_BILI_YTDLP");
-                if (url == null && File.Exists(tool) && PlatformCredentialStorage.ProtectedMode(args[3]))
-                    url = ResolveBiliWithYtdlp(room, tool, args[3]);
+                var candidates = args[0] == "--bili-backup-candidate" ? new List<BiliStreamCandidate>()
+                    : TryBiliPlaybackCandidates(room.Room, room.Quality, args[3]);
+                if (args[0] == "--bili-backup-candidate" || (args[0] == "--bili-native-url" &&
+                    candidates.Count == 0 && PlatformCredentialStorage.ProtectedMode(args[3])))
+                {
+                    string tool = Environment.GetEnvironmentVariable("JUBO_BILI_YTDLP");
+                    if (File.Exists(tool))
+                    {
+                        string url = ResolveBiliWithYtdlp(room, tool, args[3]);
+                        if (url != null) candidates.Add(new BiliStreamCandidate { Url = url, Source = "yt-dlp" });
+                    }
+                }
+                if (candidates.Count != 0)
+                {
+                    Console.WriteLine(args[0] == "--bili-native-url" ? candidates[0].Url
+                        : new JavaScriptSerializer().Serialize(candidates));
+                }
+                Environment.ExitCode = candidates.Count == 0 ? 1 : 0;
             }
-            catch (Exception) { Environment.ExitCode = 1; return; }
-            if (url != null) Console.WriteLine(url);
-            Environment.ExitCode = url == null ? 1 : 0;
+            catch (Exception) { Environment.ExitCode = 1; }
             return;
         }
         // ⚠️ 必须是**第一件事**：DPI 感知一旦创建了窗口就改不了了。
@@ -384,9 +409,22 @@ internal static partial class LiveHub
                 else
                 {
                     long startTicks;
-                    if ((args[5] == "pot" || (args[5] == "pot-room" && args[1] == "bili"))
-                        && long.TryParse(args[6], out startTicks))
-                        RunPotPlayerWatcher(args[1], args[2], args[3], playerId, startTicks, args[5] == "pot-room");
+                    if (long.TryParse(args[6], out startTicks))
+                    {
+                        if (args[5] == "pot" || args[5] == "pot-room")
+                            RunPotPlayerWatcher(args[1], args[2], args[3], playerId, startTicks, args[5] == "pot-room");
+                        else if (args[5] == "room")
+                        {
+                            try
+                            {
+                                using (Process player = Process.GetProcessById(playerId))
+                                    RunOwnedRoomWatcher(args[1], args[2], args[3], player, startTicks);
+                            }
+                            catch (ArgumentException) { }
+                            catch (InvalidOperationException) { }
+                            catch (System.ComponentModel.Win32Exception ex) { Diagnostics.Report("房态监控进程", ex); }
+                        }
+                    }
                 }
             }
             Environment.Exit(0);
@@ -587,19 +625,31 @@ internal static partial class LiveHub
             }
             else
             {
+                using (var request = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
                 try
                 {
+                    launchCancellation = request.Token;
                     LaunchPlan playPlan = ResolvePlan(playTarget, playPlayer, true, true);
                     ProcessStartInfo playStart = Launch(playPlan);
                     playReport.Add("PLAYER=" + playPlayer);
                     playReport.Add("FILE=" + playStart.FileName);
                     playReport.Add("ARGS=" + playStart.Arguments);
                     playReport.Add("RELAY=" + (playPlan.NeedsRelay ? "started" : "none"));
-                    Process playerProcess = Process.Start(playStart);
-                    ReleaseLaunchRelay(playTarget, playerProcess == null);
-                    playReport.Add("PID=" + (playerProcess == null ? 0 : playerProcess.Id));
-                    if (playerProcess != null) StartRoomWatcher(playTarget, playerProcess, playPlayer);
-                    if (playerProcess != null) StartDanmakuHost(playTarget, playerProcess);
+                    if (playTarget.PotStyleNotice != null) playReport.Add("STYLE=" + playTarget.PotStyleNotice);
+                    request.Token.ThrowIfCancellationRequested();
+                    using (Process playerProcess = StartResolvedPlayer(playTarget, playPlayer, playStart, request.Token))
+                    {
+                        if (request.IsCancellationRequested && playerProcess != null) StopCapture(playerProcess);
+                        request.Token.ThrowIfCancellationRequested();
+                        ReleaseLaunchRelay(playTarget, playerProcess == null);
+                        playReport.Add("PID=" + (playerProcess == null ? 0 : playerProcess.Id));
+                        if (playerProcess == null) playExit = 1;
+                        else
+                        {
+                            StartRoomWatcher(playTarget, playerProcess, playPlayer);
+                            StartDanmakuHost(playTarget, playerProcess);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -607,6 +657,7 @@ internal static partial class LiveHub
                     playReport.Add("ERROR=" + ex.GetType().Name + " " + ex.Message);
                     playExit = 1;
                 }
+                finally { launchCancellation = default(CancellationToken); }
             }
             File.WriteAllLines(args[args.Length - 1], playReport, new UTF8Encoding(false));
             Environment.Exit(playExit);

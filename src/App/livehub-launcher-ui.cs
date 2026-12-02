@@ -12,6 +12,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -25,18 +26,6 @@ using System.Windows.Forms;
 internal static partial class LiveHub
 {
     // ---------------- 界面 ----------------
-
-    private static string FavoriteLabel(KeyValuePair<string, string> favorite)
-    {
-        Target target = Parse(favorite.Value, "bili");
-        return favorite.Key + "   —   " + target.Room;
-    }
-
-    private static string HistoryLabel(HistoryEntry entry)
-    {
-        string name = entry.Name == null ? "" : entry.Name;
-        return entry.Room + "   " + name + "   " + (entry.At == null ? "" : entry.At);
-    }
 
     private static string NameForHistory(Target target, List<KeyValuePair<string, string>> favorites)
     {
@@ -53,6 +42,11 @@ internal static partial class LiveHub
             }
             catch (Exception) { }
         }
+        return FavoriteName(target, favorites);
+    }
+
+    private static string FavoriteName(Target target, List<KeyValuePair<string, string>> favorites)
+    {
         foreach (var favorite in favorites)
         {
             Target t = Parse(favorite.Value, "bili");
@@ -143,8 +137,6 @@ internal static partial class LiveHub
         internal Button danmakuSettings = new ModernButton();
         internal Label recentLabel = new ModernLabel();
         internal Label favLabel = new ModernLabel();
-        internal ModernListBox recentList = new ModernListBox();
-        internal ModernListBox favList = new ModernListBox();
         internal Button addFav = new ModernButton();
         internal Button delFav = new ModernButton();
         // 收藏页批量导出/导入（1.1.4）：文案与位置在 BuildWorkbenchFavorites/LayoutWorkbenchFavorites 里维护。
@@ -176,8 +168,18 @@ internal static partial class LiveHub
         internal Dictionary<string, RoomStateKind> roomBadges = new Dictionary<string, RoomStateKind>();
         private readonly Dictionary<string, RoomStateKind> lastConfirmedBadge = new Dictionary<string, RoomStateKind>();
         private readonly Dictionary<string, string> badgeHints = new Dictionary<string, string>();
-        internal Dictionary<string, DateTime> badgeTimes = new Dictionary<string, DateTime>();
-        internal HashSet<string> badgePending = new HashSet<string>();
+        private readonly BadgeScheduler badgeScheduler = new BadgeScheduler();
+        private readonly List<string> badgeKeys = new List<string>();
+        private readonly Dictionary<string, Target> badgeCandidates = new Dictionary<string, Target>(StringComparer.Ordinal);
+        private readonly System.Windows.Forms.Timer badgeTimer = new System.Windows.Forms.Timer();
+        private readonly HashSet<string> dirtyBadgeKeys = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> favoriteBadgeKeys = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> favoriteKeysByValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Stopwatch badgeClock = Stopwatch.StartNew();
+        private readonly DateTime badgeClockEpoch = DateTime.UtcNow;
+        private int badgeGeneration;
+        private string badgePlatform;
+        private bool badgeOrderChanged;
         internal List<PlaybackSession> sessions = new List<PlaybackSession>();
         internal string lastSessionSignature = null;
         internal System.Windows.Forms.Timer watchTimer = new System.Windows.Forms.Timer();
@@ -337,7 +339,7 @@ internal static partial class LiveHub
 
         status.Name = "launcherStatus";
         status.AutoEllipsis = true;
-        status.ForeColor = ModernTheme.Accent;
+        status.ForeColor = ModernTheme.AccentText;
         // 第三行从左往右排：画质增强标签 + 下拉（18..244），状态提示跟在右边（258..1102）。
         // ⚠️ 这一行 SetBounds 曾经整个丢失过 —— 上一轮改布局时替换只落下了注释，
         //    于是 status 用默认位置 (0,0)，提示文字跑到客户区最顶上（用户截图能看到）。
@@ -491,14 +493,6 @@ internal static partial class LiveHub
         favLabel.ForeColor = ModernTheme.TextSecondary;
         form.Controls.Add(favLabel);
 
-        recentList.SetBounds(18, 150, 420, 222);
-        recentList.IntegralHeight = false;
-        form.Controls.Add(recentList);
-
-        favList.SetBounds(462, 150, 420, 222);
-        favList.IntegralHeight = false;
-        form.Controls.Add(favList);
-
         }
 
         /// <summary>底排按钮：收藏增删、四家扫码、两个播放按钮。</summary>
@@ -578,16 +572,6 @@ internal static partial class LiveHub
         form.Controls.Add(sessionsList);
         sessionsList.ClientSizeChanged += delegate { LayoutSessionColumns(); };
 
-        recentList.SelectedIndexChanged += delegate
-        {
-            if (recentList.SelectedIndex >= 0)
-                listTips.SetToolTip(recentList, recentList.Items[recentList.SelectedIndex].ToString());
-        };
-        favList.SelectedIndexChanged += delegate
-        {
-            if (favList.SelectedIndex >= 0)
-                listTips.SetToolTip(favList, favList.Items[favList.SelectedIndex].ToString());
-        };
 
         // ⚠️ 这里**全程用物理坐标** —— 它读的 form.ClientSize 已经是乘过 DPI 的，
         //    所以里面的常量也必须乘，否则会出现「一半按物理、一半按逻辑」的错位
@@ -616,39 +600,18 @@ internal static partial class LiveHub
             PollUpdater();
             RefreshLoginSummaries();
             if (Application.MessageLoop) foreach (string p in platforms) LoginHealth.RequestCheck(p, false);
-            foreach (PlaybackSession session in sessions)
-            {
-                if (!session.Target.MonitorRoom || session.Ended || session.Polling || (DateTime.UtcNow - session.LastPoll).TotalSeconds < 10) continue;
-                session.Polling = true;
-                session.LastPoll = DateTime.UtcNow;
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    string note;
-                    RoomStateKind live = CheckRoomState(session.Target.Platform, session.Target.Room, out note);
-                    try { AtomicWriteAllText(SessionRoomStatePath(session.Target), RoomStateFileText(session.Target.Platform, live)); }
-                    catch (Exception) { }
-                    try
-                    {
-                        form.BeginInvoke((MethodInvoker)delegate
-                        {
-                            session.Polling = false;
-                            if (session.Ended) return;
-                            session.LiveState = live;
-                            RecordBadge(session.Target, live, note);
-                            RefreshSessions();
-                        });
-                    }
-                    catch (Exception) { }
-                });
-            }
-            // 收藏和最近播放的开播标记：**有上限的并行**，不是一次只查一个。
-            // 原来是「每 2 秒的定时器只发一个房间」，14 个房间要串行等 ≈28 秒才把 [播]/[休] 填满，
-            // 用户看到的就是一个一个慢慢跳出来。调度策略见 BadgeScheduler（纯函数、有离线回归）。
-            PumpBadgeChecks();
             PumpWorkbenchAvatars();
             RefreshSessions();
         };
         watchTimer.Start();
+
+        badgeTimer.Interval = 250;
+        badgeTimer.Tick += delegate
+        {
+            if (dirtyBadgeKeys.Count > 0) RefreshRoomBadges();
+            PumpBadgeChecks();
+        };
+        form.Disposed += delegate { badgeTimer.Dispose(); };
 
         // 每次输入变化立即使旧请求失效；网络响应不会覆盖后来输入的房间状态。
         previewTimer.Interval = 700;          // 打字防抖
@@ -684,7 +647,7 @@ internal static partial class LiveHub
                         }
                         else if (live == RoomStateKind.Replay)
                         {
-                            status.ForeColor = ModernTheme.Accent;
+                            status.ForeColor = ModernTheme.AccentText;
                             status.Text = name + "：" + RoomStateLabel(target.Platform, live)
                                 + (note != null ? "（" + note + "）" : "");
                         }
@@ -700,69 +663,48 @@ internal static partial class LiveHub
         };
         }
 
-        /// <summary>
-        /// 收藏 / 最近播放的开播标记候选：**收藏在前、最近播放在后**（保持原来的优先级）。
-        /// 返回快照 —— 查询是异步的，不能攥着这两个列表的枚举不放。
-        /// </summary>
-        private List<Target> BadgeCandidates()
+        private void AddBadgeCandidate(Target target)
         {
-            List<Target> list = new List<Target>();
-            foreach (KeyValuePair<string, string> favorite in currentFavorites)
-            {
-                Target candidate = Parse(favorite.Value, "bili");
-                if (candidate != null) list.Add(candidate);
-            }
-            foreach (HistoryEntry entry in currentHistory)
-            {
-                Target candidate = Parse(entry.Room, platform);
-                if (candidate != null) list.Add(candidate);
-            }
-            return list;
+            string key = WorkbenchAvatarService.Key(target);
+            if (key == null || badgeCandidates.ContainsKey(key)) return;
+            badgeCandidates.Add(key, target);
+            badgeKeys.Add(key);
         }
 
-        /// <summary>
-        /// 把开播标记的查询「补满」到 BadgeScheduler.MaxInFlight 个在途。
-        ///
-        /// 定时器每 2 秒调一次；**每个查询回来时也调一次** —— 空出一个名额就立刻补位，
-        /// 不用干等下一次 tick。所以 14 个房间是「几秒内全部到位」，而不是原来的「一个一个慢慢跳」。
-        /// </summary>
         private void PumpBadgeChecks()
         {
-            List<Target> candidates = BadgeCandidates();
-            List<string> keys = new List<string>(candidates.Count);
-            Dictionary<string, Target> byKey = new Dictionary<string, Target>();
-            foreach (Target candidate in candidates)
+            if (!workbenchReady || !form.Visible || form.WindowState == FormWindowState.Minimized) return;
+            WorkbenchRoomBrowser browser = workbenchPage == "favorites" ? favoritesBrowser
+                : workbenchPage == "recent" ? recentBrowser : null;
+            if (browser == null) return;
+            DateTime started = BadgeNow();
+            if (!badgeScheduler.CanStartPlatform(platform, started)) return;
+            string key = badgeScheduler.TryStart(badgeKeys, new HashSet<string>(browser.VisibleRoomKeys()), started);
+            if (key == null) return;
+            Target checking = badgeCandidates[key];
+            int generation = badgeGeneration;
+            if (!roomBadges.ContainsKey(key)) dirtyBadgeKeys.Add(key);
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                string key = candidate.Platform + ":" + candidate.Room;
-                if (byKey.ContainsKey(key)) continue;      // 同一个房间可能同时在收藏和历史里
-                byKey[key] = candidate;
-                keys.Add(key);
-            }
-            bool firstQueryStarted = false;
-            foreach (string key in BadgeScheduler.Pick(keys, badgePending, badgeTimes,
-                DateTime.UtcNow, BadgeScheduler.MaxInFlight))
-            {
-                Target checking = byKey[key];
-                badgePending.Add(key);
-                if (!roomBadges.ContainsKey(key)) firstQueryStarted = true;
-                ThreadPool.QueueUserWorkItem(delegate
+                string note = null;
+                RoomStateKind live = RoomStateKind.Unknown;
+                try { live = CheckRoomState(checking.Platform, checking.Room, out note); }
+                catch (Exception ex) { Diagnostics.Report("收藏房态查询", ex); }
+                try
                 {
-                    string note;
-                    RoomStateKind live = CheckRoomState(checking.Platform, checking.Room, out note);
-                    try
+                    form.BeginInvoke((MethodInvoker)delegate
                     {
-                        form.BeginInvoke((MethodInvoker)delegate
-                        {
-                            badgePending.Remove(key);
-                            RecordBadge(checking, live, note);
-                            PumpBadgeChecks();             // 空出一个名额就立刻补位
-                        });
-                    }
-                    catch (Exception) { }
-                });
-            }
-            if (firstQueryStarted && workbenchReady) RefreshWorkbenchRooms();
+                        bool current = generation == badgeGeneration && badgeCandidates.ContainsKey(key);
+                        if (badgeScheduler.Finish(key, started, BadgeNow(), live == RoomStateKind.Unknown,
+                            IsBadgeRateLimited(note), current)) ApplyBadge(checking, live, note);
+                        else if (badgeCandidates.ContainsKey(key) && !roomBadges.ContainsKey(key)) dirtyBadgeKeys.Add(key);
+                    });
+                }
+                catch (InvalidOperationException ex) { Debug.WriteLine(ex.GetType().Name); }
+            });
         }
+
+        private DateTime BadgeNow() { return badgeClockEpoch + badgeClock.Elapsed; }
 
         /// <summary>其余事件接线：输入回车、取消启动、双击开播、扫码按钮、收藏增删、关闭窗口。</summary>
         private void WireEvents()
@@ -797,24 +739,6 @@ internal static partial class LiveHub
             Launch(previous.Player);
         };
 
-        recentList.SelectedIndexChanged += delegate
-        {
-            if (refreshingLists) return;
-            if (recentList.SelectedIndex >= 0 && recentList.SelectedIndex < currentHistory.Count)
-                input.Text = currentHistory[recentList.SelectedIndex].Room;
-        };
-        favList.SelectedIndexChanged += delegate
-        {
-            if (refreshingLists) return;
-            if (favList.SelectedIndex >= 0 && favList.SelectedIndex < currentFavorites.Count)
-            {
-                Target t = Parse(currentFavorites[favList.SelectedIndex].Value, "bili");
-                if (t != null) input.Text = t.Platform == "bili" ? t.Room : t.Platform + ":" + t.Room;
-            }
-        };
-        recentList.DoubleClick += delegate { if (recentList.SelectedIndex >= 0) Launch("mpv"); };
-        favList.DoubleClick += delegate { if (favList.SelectedIndex >= 0) Launch("mpv"); };
-
         biliLogin.Click += delegate { StartBiliQrLogin(form); };
         douyuLogin.Click += delegate { PlatformLogin.Show(form, "douyu"); };
         huyaLogin.Click += delegate { PlatformLogin.Show(form, "huya"); };
@@ -822,19 +746,11 @@ internal static partial class LiveHub
         openMpv.Click += delegate { Launch("mpv"); };
         openPot.Click += delegate { Launch("potplayer"); };
 
-        lookup.Click += delegate
-        {
-            ShowLookup(form, delegate(LookupCandidate candidate, string name)
-            {
-                bool added = SaveLookupFavorite(candidate, name, favorites);
-                RefreshLists();
-                status.ForeColor = ModernTheme.Success;
-                status.Text = added ? "已收藏 " + name : "该房间已经在收藏中";
-            });
-        };
+        lookup.Click += delegate { ShowLookup(form, SaveFavoriteFromLookup); };
 
-        addFav.Click += delegate
+        addFav.Click += async delegate
         {
+            if (favoritesTransferBusy) return;
             Target target = Parse(input.Text, platform);
             if (target == null)
             {
@@ -861,51 +777,10 @@ internal static partial class LiveHub
             });
             next.Add(new KeyValuePair<string, string>(name, value));
             MarkFavoriteChanged(next, value);
-            try
-            {
-                SaveFavorites(next);
-                favorites = next;
-                RefreshLists();
-                status.ForeColor = ModernTheme.Success;
-                status.Text = "已收藏 " + name;
-            }
-            catch (Exception ex)
-            {
-                status.ForeColor = ModernTheme.Danger;
-                status.Text = "收藏失败：" + ex.Message;
-            }
+            await CommitFavorites(next, "收藏", "已收藏 " + name);
         };
 
-        delFav.Click += delegate
-        {
-            if (favList.SelectedIndex < 0 || favList.SelectedIndex >= currentFavorites.Count)
-            {
-                status.ForeColor = ModernTheme.Danger;
-                status.Text = "请先在右边列表里选一个收藏";
-                return;
-            }
-            KeyValuePair<string, string> selected = currentFavorites[favList.SelectedIndex];
-            string name = selected.Key;
-            if (MessageBox.Show("删除收藏「" + name + "」？", "看直播", MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            var next = CreateFavoritesUpdate(favorites);
-            next.RemoveAll(delegate(KeyValuePair<string, string> favorite) {
-                return FavoriteRoomKey(favorite.Value) == FavoriteRoomKey(selected.Value);
-            });
-            try
-            {
-                SaveFavorites(next);
-                favorites = next;
-                RefreshLists();
-                status.ForeColor = ModernTheme.Success;
-                status.Text = "已删除 " + name;
-            }
-            catch (Exception ex)
-            {
-                status.ForeColor = ModernTheme.Danger;
-                status.Text = "删除失败：" + ex.Message;
-            }
-        };
+        delFav.Click += delegate { DeleteFavorite(favoritesBrowser.SelectedRoomKey); };
 
         importFav.Click += delegate { ImportFavoritesFromFile(); };
         exportFav.Click += delegate { ExportFavoritesToFile(); };
@@ -914,6 +789,7 @@ internal static partial class LiveHub
         {
             watchTimer.Stop();
             previewTimer.Stop();
+            badgeTimer.Stop();
             if (currentLaunch != null) currentLaunch.Cancel();
         };
 
@@ -924,9 +800,107 @@ internal static partial class LiveHub
         // ---------------- 收藏批量导入 / 导出（1.1.4） ----------------
 
         private const string FavoritesJsonFilter = "收藏 JSON (*.json)|*.json|所有文件 (*.*)|*.*";
+        private readonly SemaphoreSlim historyWrites = new SemaphoreSlim(1);
+
+        private async void RecordPlaybackHistory(Target target)
+        {
+            DateTime occurred = DateTime.UtcNow;
+            var names = new List<KeyValuePair<string, string>>(favorites);
+            bool readable = !(history is UnreadableHistory);
+            await historyWrites.WaitAsync();
+            try
+            {
+                var batch = new HistorySnapshot();
+                HistoryEntry entry = null;
+                bool saved = await Task.Run(delegate
+                {
+                    entry = CreateHistoryEntry(target.Room, NameForHistory(target, names), occurred);
+                    UpsertHistory(batch, target.Platform, entry);
+                    return readable && SaveHistory(batch);
+                });
+                if (form.IsDisposed) return;
+                if (saved) history = batch;
+                else
+                {
+                    UpsertHistory(history, target.Platform, entry);
+                    Target selected = Parse(input.Text, platform);
+                    if (currentLaunch == null && selected != null && selected.Platform == target.Platform && selected.Room == target.Room)
+                    {
+                        status.ForeColor = ModernTheme.Danger;
+                        status.Text = readable ? "正在播放，历史未能保存。" : HistoryReadFailureMessage;
+                    }
+                }
+                RefreshLists();
+                RefreshWorkbenchHomeSession();
+            }
+            catch (Exception ex) { Diagnostics.Report("历史保存", ex); }
+            finally { historyWrites.Release(); }
+        }
+
+        private async void DeleteFavorite(string key)
+        {
+            if (key == null || favoritesTransferBusy) return;
+            Target target = Parse(key, platform);
+            if (target == null || target.Platform != platform) return;
+            string name = FavoriteName(target, favorites);
+            if (name.Length == 0 || MessageBox.Show(form, "删除收藏「" + name + "」？", "看直播", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            var next = CreateFavoritesUpdate(favorites);
+            next.RemoveAll(favorite => FavoriteRoomKey(favorite.Value) == key);
+            await CommitFavorites(next, "删除收藏", "已删除 " + name);
+        }
+
+        private async Task CommitFavorites(List<KeyValuePair<string, string>> next, string action, string message)
+        {
+            favoritesTransferBusy = true;
+            SyncWorkbenchActions();
+            try
+            {
+                await Task.Run(() => SaveFavorites(next));
+                if (form.IsDisposed) return;
+                favorites = next;
+                RefreshLists();
+                status.ForeColor = ModernTheme.Success;
+                status.Text = message;
+            }
+            catch (Exception ex)
+            {
+                if (!form.IsDisposed) FavoritesTransferFailed(action, ex);
+            }
+            finally
+            {
+                favoritesTransferBusy = false;
+                if (!form.IsDisposed) SyncWorkbenchActions();
+            }
+        }
+
+        private async Task SaveFavoriteFromLookup(LookupCandidate candidate, string name)
+        {
+            if (favoritesTransferBusy) throw new InvalidOperationException("收藏数据正在保存，请稍后重试。");
+            favoritesTransferBusy = true;
+            SyncWorkbenchActions();
+            try
+            {
+                var result = await Task.Run(delegate
+                {
+                    var snapshot = LoadFavoritesCore(true);
+                    return Tuple.Create(SaveLookupFavorite(candidate, name, snapshot), snapshot);
+                });
+                if (form.IsDisposed) return;
+                favorites = result.Item2;
+                RefreshLists();
+                status.ForeColor = result.Item1 ? ModernTheme.Success : ModernTheme.TextSecondary;
+                status.Text = result.Item1 ? "已收藏 " + name : "该房间已经在收藏中";
+            }
+            finally
+            {
+                favoritesTransferBusy = false;
+                if (!form.IsDisposed) SyncWorkbenchActions();
+            }
+        }
 
         /// <summary>收藏页「导入收藏」：选 JSON → 解析合并 → 原子写回 → 刷新列表与状态行。</summary>
-        private void ImportFavoritesFromFile()
+        private async void ImportFavoritesFromFile()
         {
             if (favoritesTransferBusy) return;
             favoritesTransferBusy = true;
@@ -948,38 +922,34 @@ internal static partial class LiveHub
                     }
                     path = picker.FileName;
                 }
-                FavoritesImportResult result;
-                try { result = ImportFavoritesFile(path, favorites); }
-                catch (Exception ex) { FavoritesTransferFailed("导入收藏", ex); return; }
-                List<KeyValuePair<string, string>> next = result.Favorites;
-                try { SaveFavorites(next); }
-                catch (Exception ex) { FavoritesTransferFailed("导入收藏", ex); return; }
-                favorites.Clear(); favorites.AddRange(next);
+                FavoritesImportResult result = await Task.Run(delegate
+                {
+                    var imported = ImportFavoritesFile(path, LoadFavoritesCore(true));
+                    SaveFavorites(imported.Favorites);
+                    return imported;
+                });
+                if (form.IsDisposed) return;
+                favorites = result.Favorites;
                 RefreshLists();
                 status.ForeColor = ModernTheme.Success;
                 status.Text = "已导入 " + (result.Added + result.Updated) + " 条收藏（新增 " + result.Added
                     + "，更新 " + result.Updated + "，跳过 " + result.Skipped + "）。";
             }
+            catch (Exception ex)
+            {
+                if (!form.IsDisposed) FavoritesTransferFailed("导入收藏", ex);
+            }
             finally
             {
                 favoritesTransferBusy = false;
-                SyncWorkbenchActions();
+                if (!form.IsDisposed) SyncWorkbenchActions();
             }
         }
 
         /// <summary>收藏页「导出收藏」：序列化全部收藏 → 选保存路径 → 写 UTF-8（无 BOM）→ 状态行。</summary>
-        private void ExportFavoritesToFile()
+        private async void ExportFavoritesToFile()
         {
             if (favoritesTransferBusy) return;
-            if (favorites.Count == 0)
-            {
-                status.ForeColor = ModernTheme.Danger;
-                status.Text = "没有可导出的收藏。";
-                return;
-            }
-            string json;
-            try { json = ExportFavoritesJson(favorites); }
-            catch (Exception ex) { FavoritesTransferFailed("导出收藏", ex); return; }
             favoritesTransferBusy = true;
             SyncWorkbenchActions();
             try
@@ -999,16 +969,21 @@ internal static partial class LiveHub
                         status.Text = "已取消导出。";
                         return;
                     }
-                    try { File.WriteAllText(dialog.FileName, json, new UTF8Encoding(false)); }
-                    catch (Exception ex) { FavoritesTransferFailed("导出收藏", ex); return; }
+                    string destination = dialog.FileName;
+                    int exported = await Task.Run(() => ExportFavoritesFile(destination));
+                    if (form.IsDisposed) return;
                     status.ForeColor = ModernTheme.Success;
-                    status.Text = "已导出 " + favorites.Count + " 条收藏到 " + dialog.FileName + "。";
+                    status.Text = "已导出 " + exported + " 条收藏到 " + destination + "。";
                 }
+            }
+            catch (Exception ex)
+            {
+                if (!form.IsDisposed) FavoritesTransferFailed("导出收藏", ex);
             }
             finally
             {
                 favoritesTransferBusy = false;
-                SyncWorkbenchActions();
+                if (!form.IsDisposed) SyncWorkbenchActions();
             }
         }
 
@@ -1153,18 +1128,15 @@ internal static partial class LiveHub
                 int listHeight = Math.Max(Px(stacked ? 100 : 120),
                     (form.ClientSize.Height - y - Px(stacked ? 330 : 240)) / (stacked ? 3 : 2));
                 recentLabel.SetBounds(inset, y, stacked ? available : (available - Px(18)) / 2, Px(22));
-                recentList.SetBounds(inset, y + Px(26), recentLabel.Width, listHeight);
                 if (stacked)
                 {
-                    favLabel.SetBounds(inset, recentList.Bottom + Px(10), available, Px(22));
-                    favList.SetBounds(inset, favLabel.Bottom + Px(4), available, listHeight);
+                    favLabel.SetBounds(inset, y + Px(26) + listHeight + Px(10), available, Px(22));
                 }
                 else
                 {
-                    favLabel.SetBounds(recentList.Right + Px(18), y, available - recentList.Width - Px(18), Px(22));
-                    favList.SetBounds(favLabel.Left, recentList.Top, favLabel.Width, listHeight);
+                    favLabel.SetBounds(recentLabel.Right + Px(18), y, available - recentLabel.Width - Px(18), Px(22));
                 }
-                y = Math.Max(recentList.Bottom, favList.Bottom) + Px(12);
+                y = favLabel.Bottom + listHeight + Px(12);
                 sessionsLabel.SetBounds(inset, y, Math.Max(Px(100), available - Px(196)), Px(30));
                 reopen.SetBounds(width - inset - Px(182), y, Px(182), Px(30));
                 y += Px(38);
@@ -1209,29 +1181,24 @@ internal static partial class LiveHub
             finally { sizingSessionColumns = false; }
         }
 
-        private int FavoriteRank(KeyValuePair<string, string> favorite)
+        private static int FavoriteRank(RoomStateKind state)
         {
-            Target target = Parse(favorite.Value, "bili");
-            RoomStateKind state;
-            if (target != null && roomBadges.TryGetValue(target.Platform + ":" + target.Room, out state))
-            {
-                if (state == RoomStateKind.Live) return 0;
-                if (state == RoomStateKind.Replay) return 1;
-                if (state == RoomStateKind.Offline) return 2;
-            }
+            if (state == RoomStateKind.Live) return 0;
+            if (state == RoomStateKind.Replay) return 1;
+            if (state == RoomStateKind.Offline) return 2;
             return 3;
         }
 
-        internal string Badge(Target target)
+        private int FavoriteRank(KeyValuePair<string, string> favorite)
         {
-            RoomStateKind live;
-            if (target == null || !roomBadges.TryGetValue(target.Platform + ":" + target.Room, out live)) return "";
-            return RoomStateBadge(target.Platform, live);
+            RoomStateKind state;
+            return roomBadges.TryGetValue(favoriteKeysByValue[favorite.Value], out state) ? FavoriteRank(state) : 3;
         }
 
         internal void UpdateBadge(Target target, RoomStateKind live)
         {
             RecordBadge(target, live, null);
+            RefreshRoomBadges();
         }
 
         private string BadgeHint(string key)
@@ -1244,6 +1211,21 @@ internal static partial class LiveHub
         {
             if (target == null) return;
             string key = target.Platform + ":" + target.Room;
+            if (!badgeCandidates.ContainsKey(key)) return;
+            badgeScheduler.Observe(key, BadgeNow(), live == RoomStateKind.Unknown, IsBadgeRateLimited(note));
+            ApplyBadge(target, live, note);
+        }
+
+        private static bool IsBadgeRateLimited(string note)
+        {
+            return note != null && (note.IndexOf("限流", StringComparison.Ordinal) >= 0 || note.IndexOf("429", StringComparison.Ordinal) >= 0);
+        }
+
+        private void ApplyBadge(Target target, RoomStateKind live, string note)
+        {
+            string key = target.Platform + ":" + target.Room;
+            RoomStateKind oldState;
+            bool known = roomBadges.TryGetValue(key, out oldState);
             string oldHint = BadgeHint(key);
             if (live != RoomStateKind.Unknown) { lastConfirmedBadge[key] = live; badgeHints.Remove(key); }
             else
@@ -1253,74 +1235,81 @@ internal static partial class LiveHub
                     + (lastConfirmedBadge.TryGetValue(key, out previous) ? "　上次确认：" + RoomStateLabel(target.Platform, previous) : "");
             }
             roomBadges[key] = live;
-            BadgeScheduler.RecordResult(badgeTimes, key, DateTime.UtcNow, live == RoomStateKind.Unknown);
-            if (target.Platform != platform) return;
-            string previousSignature = lastRoomListSignature;
-            RefreshLists();
-            if (workbenchReady && oldHint != BadgeHint(key) && previousSignature == lastRoomListSignature) RefreshWorkbenchRooms();
+            if (!known || oldState != live || oldHint != BadgeHint(key)) dirtyBadgeKeys.Add(key);
+            if (favoriteBadgeKeys.Contains(key) && (known ? FavoriteRank(oldState) : 3) != FavoriteRank(live)) badgeOrderChanged = true;
         }
 
-        private bool refreshingLists;
-        private string lastRoomListSignature;
-        private string lastRoomListPlatform;
         internal void RefreshLists()
         {
-            string selectedFavorite = favList.SelectedIndex >= 0 && favList.SelectedIndex < currentFavorites.Count
-                ? FavoriteRoomKey(currentFavorites[favList.SelectedIndex].Value) : null;
-            string selectedRecent = recentList.SelectedIndex >= 0 && recentList.SelectedIndex < currentHistory.Count
-                ? lastRoomListPlatform + ":" + currentHistory[recentList.SelectedIndex].Room : null;
             foreach (KeyValuePair<string, ModernButton> pair in platformButtons)
-            {
-                // 选中态和文字色都由 ModernButton 自绘决定 —— 原来那两行设的
-                // ForeColor / FlatAppearance.BorderColor 对自绘按钮**完全无效**，
-                // 留着只会误导后人，删掉。
                 pair.Value.Selected = pair.Key == platform;
-            }
-
+            if (badgePlatform != platform) { badgePlatform = platform; badgeGeneration++; }
+            badgeKeys.Clear(); badgeCandidates.Clear(); favoriteBadgeKeys.Clear(); favoriteKeysByValue.Clear();
+            var retained = new HashSet<string>(StringComparer.Ordinal);
             currentFavorites.Clear();
             foreach (var favorite in favorites)
             {
                 Target t = Parse(favorite.Value, "bili");
-                if (t != null && t.Platform == platform) currentFavorites.Add(favorite);
+                if (t == null) continue;
+                string key = WorkbenchAvatarService.Key(t);
+                retained.Add(key);
+                if (t.Platform != platform || !favoriteBadgeKeys.Add(key)) continue;
+                currentFavorites.Add(favorite);
+                favoriteKeysByValue[favorite.Value] = key;
+                AddBadgeCandidate(t);
             }
             currentHistory.Clear();
-            List<HistoryEntry> entries;
-            if (history.TryGetValue(platform, out entries) && entries != null) currentHistory.AddRange(entries);
-
-            currentFavorites.Sort(delegate(KeyValuePair<string, string> left, KeyValuePair<string, string> right)
-            {
-                int rank = FavoriteRank(left).CompareTo(FavoriteRank(right));
-                return rank != 0 ? rank : string.Compare(left.Key, right.Key, StringComparison.CurrentCulture);
-            });
-            List<string> favoriteRows = new List<string>(), recentRows = new List<string>();
-            foreach (var favorite in currentFavorites) favoriteRows.Add(Badge(Parse(favorite.Value, "bili")) + FavoriteLabel(favorite));
-            foreach (var entry in currentHistory) recentRows.Add(Badge(Parse(entry.Room, platform)) + HistoryLabel(entry));
-            string signature = platform + "\n" + string.Join("\n", favoriteRows) + "\n--\n" + string.Join("\n", recentRows);
-            if (signature == lastRoomListSignature) return;
-            lastRoomListSignature = signature;
-            lastRoomListPlatform = platform;
-            bool previousSync = syncingWorkbench;
-            refreshingLists = true; syncingWorkbench = true;
-            favList.BeginUpdate(); recentList.BeginUpdate();
-            try
-            {
-                favList.Items.Clear(); recentList.Items.Clear();
-                foreach (string row in favoriteRows) favList.Items.Add(row);
-                foreach (string row in recentRows) recentList.Items.Add(row);
-                favList.SelectedIndex = selectedFavorite == null ? -1 : currentFavorites.FindIndex(delegate(KeyValuePair<string, string> entry)
-                    { return FavoriteRoomKey(entry.Value) == selectedFavorite; });
-                recentList.SelectedIndex = selectedRecent == null ? -1 : currentHistory.FindIndex(delegate(HistoryEntry entry)
-                    { return platform + ":" + entry.Room == selectedRecent; });
-            }
-            finally
-            {
-                recentList.EndUpdate(); favList.EndUpdate();
-                refreshingLists = false; syncingWorkbench = previousSync;
-            }
+            foreach (var pair in history)
+                foreach (HistoryEntry entry in pair.Value)
+                {
+                    retained.Add(pair.Key + ":" + entry.Room);
+                    if (pair.Key != platform) continue;
+                    currentHistory.Add(entry);
+                    AddBadgeCandidate(Parse(entry.Room, platform));
+                }
+            badgeScheduler.RetainCandidates(retained);
+            foreach (string key in new List<string>(roomBadges.Keys))
+                if (!retained.Contains(key)) { roomBadges.Remove(key); badgeHints.Remove(key); lastConfirmedBadge.Remove(key); }
+            dirtyBadgeKeys.Clear();
+            badgeOrderChanged = false;
+            SortFavoriteRooms();
 
             recentLabel.Text = "最近播放（" + PlatformName(platform) + "，双击用 mpv 打开）";
             favLabel.Text = PlatformName(platform) + " 收藏 " + currentFavorites.Count + " 个 · 本地收藏";
             RefreshWorkbenchRooms();
+        }
+
+        private void SortFavoriteRooms()
+        {
+            currentFavorites.Sort(delegate(KeyValuePair<string, string> left, KeyValuePair<string, string> right)
+            {
+                int rank = FavoriteRank(left).CompareTo(FavoriteRank(right));
+                if (rank != 0) return rank;
+                int name = string.Compare(left.Key, right.Key, StringComparison.CurrentCulture);
+                return name != 0 ? name : string.CompareOrdinal(left.Value, right.Value);
+            });
+        }
+
+        private void RefreshRoomBadges()
+        {
+            if (!workbenchReady) return;
+            if (badgeOrderChanged)
+            {
+                SortFavoriteRooms();
+                var ordered = new List<WorkbenchRoomItem>(currentFavorites.Count);
+                foreach (var favorite in currentFavorites) ordered.Add(favoritesBrowser.Room(favoriteKeysByValue[favorite.Value]));
+                favoritesBrowser.SetItems(ordered);
+            }
+            foreach (string key in dirtyBadgeKeys)
+            {
+                RoomStateKind state;
+                bool known = roomBadges.TryGetValue(key, out state);
+                string label = known ? RoomStateLabel(platform, state) : badgeScheduler.IsPending(key) ? "查询中" : "待检测";
+                favoritesBrowser.UpdateRoomState(key, label, BadgeHint(key), known && state == RoomStateKind.Live);
+                recentBrowser.UpdateRoomState(key, label, BadgeHint(key), known && state == RoomStateKind.Live);
+            }
+            dirtyBadgeKeys.Clear();
+            badgeOrderChanged = false;
         }
 
         internal void RefreshAll()
@@ -1329,7 +1318,7 @@ internal static partial class LiveHub
             RefreshPlayerRow();
             input.Text = "";
             input.Focus();
-            status.ForeColor = ModernTheme.Accent;
+            status.ForeColor = ModernTheme.AccentText;
             status.Text = platform == "douyu" || platform == "douyin"
                 ? "选房间 → 回车用 mpv 打开（窗口不会关）；" + PlatformName(platform) + "会经本地中转（约 2 秒起播）"
                 : "选房间 → 回车用 mpv 打开（窗口不会自动关）";
@@ -1400,21 +1389,73 @@ internal static partial class LiveHub
                 try
                 {
                     path = LiveHub.SelectedToolExecutable(tool, picker.FileName);
-                    await System.Threading.Tasks.Task.Run(() => ProbeSelectedTool(tool, path));
+                    error = await Task.Run(delegate
+                    {
+                        ProbeSelectedTool(tool, path);
+                        string failure;
+                        return SaveToolPath(tool, path, out failure) ? null : failure ?? "未知原因";
+                    });
                     if (form.IsDisposed) return;
                 }
                 catch (Exception ex) { if (!form.IsDisposed) { status.ForeColor = ModernTheme.Danger; status.Text = ex.Message; } return; }
                 finally { if (!form.IsDisposed) pickPlayer.Enabled = true; }
-                if (!LiveHub.SaveToolPath(tool, path, out error))
+                if (error != null)
                 {
                     status.ForeColor = ModernTheme.Danger;
                     status.Text = "播放器路径没能保存：" + (error ?? "未知原因");
                     return;
                 }
                 LiveHub.ApplyToolPath(tool, path);
-                status.ForeColor = ModernTheme.Accent;
+                status.ForeColor = ModernTheme.AccentText;
                 status.Text = "已记住 " + name + " 的路径：" + path;
                 RefreshPlayerRow();
+            }
+        }
+
+        private void ObservePlayback(PlaybackSession session)
+        {
+            if (session.Target.MonitorRoom && !session.Ended)
+                session.LiveState = ReadSessionRoomState(session.Target);
+
+            if (session.Process == null || session.PlayerProcessId == 0) return;
+            bool started = false;
+            string phase = null;
+            if (session.Player == "mpv")
+            {
+                int actual;
+                phase = ReadPlaybackPhase(SessionRoomStatePath(session.Target), session.PlayerProcessId, out started, out actual);
+                if (started) session.Target.ActualBiliQuality = actual;
+            }
+            else if (!session.Ended)
+            {
+                string pot = CachedPotPlaybackStatus(session, false);
+                started = pot.StartsWith("播放中", StringComparison.Ordinal) || pot.StartsWith("暂停", StringComparison.Ordinal);
+                if (started) phase = "playing";
+            }
+            if (started && !session.HistoryRecorded)
+            {
+                session.HistoryRecorded = true;
+                RecordPlaybackHistory(session.Target);
+            }
+            if (session.Ended)
+                phase = session.HistoryRecorded || session.UserStopped ? "ended" : "failed";
+            else if (!session.HistoryRecorded && session.LaunchAt != 0 &&
+                Stopwatch.GetTimestamp() - session.LaunchAt >= Stopwatch.Frequency * 55)
+                phase = "unconfirmed";
+            if (phase == null || phase == session.PlaybackPhase) return;
+            session.PlaybackPhase = phase;
+            if (sessions.Count == 0 || !ReferenceEquals(sessions[0], session) || currentLaunch != null ||
+                !status.Text.StartsWith("播放器已启动，等待媒体", StringComparison.Ordinal)) return;
+            if (phase == "playing")
+            {
+                status.ForeColor = ModernTheme.Success;
+                status.Text = "已确认播放 " + PlatformName(session.Target.Platform) + " " + session.Target.Room
+                    + (session.Target.PotStyleNotice ?? "");
+            }
+            else if (phase == "failed" || phase == "unconfirmed")
+            {
+                status.ForeColor = ModernTheme.Danger;
+                status.Text = phase == "failed" ? "播放器在起播前退出。" : "仍未确认媒体播放，请查看会话状态或重试。";
             }
         }
 
@@ -1434,19 +1475,24 @@ internal static partial class LiveHub
                     relayState = File.Exists(relayPath) ? File.ReadAllText(relayPath, Encoding.UTF8).Trim() : "";
                 }
                 catch (Exception) { }
+                ObservePlayback(session);
                 bool down = session.LiveState == RoomStateKind.Offline || relayState == "OFFLINE";
-                string state = down ? "已下播"
-                    : session.Ended ? "播放器已退出"
-                    : RoomStateLabel(session.Target.Platform, session.LiveState);
-                if (session.LiveState == RoomStateKind.Replay)
-                    state = RoomStateLabel(session.Target.Platform, session.LiveState)
-                        + (relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal) ? " · 流取不到" : "");
-                else if (!down && !session.Ended && relayState == "RECONNECTING") state = "重连中";
+                string state;
+                if (relayState == "OFFLINE-ENDED") state = "下播已结束";
+                else if (down) state = "已下播";
+                else if (session.Ended) state = session.PlaybackPhase == "failed" ? "起播失败" : "播放器已退出";
+                else if (relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)) state = "重播 · 流取不到";
+                else if (relayState == "RECONNECTING" || session.PlaybackPhase == "retrying") state = "重连中";
+                else if (session.PlaybackPhase == "unconfirmed") state = "未确认起播";
+                else if (session.HistoryRecorded) state = session.LiveState == RoomStateKind.Replay
+                    ? RoomStateLabel(session.Target.Platform, session.LiveState) : "播放中";
+                else state = "等待媒体";
+                session.DisplayState = state;
                 string[] row = new string[] {
                     PlatformName(session.Target.Platform) + " " + session.Target.Room,
                     session.Player == "potplayer" ? "PotPlayer" : "mpv",
                     state,
-                    session.Target.Quality == "smooth" ? "流畅" : session.Target.Quality == "high" ? "高清" : "原画",
+                    SessionQualityLabel(session.Target),
                     session.Player == "potplayer" ? "播放器默认" : session.Target.BufferMode == "low" ? "延迟更低" : "播放更稳定" };
                 rows.Add(row);
                 signatureText.Append(string.Join("|", row)).Append('\n');
@@ -1492,6 +1538,7 @@ internal static partial class LiveHub
             target.DanmakuMode = danmakuBox.SelectedIndex == 1 ? "on" : danmakuBox.SelectedIndex == 2 ? "off" : "auto";
             previewToken++;
             CancellationTokenSource request = new CancellationTokenSource();
+            request.CancelAfter(TimeSpan.FromSeconds(60));
             currentLaunch = request;
             openMpv.Enabled = openPot.Enabled = false;
             cancelLaunch.Enabled = true;
@@ -1500,14 +1547,28 @@ internal static partial class LiveHub
             status.ForeColor = ModernTheme.TextSecondary;
             status.Text = "正在解析 " + PlatformName(target.Platform) + " " + target.Room + "…";
             Stopwatch elapsed = Stopwatch.StartNew();
+            MethodInvoker finishCancellation = delegate
+            {
+                if (!ReferenceEquals(currentLaunch, request)) return;
+                currentLaunch = null;
+                cancelLaunch.Enabled = false;
+                status.ForeColor = ModernTheme.TextSecondary;
+                status.Text = elapsed.Elapsed.TotalSeconds >= 59 ? "打开直播超时，可重试。" : "已取消启动";
+                UpdateSessionActions();
+            };
+            CancellationTokenRegistration cancelled = request.Token.Register(delegate
+            {
+                try { form.BeginInvoke(finishCancellation); }
+                catch (InvalidOperationException) { }
+            });
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Process process = null;
                 string error = null;
                 try
                 {
-                    LaunchCancellation = request.Token;
-                    AtomicWriteAllText(SessionRoomStatePath(target), "");
+                    launchCancellation = request.Token;
+                    request.Token.ThrowIfCancellationRequested();
                     ProcessStartInfo start = BuildStart(target, player);
                     if (!request.IsCancellationRequested)
                     {
@@ -1520,10 +1581,11 @@ internal static partial class LiveHub
                         // （此时监听早就 bind+listen 了）才返回，所以这个盲等可以去掉。
                         if (!request.IsCancellationRequested)
                         {
-                            process = Process.Start(start);
+                            process = StartResolvedPlayer(target, player, start, request.Token);
                             if (process != null && request.IsCancellationRequested)
                             {
-                                try { process.Kill(); } catch (Exception) { }
+                                StopCapture(process);
+                                process.Dispose();
                                 process = null;
                             }
                             if (process != null) StartRoomWatcher(target, process, player);
@@ -1534,26 +1596,35 @@ internal static partial class LiveHub
                 catch (Exception ex) { error = ex.Message; }
                 finally
                 {
-                    LaunchCancellation = default(CancellationToken);
-                    ReleaseLaunchRelay(target, process == null);
+                    launchCancellation = default(CancellationToken);
+                    if (process == null) ReleaseLaunchRelay(target, true);
                 }
                 try
                 {
                     form.BeginInvoke((MethodInvoker)delegate
                     {
-                        if (!ReferenceEquals(currentLaunch, request)) return;
+                        if (!ReferenceEquals(currentLaunch, request) || request.IsCancellationRequested)
+                        {
+                            if (process != null) { StopCapture(process); process.Dispose(); }
+                            ReleaseLaunchRelay(target, true);
+                            finishCancellation();
+                            request.Dispose();
+                            return;
+                        }
+                        ReleaseLaunchRelay(target, false);
                         currentLaunch = null;
+                        request.Dispose();
                         openMpv.Enabled = openPot.Enabled = true;
                         cancelLaunch.Enabled = false;
                         UpdateSessionActions();
                         if (process == null)
                         {
-                            status.ForeColor = request.IsCancellationRequested ? ModernTheme.TextSecondary : ModernTheme.Danger;
-                            status.Text = request.IsCancellationRequested ? "已取消启动" : "打开失败：" + (error ?? "播放器没有启动");
+                            status.ForeColor = ModernTheme.Danger;
+                            status.Text = "打开失败：" + (error ?? "播放器没有启动");
                             return;
                         }
                         var session = new PlaybackSession { Target = target, Player = player, Process = process,
-                            LastPoll = DateTime.MinValue };
+                            LaunchAt = Stopwatch.GetTimestamp() };
                         try
                         {
                             session.PlayerProcessId = process.Id;
@@ -1568,29 +1639,30 @@ internal static partial class LiveHub
                             PlaybackSession oldest = sessions[sessions.Count - 1];
                             if (oldest.Ended) { sessions.RemoveAt(sessions.Count - 1); oldest.Process.Dispose(); }
                         }
-                        process.EnableRaisingEvents = true;
                         process.Exited += delegate
                         {
                             try { form.BeginInvoke((MethodInvoker)delegate
                             {
                                 session.Ended = true;
-                                try { AtomicWriteAllText(SessionRoomStatePath(target), ""); } catch (Exception) { }
                                 RefreshSessions();
                             }); } catch (Exception) { }
                         };
+                        process.EnableRaisingEvents = true;
                         if (process.HasExited) session.Ended = true;
-                        AddHistory(history, target, NameForHistory(target, favorites));
-                        bool historySaved = SaveHistory(history);
-                        RefreshLists();
+                        status.ForeColor = ModernTheme.TextSecondary;
+                        status.Text = "播放器已启动，等待媒体 · " + PlatformName(target.Platform) + " " + target.Room
+                            + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）" + (target.PotStyleNotice ?? "");
                         RefreshSessions();
-                        status.ForeColor = historySaved ? ModernTheme.Success : ModernTheme.Danger;
-                        status.Text = "已用 " + (player == "potplayer" ? "PotPlayer" : "mpv") + " 打开 "
-                            + PlatformName(target.Platform) + " " + target.Room + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）"
-                            + (historySaved ? "" : "；" + (history is UnreadableHistory
-                                ? HistoryReadFailureMessage : "历史保存失败，请检查目录权限/占用"));
+                        if (target.PotStylePreparationPlayer != null) PreparePotStyleInBackground(target.PotStylePreparationPlayer);
                     });
                 }
-                catch (Exception) { }
+                catch (InvalidOperationException)
+                {
+                    if (process != null) { StopCapture(process); process.Dispose(); }
+                    ReleaseLaunchRelay(target, true);
+                    request.Dispose();
+                }
+                finally { cancelled.Dispose(); }
             });
         }
 
@@ -1598,6 +1670,7 @@ internal static partial class LiveHub
         internal void Run()
         {
             form.Shown += delegate { updateChecksActive = true; PollUpdater(); };
+            badgeTimer.Start();
             Application.Run(form);
         }
     }

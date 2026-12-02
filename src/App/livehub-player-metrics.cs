@@ -44,6 +44,14 @@ internal static partial class LiveHub
         return found;
     }
 
+    private static bool TryReadPotStatus(IntPtr window, out ulong status)
+    {
+        UIntPtr value;
+        bool success = SendMessageTimeoutW(window, 0x400, (UIntPtr)0x5006, IntPtr.Zero, 2, 25, out value) != IntPtr.Zero;
+        status = value.ToUInt64();
+        return success && status <= 2;
+    }
+
     private static string PotPlaybackStatus(PlaybackSession session)
     {
         // Query the owned process only, with a bounded wait if its UI is busy.
@@ -52,11 +60,11 @@ internal static partial class LiveHub
             if (session.Process == null || session.Process.HasExited) return "状态不可用";
             IntPtr window = FindPotPlayerWindow(session.PlayerProcessId);
             if (window == IntPtr.Zero) return "状态不可用";
-            UIntPtr status, pos;
-            if (SendMessageTimeoutW(window, 0x400, (UIntPtr)0x5006, IntPtr.Zero, 2, 25, out status) == IntPtr.Zero)
-                return "状态不可用";
-            string state = status.ToUInt64() == 2 ? "播放中" : status.ToUInt64() == 1 ? "暂停" : "停止或无媒体";
-            if ((status.ToUInt64() == 1 || status.ToUInt64() == 2)
+            ulong status;
+            UIntPtr pos;
+            if (!TryReadPotStatus(window, out status)) return "状态不可用";
+            string state = status == 2 ? "播放中" : status == 1 ? "暂停" : "停止或无媒体";
+            if ((status == 1 || status == 2)
                 && SendMessageTimeoutW(window, 0x400, (UIntPtr)0x5004, IntPtr.Zero, 2, 25, out pos) != IntPtr.Zero
                 && pos.ToUInt64() <= int.MaxValue)
                 state += " · 播放位置 " + (pos.ToUInt64() / 1000.0).ToString("0.0", MetricCulture) + " s";
@@ -117,19 +125,61 @@ internal static partial class LiveHub
             + " / 输出 " + MetricCount(fields[5]) + "  ·  缓存 " + MetricNumber(fields[6], false) + " s  ·  采样 " + time;
     }
 
+    internal static string ReadPlaybackPhase(string statePath, int pid, out bool played, out int quality)
+    {
+        played = false;
+        quality = 0;
+        string phase = null;
+        long latest = 0;
+        for (int slot = 0; slot < 2; slot++)
+        {
+            try
+            {
+                string path = statePath + ".playback" + slot;
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    byte[] bytes = new byte[128];
+                    int length = file.Read(bytes, 0, bytes.Length);
+                    if (length == 0 || length == bytes.Length || bytes[length - 1] != 10) continue;
+                    string[] fields = Encoding.ASCII.GetString(bytes, 0, length - 1).Split(' ');
+                    int source;
+                    long sequence;
+                    int actual;
+                    if (fields.Length != 6 || fields[0] != "v2"
+                        || !int.TryParse(fields[5], NumberStyles.None, MetricCulture, out actual)
+                        || !int.TryParse(fields[1], NumberStyles.None, MetricCulture, out source) || source != pid
+                        || !long.TryParse(fields[2], NumberStyles.None, MetricCulture, out sequence) || sequence <= latest
+                        || (fields[4] != "0" && fields[4] != "1")) continue;
+                    if (fields[3] != "waiting" && fields[3] != "loading" && fields[3] != "playing"
+                        && fields[3] != "retrying" && fields[3] != "ended") continue;
+                    latest = sequence;
+                    phase = fields[3];
+                    played = fields[4] == "1";
+                    quality = actual;
+                }
+            }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException ex) { Diagnostics.Report("读取播放器状态", ex); }
+        }
+        return phase;
+    }
+
+    private static string CachedPotPlaybackStatus(PlaybackSession session, bool fresh)
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (fresh || session.PotStatus == null || now - session.PotStatusAt >= System.Diagnostics.Stopwatch.Frequency)
+        {
+            session.PotStatus = PotPlaybackStatus(session);
+            session.PotStatusAt = now;
+        }
+        return session.PotStatus;
+    }
+
     private static string PlayerMetricsSummary(PlaybackSession session, bool fresh = false)
     {
         if (session.Ended) return "会话已结束";
         if (session.Player == "potplayer")
-        {
-            long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (fresh || session.PotStatus == null || now - session.PotStatusAt >= System.Diagnostics.Stopwatch.Frequency)
-            {
-                session.PotStatus = PotPlaybackStatus(session);
-                session.PotStatusAt = now;
-            }
-            return "PotPlayer " + session.PotStatus + "  ·  " + PotUnavailable;
-        }
+            return "PotPlayer " + CachedPotPlaybackStatus(session, fresh) + "  ·  " + PotUnavailable;
         if (session.PlayerProcessId <= 0 || session.Target == null || string.IsNullOrEmpty(session.Target.SessionId)) return "mpv 等待首个采样";
         return ReadMpvMetrics(SessionRoomStatePath(session.Target), session.PlayerProcessId, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     }

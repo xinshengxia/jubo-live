@@ -584,7 +584,8 @@ internal sealed class DanmakuImageCache : IDisposable
     internal Func<int> TickCount = delegate { return Environment.TickCount; };
     // 同样存 SharedBitmap：淘汰只是「缓存放手」，正在画它的人不受影响（见 SharedBitmap）。
     private readonly Dictionary<string, SharedBitmap> _items = new Dictionary<string, SharedBitmap>();
-    private readonly List<string> _order = new List<string>();
+    private readonly LinkedList<string> _order = new LinkedList<string>();
+    private readonly Dictionary<string, LinkedListNode<string>> _positions = new Dictionary<string, LinkedListNode<string>>();
     private readonly HashSet<string> _pending = new HashSet<string>();
     private readonly object _gate = new object();
     private const int Capacity = 200;
@@ -604,8 +605,15 @@ internal sealed class DanmakuImageCache : IDisposable
     /// 原来失败后**立刻允许下一条弹幕重下**，一个坏 URL 会被同屏几十条弹幕反复重试。
     internal static readonly int[] BackoffSeconds = new int[] { 30, 120, 600 };
 
-    private readonly Dictionary<string, long> _retryAfter = new Dictionary<string, long>();  // url -> TickCount
-    private readonly Dictionary<string, int> _failCount = new Dictionary<string, int>();
+    internal const int NegativeCapacity = 512;
+    internal const int NegativeTtlMs = 20 * 60 * 1000;
+    private sealed class Failure
+    {
+        internal string Url;
+        internal int Count, RetryAt, ExpiresAt;
+    }
+    private readonly LinkedList<Failure> _negativeOrder = new LinkedList<Failure>();
+    private readonly Dictionary<string, LinkedListNode<Failure>> _failures = new Dictionary<string, LinkedListNode<Failure>>();
     private long _requestCount;
 
     /// 缓存里的图片数（测试用）
@@ -613,7 +621,7 @@ internal sealed class DanmakuImageCache : IDisposable
     /// 真正发起过的下载次数（测试用它证明「退避期内不再发请求」）
     internal long RequestCount { get { lock (_gate) { return _requestCount; } } }
     /// 当前处于退避期的 URL 数
-    internal int BackoffCount { get { lock (_gate) { return _retryAfter.Count; } } }
+    internal int BackoffCount { get { lock (_gate) { PruneFailures(TickCount()); return _failures.Count; } } }
 
     /// 第 failCount 次失败后要退避多久（纯函数，测试直接钉它）。
     internal static int BackoffFor(int failCount)
@@ -631,13 +639,18 @@ internal sealed class DanmakuImageCache : IDisposable
         {
             if (_disposed) return null;
             SharedBitmap cached;
-            if (_items.TryGetValue(url, out cached)) return cached.Acquire();
+            if (_items.TryGetValue(url, out cached))
+            {
+                var position = _positions[url];
+                _order.Remove(position);
+                _order.AddLast(position);
+                return cached.Acquire();
+            }
             // URL 来自直播弹幕协议，属于远端不可信输入。只在准备发起网络请求时拦截；
             // 已由诊断入口放进缓存的对象仍可正常命中。
             if (_pending.Contains(url)) return null;
             // 退避期内直接返回 null：既不重下，也不会让界面卡在「加载中」
-            long until;
-            if (_retryAfter.TryGetValue(url, out until) && unchecked(TickCount() - (int)until) < 0) return null;
+            if (IsBackingOff(url, TickCount())) return null;
             if (!LiveHub.IsSafeRemoteHttpUrlSyntax(url)) return null;
             if (!DownloadSlots.WaitOne(0)) return null; // 没预约的 URL 下帧重试，不堆无界线程池任务。
             _pending.Add(url);
@@ -659,8 +672,7 @@ internal sealed class DanmakuImageCache : IDisposable
         lock (_gate)
         {
             if (_disposed) return null;
-            long until;
-            if (_retryAfter.TryGetValue(url, out until) && unchecked(TickCount() - (int)until) < 0) return null;
+            if (_pending.Contains(url) || IsBackingOff(url, TickCount())) return null;
             _pending.Add(url);
         }
         return Complete(url, Download(url));
@@ -673,32 +685,36 @@ internal sealed class DanmakuImageCache : IDisposable
         {
             _pending.Remove(url);
             if (_disposed) { if (bitmap != null) bitmap.Dispose(); return null; }
+            int now = TickCount();
+            PruneFailures(now);
+            LinkedListNode<Failure> previousFailure;
+            _failures.TryGetValue(url, out previousFailure);
+            if (previousFailure != null) RemoveFailure(previousFailure);
             if (bitmap == null)
             {
-                int count;
-                _failCount.TryGetValue(url, out count);
-                count = Math.Min(count + 1, BackoffSeconds.Length);
-                _failCount[url] = count;
-                // 截止 tick 按 int 回绕，比较时使用差值；退避最长十分钟。
-                _retryAfter[url] = unchecked(TickCount() + BackoffFor(count) * 1000);
+                int count = previousFailure == null ? 1 : Math.Min(previousFailure.Value.Count + 1, BackoffSeconds.Length);
+                var failure = new Failure { Url = url, Count = count, RetryAt = unchecked(now + BackoffFor(count) * 1000),
+                    ExpiresAt = unchecked(now + NegativeTtlMs) };
+                _failures[url] = _negativeOrder.AddLast(failure);
+                while (_failures.Count > NegativeCapacity) RemoveFailure(_negativeOrder.First);
                 return null;
             }
-            _retryAfter.Remove(url);
-            _failCount.Remove(url);
             SharedBitmap replaced;
             if (_items.TryGetValue(url, out replaced))
             {
                 _cacheBytes -= (long)replaced.Bitmap.Width * replaced.Bitmap.Height * 4;
-                _order.Remove(url); replaced.DropFromCache();
+                _order.Remove(_positions[url]);
+                replaced.DropFromCache();
             }
             SharedBitmap shared = new SharedBitmap(bitmap);
             _items[url] = shared;
-            _order.Add(url);
+            _positions[url] = _order.AddLast(url);
             _cacheBytes += (long)bitmap.Width * bitmap.Height * 4;
             while (_order.Count > Capacity || _cacheBytes > MaxCacheBytes)
             {
-                string oldest = _order[0];
-                _order.RemoveAt(0);
+                string oldest = _order.First.Value;
+                _order.RemoveFirst();
+                _positions.Remove(oldest);
                 SharedBitmap victim;
                 if (_items.TryGetValue(oldest, out victim))
                 {
@@ -710,6 +726,25 @@ internal sealed class DanmakuImageCache : IDisposable
             }
             return shared;
         }
+    }
+
+    private bool IsBackingOff(string url, int now)
+    {
+        PruneFailures(now);
+        LinkedListNode<Failure> entry;
+        return _failures.TryGetValue(url, out entry) && unchecked(now - entry.Value.RetryAt) < 0;
+    }
+
+    private void PruneFailures(int now)
+    {
+        while (_negativeOrder.First != null && unchecked(now - _negativeOrder.First.Value.ExpiresAt) >= 0)
+            RemoveFailure(_negativeOrder.First);
+    }
+
+    private void RemoveFailure(LinkedListNode<Failure> entry)
+    {
+        _failures.Remove(entry.Value.Url);
+        _negativeOrder.Remove(entry);
     }
 
     /// <summary>取表情图响应，**逐跳**校验重定向（和上游中转同一套判据）。
@@ -859,7 +894,7 @@ internal sealed class DanmakuImageCache : IDisposable
         {
             _disposed = true;
             foreach (SharedBitmap image in _items.Values) image.DropFromCache();
-            _items.Clear(); _order.Clear(); _retryAfter.Clear(); _failCount.Clear(); _cacheBytes = 0;
+            _items.Clear(); _order.Clear(); _positions.Clear(); _negativeOrder.Clear(); _failures.Clear(); _pending.Clear(); _cacheBytes = 0;
         }
     }
 }

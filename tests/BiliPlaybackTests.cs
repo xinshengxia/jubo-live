@@ -12,14 +12,15 @@ internal static partial class HardeningTests
     {
         var route = new Dictionary<string, object> { { "host", host }, { "extra", "?fixture=1" } };
         var codec = new Dictionary<string, object> { { "codec_name", "avc" }, { "base_url", "/live" },
-            { "url_info", new[] { route } } };
+            { "url_info", new[] { route } }, { "current_qn", 400 } };
         return new Dictionary<string, object> { { "format_name", format }, { "codec", new[] { codec } } };
     }
 
     private static void TestBiliPlaybackUrl()
     {
         var formats = new[] { BiliFixtureFormat("ts", "https://198.18.0.2"),
-            BiliFixtureFormat("flv", "http://127.0.0.1"), BiliFixtureFormat("flv", "https://198.18.0.1") };
+            BiliFixtureFormat("flv", "http://127.0.0.1"), BiliFixtureFormat("flv", "https://198.18.0.1"),
+            BiliFixtureFormat("flv", "https://198.18.0.3"), BiliFixtureFormat("flv", "https://198.18.0.1") };
         var stream = new Dictionary<string, object> { { "format", formats } };
         var play = new Dictionary<string, object> { { "stream", new[] { stream } } };
         var info = new Dictionary<string, object> { { "playurl", play } };
@@ -27,6 +28,12 @@ internal static partial class HardeningTests
         var root = new Dictionary<string, object> { { "data", data }, { "code", 0 } };
         Check((string)Call("BiliPlaybackUrl", root, false) == "https://198.18.0.1/live?fixture=1",
             "优先选择公网 FLV/AVC，保留签名参数");
+        var candidates = (System.Collections.IList)Call("BiliPlaybackCandidates", root, true);
+        Check(candidates.Count == 2, "保留不同 CDN 并去重");
+        var alternative = candidates[1];
+        Check((string)alternative.GetType().GetProperty("Url").GetValue(alternative, null) == "https://198.18.0.3/live?fixture=1"
+            && (int)alternative.GetType().GetProperty("Quality").GetValue(alternative, null) == 400,
+            "下一条线路保留 URL 和实际档位");
         stream["format"] = new[] { formats[0] };
         Check(Call("BiliPlaybackUrl", root, true) == null && Call("BiliPlaybackUrl", root, false) != null,
             "分片流走直连，不交给 FLV 中转");
@@ -60,6 +67,8 @@ internal static partial class HardeningTests
                 player.GetStream().Write(request, 0, request.Length);
                 using (var server = listener.AcceptTcpClient()) Call("Pump", server, "bili", "fixture", resolver);
                 using (var reader = new StreamReader(player.GetStream())) Check(reader.ReadLine() == "HTTP/1.1 " + status, "下播后会话响应 " + status);
+                Check(File.ReadAllText(Path.Combine(directory, "bili-fixture.relay.txt")) == "OFFLINE-ENDED",
+                    "终态保持供播放器和启动器消费");
             }
         }
         finally

@@ -13,7 +13,7 @@ internal static partial class HardeningTests
     private static void TestDouyinRoomRecovery()
     {
         string dir = ReviewDirectory();
-        string[] names = { "RuntimeDir", "ScopedGetTransportForTest", "DouyinIpv4Cache", "DouyinIpv4CacheAt", "DouyinNeedsProxy", "DouyinCaptchaBlocked" };
+        string[] names = { "RuntimeDir", "ScopedGetTransportForTest", "DouyinIpv4Cache", "DouyinIpv4CacheAt", "DouyinNeedsProxy" };
         Dictionary<string, object> saved = new Dictionary<string, object>();
         foreach (string name in names) saved[name] = hub.GetField(name, ReviewStatic).GetValue(null);
         TcpListener listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
@@ -55,7 +55,6 @@ internal static partial class HardeningTests
             hub.GetField("DouyinIpv4Cache", ReviewStatic).SetValue(null, new string[] { "8.8.8.8" });
             hub.GetField("DouyinIpv4CacheAt", ReviewStatic).SetValue(null, DateTime.UtcNow);
             hub.GetField("DouyinNeedsProxy", ReviewStatic).SetValue(null, false);
-            hub.GetField("DouyinCaptchaBlocked", ReviewStatic).SetValue(null, false);
             hub.GetField("ScopedGetTransportForTest", ReviewStatic).SetValue(null,
                 new Func<Uri, Action<HttpWebRequest>, HttpWebResponse>(delegate(Uri logical, Action<HttpWebRequest> configure)
                 {
@@ -87,7 +86,6 @@ internal static partial class HardeningTests
             mode = 2; proxy.Clear(); hub.GetField("DouyinNeedsProxy", ReviewStatic).SetValue(null, false);
             Check(!(bool)fetch.Invoke(client, null), "所有路径均为真实验证码页时不连接 WebSocket");
             Check((string)type.GetField("_roomId", ReviewInstance).GetValue(client) == "", "失败不残留上一轮 roomId");
-            Check(!(bool)hub.GetField("DouyinCaptchaBlocked", ReviewStatic).GetValue(null), "弹幕失败不改变播放验证流程标志");
             Check(File.ReadAllText(Path.Combine(dir, "health-douyin-danmaku.state.txt")).Split('|')[1] == "auth-required", "真实验证码保留准确状态");
             Check(!File.Exists(Path.Combine(dir, "health-douyin-playback.state.txt")), "弹幕请求不污染播放观测");
             Check(File.ReadAllText(Path.Combine(dir, "logs", "danmaku.log")).Contains("未取得房间信息"), "失败原因进入会话日志");

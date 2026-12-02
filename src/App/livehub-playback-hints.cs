@@ -33,21 +33,19 @@ internal static partial class LiveHub
             request.Timeout = 3000;
             request.ReadWriteTimeout = 3000;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-            using (var response = (HttpWebResponse)request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            {
-                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                object data, info, uname;
-                var dataMap = root != null && root.TryGetValue("data", out data) ? data as Dictionary<string, object> : null;
-                var infoMap = dataMap != null && dataMap.TryGetValue("info", out info) ? info as Dictionary<string, object> : null;
-                if (infoMap == null || !infoMap.TryGetValue("uname", out uname) || uname == null) return null;
-                string name = uname.ToString().Trim();
-                return name.Length == 0 ? null : name;
-            }
+            string json = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes);
+            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            object data, info, uname;
+            var dataMap = root != null && root.TryGetValue("data", out data) ? data as Dictionary<string, object> : null;
+            var infoMap = dataMap != null && dataMap.TryGetValue("info", out info) ? info as Dictionary<string, object> : null;
+            if (infoMap == null || !infoMap.TryGetValue("uname", out uname) || uname == null) return null;
+            string name = uname.ToString().Trim();
+            return name.Length == 0 ? null : name;
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            LastAnchorError = ex.Message;
+            LastAnchorError = ex.GetType().Name;
             return null;
         }
     }

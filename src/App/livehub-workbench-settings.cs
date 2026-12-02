@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
@@ -28,6 +29,7 @@ internal static class WorkbenchDanmakuUi
         internal bool Dirty;
         internal Control Control;
         internal Action<DanmakuConfig> Load, Write;
+        internal string[] ExtraFields;
     }
 
     private sealed class SettingsPage : Panel
@@ -40,7 +42,7 @@ internal static class WorkbenchDanmakuUi
         private readonly ModernLabel status = new ModernLabel();
         private readonly ToolTip tips = new ToolTip();
         private readonly List<FlowLayoutPanel> grids = new List<FlowLayoutPanel>();
-        private bool loading, arranging;
+        private bool loading, arranging, saving;
         private DanmakuConfig loadedConfig;
         // Signature of the config last applied to the controls. Re-entering the
         // page (VisibleChanged + SelectWorkbenchPage) must not rewrite every
@@ -69,8 +71,14 @@ internal static class WorkbenchDanmakuUi
             ModernButton reload = Button("重新读取", "workbenchReloadDanmaku");
             ModernButton more = Button("更多弹幕设置…", "workbenchMoreDanmaku");
             more.Visible = false;
-            save.Click += delegate { SaveChanges(true); };
-            reload.Click += delegate { extra.Clear(); foreach (Binding item in bindings) item.Dirty = false; RefreshFromConfig(true); ModernTheme.Apply(DanmakuHost.LoadOrCreateConfig().DarkMode); status.Text = "已读取已保存设置。"; };
+            save.Click += async delegate { await SaveChanges(true); };
+            reload.Click += delegate
+            {
+                if (saving) return;
+                extra.Clear(); foreach (Binding item in bindings) item.Dirty = false;
+                RefreshFromConfig(true); ModernTheme.Apply(loadedConfig.DarkMode);
+                status.Text = "已读取已保存设置。";
+            };
             more.Click += delegate { EditMore(); };
             status.Name = "workbenchDanmakuStatus"; status.AutoSize = true; status.TextAlign = ContentAlignment.MiddleLeft;
             status.Margin = new Padding(0, 8, 8, 8); status.Text = "保存后，正在运行的覆盖层会自动读取更新。";
@@ -104,7 +112,8 @@ internal static class WorkbenchDanmakuUi
                 delegate(DanmakuConfig c) { return c.MaxOnScreen; }, delegate(DanmakuConfig c, object v) { c.MaxOnScreen = Int(v); });
             AddCombo(display, "DuplicateMode", "重复弹幕", Objects(0, 1, 2), new[] { "逐条显示", "仅合并计数", "合并并适度放大" },
                 delegate(DanmakuConfig c) { return !c.BlockDuplicate ? 0 : c.EnlargeMergedDanmaku ? 2 : 1; },
-                delegate(DanmakuConfig c, object v) { c.BlockDuplicate = Int(v) != 0; c.EnlargeMergedDanmaku = Int(v) == 2; });
+                delegate(DanmakuConfig c, object v) { c.BlockDuplicate = Int(v) != 0; c.EnlargeMergedDanmaku = Int(v) == 2; },
+                "BlockDuplicate", "EnlargeMergedDanmaku");
             AddCombo(display, "DuplicateWindowMs", "合并时间", Objects(3000, 5000, 8000, 10000), new[] { "3 秒", "5 秒", "8 秒", "10 秒" },
                 delegate(DanmakuConfig c) { return c.DuplicateWindowMs; }, delegate(DanmakuConfig c, object v) { c.DuplicateWindowMs = Int(v); });
             string[] fontNames = UiFonts.Available ? new[] { "鸿蒙", "微软雅黑", "黑体", "宋体" } : new[] { "微软雅黑", "黑体", "宋体" };
@@ -146,14 +155,15 @@ internal static class WorkbenchDanmakuUi
                 delegate(DanmakuConfig c) { return c.UiFontPercent; }, delegate(DanmakuConfig c, object v) { c.UiFontPercent = Int(v); });
             AddCombo(ui, "MpvQuality", "mpv 画质档位", new object[] { "off", "light", "high" },
                 new[] { "无（不增强）", "轻度（抗振铃）", "高质量" },
-                delegate(DanmakuConfig c) { return c.MpvQuality; }, delegate(DanmakuConfig c, object v) { c.MpvQuality = (string)v; c.MpvEnhance = false; });
+                delegate(DanmakuConfig c) { return c.MpvQuality; }, delegate(DanmakuConfig c, object v) { c.MpvQuality = (string)v; c.MpvEnhance = false; },
+                "MpvEnhance");
             AddCheck(ui, "DarkMode", "深色模式（启动器与设置页）", delegate(DanmakuConfig c) { return c.DarkMode; }, delegate(DanmakuConfig c, bool v) { c.DarkMode = v; });
             ModernButton restart = Button("重启启动器", "workbenchRestartLauncher");
             restart.Style = ModernButton.Kind.Secondary;
             restart.Margin = new Padding(0, DpiLayout.S(this, 4), DpiLayout.S(this, 8), DpiLayout.S(this, 8));
-            restart.Click += delegate
+            restart.Click += async delegate
             {
-                if (!SaveChanges(false)) return;
+                if (!await SaveChanges(false)) return;
                 try
                 {
                     System.Diagnostics.ProcessStartInfo info = LiveHub.CreateLauncherRestartInfo(Environment.GetCommandLineArgs());
@@ -282,7 +292,7 @@ internal static class WorkbenchDanmakuUi
         }
 
         private void AddCombo(FlowLayoutPanel grid, string name, string caption, object[] values, string[] labels,
-            Func<DanmakuConfig, object> read, Action<DanmakuConfig, object> write)
+            Func<DanmakuConfig, object> read, Action<DanmakuConfig, object> write, params string[] extraFields)
         {
             Panel field = new Panel { Name = "workbenchField_" + name, Size = new Size(260, 62), Margin = new Padding(0, 0, 14, 10) };
             ModernLabel label = new ModernLabel { Text = caption, AutoSize = true, Dock = DockStyle.Top,
@@ -291,7 +301,7 @@ internal static class WorkbenchDanmakuUi
                 AccessibleName = caption, Dock = DockStyle.Bottom };
             List<object> choices = new List<object>(values); box.Items.AddRange(labels);
             field.Controls.Add(box); field.Controls.Add(label); grid.Controls.Add(field);
-            Binding binding = new Binding { Name = name, Control = box };
+            Binding binding = new Binding { Name = name, Control = box, ExtraFields = extraFields };
             binding.Load = delegate(DanmakuConfig config)
             {
                 object value = read(config); int index = choices.IndexOf(value);
@@ -330,6 +340,7 @@ internal static class WorkbenchDanmakuUi
             ModernLabel label = new ModernLabel { Text = "屏蔽词（每行一个；re: 开头为正则）", AutoSize = true, Dock = DockStyle.Top, Margin = Padding.Empty };
             ModernInput input = new ModernInput(true) { Name = "workbenchSetting_BlockKeywords", Dock = DockStyle.Fill };
             input.Inner.ScrollBars = ScrollBars.Vertical; input.Inner.AcceptsReturn = true;
+            input.Inner.AccessibleName = "屏蔽词，每行一个";
             field.Controls.Add(input); field.Controls.Add(label); grid.Controls.Add(field);
             Binding binding = new Binding { Name = "BlockKeywords", Control = input };
             binding.Load = delegate(DanmakuConfig config) { input.Text = string.Join(Environment.NewLine, config.BlockKeywords ?? new string[0]); };
@@ -388,8 +399,11 @@ internal static class WorkbenchDanmakuUi
 
         internal void RefreshFromConfig(bool force)
         {
-            if (IsDisposed) return;
-            DanmakuConfig config = DanmakuHost.LoadOrCreateConfig();
+            if (!IsDisposed && !saving) ApplyConfig(DanmakuHost.LoadOrCreateConfig(), force);
+        }
+
+        private void ApplyConfig(DanmakuConfig config, bool force)
+        {
             string signature = ConfigSignature(config);
             if (!force && loadedConfig != null && signature != null && signature == loadedSignature) return;
             loadedSignature = signature; loadedConfig = config; ReloadedCount++; loading = true;
@@ -419,30 +433,61 @@ internal static class WorkbenchDanmakuUi
             foreach (Binding binding in bindings) if (binding.Dirty) binding.Write(config);
         }
 
-        internal bool SaveChanges(bool showMessages)
+        private static void CaptureField(IDictionary<string, object> changes, DanmakuConfig values, string name)
         {
+            FieldInfo field = typeof(DanmakuConfig).GetField(name);
+            if (field != null) changes[name] = field.GetValue(values);
+        }
+
+        internal async Task<bool> SaveChanges(bool showMessages)
+        {
+            if (saving) return false;
+            saving = true;
+            pages.Enabled = false;
             try
             {
-                DanmakuConfig config = DanmakuHost.LoadOrCreateConfig();
-                ApplyPending(config);
-                foreach (KeyValuePair<string, object> pair in MoreChanges())
-                    typeof(DanmakuConfig).GetField(pair.Key).SetValue(config, pair.Value);
-                config.Normalize();
-                if (!config.Save(DanmakuHost.ConfigPath()))
+                var changes = new Dictionary<string, object>(extra);
+                var values = new DanmakuConfig();
+                foreach (Binding binding in bindings)
+                {
+                    if (!binding.Dirty) continue;
+                    binding.Write(values);
+                    CaptureField(changes, values, binding.Name);
+                    if (binding.ExtraFields != null)
+                        foreach (string name in binding.ExtraFields) CaptureField(changes, values, name);
+                }
+                foreach (var pair in MoreChanges()) changes[pair.Key] = pair.Value;
+                status.Text = "正在保存设置…";
+                DanmakuConfig config = await Task.Run(delegate
+                {
+                    DanmakuConfig latest = DanmakuHost.LoadOrCreateConfig();
+                    foreach (var pair in changes) typeof(DanmakuConfig).GetField(pair.Key).SetValue(latest, pair.Value);
+                    latest.Normalize();
+                    return latest.Save(DanmakuHost.ConfigPath()) ? latest : null;
+                });
+                if (IsDisposed || owner.IsDisposed) return false;
+                if (config == null)
                 {
                     status.Text = "设置未保存，请检查文件权限或日志。";
                     if (showMessages) MessageBox.Show(owner, status.Text, "弹幕与 SC 设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
                 extra.Clear(); foreach (Binding binding in bindings) binding.Dirty = false;
-                RefreshFromConfig(true); ModernTheme.Apply(config.DarkMode); status.Text = "设置已保存，运行中的覆盖层将自动更新。";
+                ApplyConfig(config, true); ModernTheme.Apply(config.DarkMode); status.Text = "设置已保存，运行中的覆盖层将自动更新。";
                 if (saved != null) saved(); return true;
             }
             catch (Exception ex)
             {
-                Diagnostics.Report("工作台弹幕设置保存", ex); status.Text = "设置未保存：" + ex.Message;
+                Diagnostics.Report("工作台弹幕设置保存", ex);
+                if (IsDisposed || owner.IsDisposed) return false;
+                status.Text = "设置未保存：" + ex.Message;
                 if (showMessages) MessageBox.Show(owner, status.Text, "弹幕与 SC 设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
+            }
+            finally
+            {
+                saving = false;
+                if (!IsDisposed) pages.Enabled = true;
             }
         }
 

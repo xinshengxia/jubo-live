@@ -14,3 +14,21 @@ jobs:
       - name: Build both paths from a clean clone, without platform requests
         shell: pwsh
         run: ./tools/Verify-CleanBuild.ps1 -Headless -Workspace "${{ runner.temp }}/livehub-verification"
+      - name: Record offline verification evidence
+        if: always()
+        shell: pwsh
+        env:
+          VERIFICATION_WORKSPACE: ${{ runner.temp }}/livehub-verification
+        run: |
+          $root = $env:VERIFICATION_WORKSPACE
+          $phase = Join-Path $root 'verification-stage.txt'
+          $stage = if (Test-Path -LiteralPath $phase) { (Get-Content -Raw -LiteralPath $phase).Trim() } else { 'not-started' }
+          if ($stage -notin @('not-started','clone','legacy','sdk-build','sdk-tests','privacy','evidence','passed')) { $stage = 'unknown' }
+          @('## Windows offline verification', '', "Commit: $env:GITHUB_SHA", "Stage: $stage", '',
+            '| Compiler | Passed | Failed | Skipped | Checks |', '| --- | ---: | ---: | ---: | ---: |') >> $env:GITHUB_STEP_SUMMARY
+          foreach ($name in 'legacy','sdk') {
+            $report = Join-Path $root "$name-tests.json"
+            if (!(Test-Path -LiteralPath $report)) { continue }
+            $counts = (Get-Content -Raw -LiteralPath $report | ConvertFrom-Json).totals
+            "| $name | $([int]$counts.passed) | $([int]$counts.failed) | $([int]$counts.skipped) | $([int]$counts.checks) |" >> $env:GITHUB_STEP_SUMMARY
+          }

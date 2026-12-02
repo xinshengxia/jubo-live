@@ -64,6 +64,42 @@ try{
 }finally{$lock.Dispose()}
 if([IO.File]::ReadAllText("$installRoot/assets/updater/Start-Update.ps1") -ne '# synthetic input' -or
     [IO.File]::ReadAllText("$installRoot/看直播.exe") -ne 'fixture replacement'){throw 'partial installation not restored'}
+# Exercise durable recovery at each logical cut point using only disposable files.
+$backupParent=Get-UpdateBackupParent
+$managed='assets/updater/Start-Update.ps1'
+$oldAsset=Join-Path $installRoot $managed
+$exePath=Join-Path $installRoot '看直播.exe'
+$replacement=Join-Path $dest '看直播.exe'
+$nextAsset=Join-Path $dest $managed
+$originalExe=[IO.File]::ReadAllBytes($exePath)
+$originalAsset=[IO.File]::ReadAllBytes($oldAsset)
+foreach($phase in 'prepared','first-file','all-files','committed'){
+    [IO.File]::WriteAllBytes($exePath,$originalExe)
+    [IO.File]::WriteAllBytes($oldAsset,$originalAsset)
+    $tx=[guid]::NewGuid().ToString('N')
+    $txPath=Join-Path $backupParent $tx
+    $journal=@(foreach($entry in @(@{rel=$managed;next=$nextAsset},@{rel='看直播.exe';next=$replacement})){
+        $target=Join-Path $installRoot $entry.rel
+        Replace-FromFile $target (Join-Path (Join-Path $txPath 'files') $entry.rel)
+        @{rel=$entry.rel;old=(Get-FileHash -LiteralPath $target).Hash;next=(Get-FileHash -LiteralPath $entry.next).Hash}
+    })
+    Write-AtomicText (Join-Path $txPath 'plan.json') (ConvertTo-Json -InputObject $journal -Compress)
+    Write-AtomicText (Join-Path $backupParent 'pending.txt') $tx
+    if($phase -ne 'prepared'){Replace-FromFile $nextAsset $oldAsset}
+    if($phase -in 'all-files','committed'){Replace-FromFile $replacement $exePath}
+    if($phase -eq 'committed'){Write-AtomicText (Join-Path $txPath 'committed') $tx}
+    Complete-UpdateJournal $backupParent $tx
+    for($i=0;$i -lt $journal.Count;$i++){
+        $entry=$journal[$i]
+        $expected=if($phase -eq 'committed'){$entry.next}else{$entry.old}
+        if((Get-FileHash -LiteralPath (Join-Path $installRoot $entry.rel)).Hash -ne $expected){throw "Unexpected recovery: $phase"}
+    }
+    if(Test-Path -LiteralPath (Join-Path $backupParent 'pending.txt')){throw 'Recovery retained a completed transaction'}
+    if([IO.File]::ReadAllText("$installRoot/data/fixture.txt") -ne 'private fixture'){throw 'Recovery changed personal data'}
+}
+if((Get-CSharpUpdateMutex $installRoot 'Gate') -eq (Get-CSharpUpdateMutex ($installRoot+'-other') 'Gate')){throw 'Separate installs share a gate'}
+Write-Output 'PASS recovery at four durable transaction boundaries and install-scoped gates'
+
 $Product='rust'
 $installRoot=Join-Path $Workspace 'artifacts/release-1.0.0';[IO.Directory]::CreateDirectory($installRoot)|Out-Null
 $ticket=[guid]::NewGuid().ToString('N');$junction=Join-Path (Split-Path $installRoot -Parent) 'current'

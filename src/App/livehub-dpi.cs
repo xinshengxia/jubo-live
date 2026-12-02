@@ -77,6 +77,12 @@ internal class DpiForm : Form
 
     private void RefreshScrollbarTheme() { if (!IsDisposed) ModernTheme.ApplyScrollbarTheme(this); }
 
+    protected override void OnSystemColorsChanged(EventArgs e)
+    {
+        base.OnSystemColorsChanged(e);
+        ModernTheme.RefreshSystemColors();
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e); ModernTheme.ApplyScrollbarTheme(this);
@@ -253,18 +259,18 @@ internal class DpiForm : Form
                     c.Invalidate();
                 }
             }
-            Rectangle work = Screen.FromControl(this).WorkingArea;
+            Rectangle work = (suggested.HasValue ? Screen.FromRectangle(suggested.Value) : Screen.FromControl(this)).WorkingArea;
             Size minimum = ScaleSize(designMinimum, next);
             if (fit) minimum = new Size(Math.Min(minimum.Width, work.Width), Math.Min(minimum.Height, work.Height));
             MinimumSize = minimum;
-            if (suggested.HasValue) Bounds = suggested.Value;
-            else ClientSize = ClientSizeAtDpi(dpi);
-            if (fit)
+            if (fit && WindowState == FormWindowState.Normal)
             {
-                Size = new Size(Math.Min(Width, work.Width), Math.Min(Height, work.Height));
-                Location = new Point(Math.Max(work.Left, Math.Min(Left, work.Right - Width)),
-                    Math.Max(work.Top, Math.Min(Top, work.Bottom - Height)));
+                Rectangle target = suggested ?? new Rectangle(Location, WindowSizeAtDpi(dpi));
+                target.Size = new Size(Math.Max(target.Width, minimum.Width), Math.Max(target.Height, minimum.Height));
+                Bounds = FitWindowBounds(target, work);
             }
+            else if (suggested.HasValue) Bounds = suggested.Value;
+            else ClientSize = ClientSizeAtDpi(dpi);
         }
         finally
         {
@@ -297,6 +303,13 @@ internal class DpiForm : Form
                 ShowScrollBar(scroll.Handle, 1, scroll.VerticalScroll.Visible);
         }
         foreach (Control child in root.Controls) SynchronizeNativeScrollbars(child);
+    }
+
+    internal static Rectangle FitWindowBounds(Rectangle requested, Rectangle work)
+    {
+        int width = Math.Min(requested.Width, work.Width), height = Math.Min(requested.Height, work.Height);
+        return new Rectangle(Math.Max(work.Left, Math.Min(requested.Left, work.Right - width)),
+            Math.Max(work.Top, Math.Min(requested.Top, work.Bottom - height)), width, height);
     }
 
     private bool syntheticDpi;
