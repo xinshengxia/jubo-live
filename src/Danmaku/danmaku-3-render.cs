@@ -135,19 +135,30 @@ internal sealed class DanmakuTextCache
     /// 按 URL 取表情图片句柄；拿不到（还在下载）返回 null。
     /// 由渲染器接到它的图片缓存上 —— 这样只下载一次，多条弹幕共用。
     /// ⚠️ 拿到的是**已经借出的一份**：调用方用完必须 Release()。
-    public Func<string, SharedBitmap> EmoticonImage;
+    internal Func<string[], SharedBitmap> EmoticonImages;
+    internal bool ShowEmoticons = true;
 
     /// <summary>取这条文本的位图句柄。**返回时已经借给你一份，用完必须 Release()。**</summary>
     public SharedBitmap Get(string text, Color color, float fontSize, string fontFamily, bool stroke, int strokeWidth)
+    {
+        bool imagesPending;
+        return GetWithImageState(text, color, fontSize, fontFamily, stroke, strokeWidth, out imagesPending);
+    }
+
+    internal SharedBitmap GetWithImageState(string text, Color color, float fontSize, string fontFamily,
+        bool stroke, int strokeWidth, out bool imagesPending)
     {
         if (text == null) text = "";
         text = LimitText(text, Math.Max(32, Math.Min(2048, (int)(8000f / Math.Max(8f, fontSize)) + 8)));
         // 先分段、再解析图片 —— 因为缓存 key 必须包含「图片有没有下载好」：
         // 否则第一帧（图还没到）渲染出的「纯文本兜底」会被缓存住，图片下载完也永远不会出现。
-        List<Segment> segments = Split(text, fontFamily, ColorEmoji, Emoticons);
-        SharedBitmap[] images = ResolveImages(segments, EmoticonImage);
+        List<Segment> segments = Split(text, fontFamily, ColorEmoji, ShowEmoticons ? Emoticons : null);
+        SharedBitmap[] images = ResolveImages(segments, EmoticonImages);
+        imagesPending = false;
         try
         {
+            for (int i = 0; i < segments.Count; i++)
+                if (segments[i].IsImage && images[i] == null) imagesPending = true;
             string key = text + "\u0001" + color.ToArgb() + "\u0001" + ((int)(fontSize * 10))
                 + "\u0001" + fontFamily + "\u0001" + stroke + "\u0001" + strokeWidth + "\u0001" + ColorEmoji
                 + "\u0001" + ImageSignature(segments, images) + "\u0001" + BorderStyle;
@@ -203,47 +214,17 @@ internal sealed class DanmakuTextCache
     /// 换表情字典时调用（见 Clear 的实现）：旧 key 里的图片签名已无意义，留着只白占额度。
     /// 把图片段解析成位图。测量与绘制两趟必须用**同一批**，否则「下载刚好在这一瞬完成」
     /// 会让两趟算出不同宽度、整行错位。
-    private static SharedBitmap[] ResolveImages(List<Segment> segments, Func<string, SharedBitmap> lookup)
+    private static SharedBitmap[] ResolveImages(List<Segment> segments, Func<string[], SharedBitmap> lookup)
     {
         SharedBitmap[] images = new SharedBitmap[segments.Count];
         if (lookup == null) return images;
         for (int i = 0; i < segments.Count; i++)
         {
             if (!segments[i].IsImage) continue;
-            try { images[i] = lookup(segments[i].ImageUrl); }
+            try { images[i] = lookup(segments[i].ImageUrls); }
             catch (Exception) { images[i] = null; }   // 拿不到就当文本兜底，不让一条弹幕拖垮整帧
         }
         return images;
-    }
-
-    /// 这条文本里还有没有「已识别为表情、但图片**尚未下载好**」的段。
-    ///
-    /// 存在的理由（用户反馈「[虎年] 还是文字」的根因）：
-    /// 位图是在弹幕**创建时**渲染并**存到弹幕对象上**的（每帧只 DrawImage，不重算 ——
-    /// 这是性能设计，100 条同屏整帧才 12ms）。但表情图片是**异步下载**的：
-    /// 创建那一刻图还没到 → `ResolveImages` 给 null → 位图就画成了字面量 `[虎年]`，
-    /// 之后**永远不会重画**。于是**首次出现**的表情（图还没进缓存）全部停在文字上；
-    /// 而常见的 `[大笑]` 第二次出现时缓存里已经有了，看起来就是「有的行有的不行」。
-    ///
-    /// 顺带一提：`ImageSignature` 那套「就绪指纹进 key」只有在**再次调用 Get** 时才有用，
-    /// 而旧代码根本没有第二次调用 —— 指纹白设计了。
-    ///
-    /// 注意它会**顺手踢一次下载**（`EmoticonImage` → `TryGet` 的语义），
-    /// 所以返回 false 时就说明图片已经全在缓存里了。
-    public bool HasPendingImage(string text, string fontFamily)
-    {
-        if (Emoticons == null || EmoticonImage == null || text == null) return false;
-        if (text.IndexOf('[') < 0) return false;      // 绝大多数弹幕在这里就返回了
-        List<Segment> segments = Split(text, fontFamily, ColorEmoji, Emoticons);
-        for (int i = 0; i < segments.Count; i++)
-        {
-            if (!segments[i].IsImage) continue;
-            // 这里只是「问一声图到了没」，借出来的那一份当场还掉（不还就是 GDI 泄漏）
-            SharedBitmap probe = EmoticonImage(segments[i].ImageUrl);
-            if (probe == null) return true;
-            probe.Release();
-        }
-        return false;
     }
 
     /// 图片段的「就绪状态」指纹：同一个 URL 在「已下载 / 未下载」下必须是两个不同的 key。
@@ -278,7 +259,7 @@ internal sealed class DanmakuTextCache
         // 平台表情图片段（B站 `[大笑]` 这类）。与 IsEmoji 的区别：
         // IsEmoji 走**本地精灵图**（EmojiSheet），这里是**网络图片**（平台表情字典给的 URL）。
         public bool IsImage;
-        public string ImageUrl;
+        public string[] ImageUrls;
     }
 
     private static List<Segment> Split(string text, string fontFamily, bool colorEmoji)
@@ -297,16 +278,16 @@ internal sealed class DanmakuTextCache
             // ⓪ 平台表情代码（B站 `[大笑]` / `[汤圆]`）。必须放在最前面：
             //    否则 '[' 会被当成普通字符进 buffer，之后再也切不出来。
             //    这是**文本里夹代码**的机制，跟服务端直接给 URL 的「大表情弹幕」无关。
-            if (emoticons != null && text[i] == '[')
+            if (emoticons != null && EmoticonDictionary.IsOpening(text[i]))
             {
-                string emoUrl;
+                string[] emoUrls;
                 int emoEnd;
-                if (emoticons.TryMatchAt(text, i, out emoUrl, out emoEnd))
+                if (emoticons.TryMatchImagesAt(text, i, out emoUrls, out emoEnd))
                 {
                     if (buffer.Length > 0) { list.Add(TextSegment(buffer.ToString(), fontFamily)); buffer.Length = 0; }
                     Segment image = new Segment();
                     image.IsImage = true;
-                    image.ImageUrl = emoUrl;
+                    image.ImageUrls = emoUrls;
                     // 图片还没下载好时用它兜底显示 —— 宁可先看到 `[大笑]` 字面量，
                     // 也不要留一块空白（用户会更困惑）。
                     image.Text = text.Substring(i, emoEnd - i);
@@ -418,7 +399,9 @@ internal sealed class DanmakuTextCache
     {
         if (text == null) text = "";
         List<Segment> segments = Split(text, fontFamily, colorEmoji, emoticons);
-        SharedBitmap[] images = ResolveImages(segments, emoticonImage);
+        Func<string[], SharedBitmap> lookup = emoticonImage == null ? null
+            : new Func<string[], SharedBitmap>(delegate (string[] urls) { return emoticonImage(urls[0]); });
+        SharedBitmap[] images = ResolveImages(segments, lookup);
         try { return RenderSegments(segments, images, color, fontSize, fontFamily, stroke, strokeWidth); }
         finally
         {
@@ -665,6 +648,28 @@ internal sealed class DanmakuImageCache : IDisposable
         return null;
     }
 
+    internal SharedBitmap TryGetMirrors(string[] urls)
+    {
+        if (urls.Length == 1) return TryGet(urls[0]);
+        lock (_gate)
+        {
+            if (_disposed) return null;
+            foreach (string url in urls)
+                if (_items.ContainsKey(url)) return TryGet(url);
+            int now = TickCount();
+            PruneFailures(now);
+            foreach (string url in urls)
+            {
+                if (_pending.Contains(url)) return null;
+                if (!_failures.ContainsKey(url)) return TryGet(url);
+            }
+            // When all mirrors failed, reuse the existing per-URL backoff.
+            foreach (string url in urls)
+                if (!IsBackingOff(url, now)) return TryGet(url);
+            return null;
+        }
+    }
+
     /// <summary>同步下载一次并入库（测试 / 诊断用；产品路径走线程池）。返回入库后的句柄（**不借出**）。</summary>
     internal SharedBitmap FetchNow(string url)
     {
@@ -863,21 +868,32 @@ internal sealed class DanmakuImageCache : IDisposable
     {
         string host = "";
         string scheme = "https";
+        string query = "";
         try
         {
             Uri uri = new Uri(url);
             host = uri.Host.ToLowerInvariant();
             scheme = uri.Scheme;
+            query = uri.Query;
         }
         catch (Exception) { return "https://live.bilibili.com/"; }
 
         if (HostIs(host, "douyin.com") || HostIs(host, "douyinpic.com") || HostIs(host, "douyinstatic.com")
-            || HostIs(host, "douyincdn.com")) return "https://live.douyin.com/";
-        if (HostIs(host, "huya.com") || HostIs(host, "huyacdn.com") || HostIs(host, "msstatic.com"))
+            || HostIs(host, "douyincdn.com") || HostIs(host, "byteimg.com") || HostIs(host, "pstatp.com"))
+        {
+            // Some signed Douyin mirrors reject otherwise valid requests with a page Referer.
+            if (query.StartsWith("?x-signature=", StringComparison.Ordinal) ||
+                query.IndexOf("&x-signature=", StringComparison.Ordinal) >= 0) return null;
+            return "https://live.douyin.com/";
+        }
+        if (HostIs(host, "huya.com") || HostIs(host, "huyacdn.com") || HostIs(host, "msstatic.com")
+            || HostIs(host, "huyaimg.com"))
             return "https://www.huya.com/";
-        if (HostIs(host, "douyu.com") || HostIs(host, "douyucdn.cn") || HostIs(host, "douyucdn2.cn"))
+        if (HostIs(host, "douyu.com") || HostIs(host, "douyucdn.cn") || HostIs(host, "douyucdn2.cn")
+            || HostIs(host, "douyucdn.com"))
             return "https://www.douyu.com/";
-        if (HostIs(host, "bilibili.com") || HostIs(host, "hdslb.com") || HostIs(host, "bilivideo.com"))
+        if (HostIs(host, "bilibili.com") || HostIs(host, "hdslb.com") || HostIs(host, "bilivideo.com")
+            || HostIs(host, "biliimg.com"))
             return "https://live.bilibili.com/";
         // 认不出的域：给自己的 origin，别把 B站 的 Referer 发给第三方
         return scheme + "://" + host + "/";
@@ -922,8 +938,7 @@ internal sealed class FlyingDanmaku
     public bool Fixed;         // 顶部 / 底部
     public DateTime FixedUntil;
     // —— 表情图片是**异步下载**的，这几个字段用于「图到了再补画一次」——
-    //    见 DanmakuTextCache.HasPendingImage 的说明：位图只在创建时渲染一次并存这里，
-    //    不补画的话首次出现的表情会永久停在文字兜底。
+    //    补画状态与生成位图使用同一批图片引用，避免下载恰好完成时漏刷新。
     public string Label;       // 渲染用的完整文本（重取位图时要原样再传一遍）
     public Color TextColor;
     public float FontSize;
@@ -969,10 +984,11 @@ internal sealed partial class DanmakuRenderer : IDisposable
     {
         _config = config;
         _textCache.ColorEmoji = config.ShowColorEmoji;
+        _textCache.ShowEmoticons = config.ShowEmoticon;
         _textCache.BorderStyle = config.BorderStyle;
         // 平台表情图片复用现有的图片缓存（下载 + LRU）—— 这样一条表情在多条弹幕之间只下载一次。
         // TryGet 在没下载好时返回 null 并**顺手踢一次下载**，正是我们想要的语义。
-        _textCache.EmoticonImage = delegate (string url) { return _imageCache.TryGet(url); };   // 借出的一份由调用方 Release
+        _textCache.EmoticonImages = _imageCache.TryGetMirrors;
     }
 
     /// 接入当前房间的表情字典（`[大笑]` 这类方括号代码 → 图片）。
@@ -1044,6 +1060,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         _counterWidths.Clear();
         foreach (SuperChatItem item in _superChats) item.CachedHeight = 0f;
         _textCache.ColorEmoji = _config.ShowColorEmoji;
+        _textCache.ShowEmoticons = _config.ShowEmoticon;
         _textCache.BorderStyle = _config.BorderStyle;
         _textCache.Clear();
         ResetFeatures();
@@ -1282,8 +1299,9 @@ internal sealed partial class DanmakuRenderer : IDisposable
             finally { body.Release(); }
             reservedWidth += CounterWidth(flying.FontSize);
         }
-        SharedBitmap fresh = _textCache.Get(flying.Label, flying.TextColor, flying.FontSize,
-            _config.FontFamily, _config.StrokeEnabled, _config.StrokeWidth);
+        bool inlineImagePending;
+        SharedBitmap fresh = _textCache.GetWithImageState(flying.Label, flying.TextColor, flying.FontSize,
+            _config.FontFamily, _config.StrokeEnabled, _config.StrokeWidth, out inlineImagePending);
         SharedBitmap old = flying.Handle; flying.Handle = fresh;
         if (old != null) old.Release();
         flying.VisualWidth = fresh.Bitmap.Width + flying.EmoteWidth;
@@ -1292,7 +1310,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         flying.Width = Math.Max(fresh.Bitmap.Width, reservedWidth) + flying.EmoteWidth;
         flying.Height = Math.Max(fresh.Bitmap.Height, flying.EmoteBox);
         flying.Speed = flying.Fixed ? 0f : (item.Mode == 6 ? -1f : 1f) * (_width + flying.Width) / _duration;
-        flying.EmoteSettled = !imagePending && !_textCache.HasPendingImage(flying.Label, _config.FontFamily);
+        flying.EmoteSettled = !imagePending && !inlineImagePending;
         flying.VisualDirty = false;
     }
 

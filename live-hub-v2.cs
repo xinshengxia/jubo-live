@@ -51,7 +51,6 @@ internal static partial class LiveHub
         public List<BiliStreamCandidate> PotBiliCandidates;
         public string PotPlaybackTitle;
         public string PotStyleNotice;
-        public string PotStylePreparationPlayer;
     }
 
     private sealed class PlaybackSession

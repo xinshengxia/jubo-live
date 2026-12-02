@@ -1,0 +1,33 @@
+﻿<?xml version='1.0'?><Skin Version='1.0' MinorVersion='1000'>#include<Common.txt><MainSkinArea Image='Fluent.png' AlphaMode='1' WidthLimit='760' UseWindowFrame='0'><Logo>
+        <Static State='CMD_DEFAULT_LOGO' Align='Client' Image='FluentSurface.png' ImageLeft='0' ImageTop='0' ImageWidth='4096' ImageHeight='4096'>
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='1010' ImageWidth='144' ImageHeight='144' Width='144' Height='144' CmdID='ID_BASE_OPEN' Tooltip='打开文件 (Ctrl+O)，也可拖入媒体文件' HoriCenter='1' VertCenter='1' OffsetTop='16'  />
+      </Static>
+      <Static State='CMD_LOADING_LOGO' Align='Client' Image='FluentSurface.png' ImageLeft='0' ImageTop='0' ImageWidth='4096' ImageHeight='4096'>
+        <Label Image='Fluent.png' Text='正在打开…' CmdID='' Width='320' Height='38' HoriCenter='1' VertCenter='1' HoriAlignment='1' FontName='Microsoft YaHei UI' FontSize='20' ColorX='1060' ColorY='1455' VertAlignment='1' />
+      </Static>
+    </Logo><Control><Static Image='FluentTitle.png' Align='Top' Height='36' ImageLeft='0' ImageTop='0' ImageWidth='4096' ImageHeight='36' IsTitleBar='1'>
+        <Label Image='Fluent.png' Text='' CmdID='CMD_TITLE_MESSAGE' Left='20' Top='0' Width='-180' Height='36' FontName='Microsoft YaHei UI' FontSize='13' ColorX='1060' ColorY='1455' VertAlignment='1' />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='256' ImageWidth='46' ImageHeight='34' Width='46' Height='34' CmdID='CMD_MIN_WINDOW' Tooltip='最小化' Left='-140' Top='1'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='295' ImageWidth='46' ImageHeight='34' Width='46' Height='34' CmdID='CMD_MAX_WINDOW' Tooltip='最大化' Left='-94' Top='1'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='334' ImageWidth='46' ImageHeight='34' Width='46' Height='34' CmdID='CMD_RESTORE_WINDOW' Tooltip='还原' Left='-94' Top='1'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='373' ImageWidth='46' ImageHeight='34' Width='46' Height='34' CmdID='ID_APP_EXIT' Tooltip='关闭' Left='-48' Top='1'  />
+      </Static><Static Image='FluentFooter.png' Align='Bottom' Height='108' ImageLeft='0' ImageTop='0' ImageWidth='4096' ImageHeight='108'>
+        <Label Image='Fluent.png' Text='' CmdID='CMD_CURRENTTIME_MESSAGE' Left='24' Top='0' Width='65' Height='28' FontName='Microsoft YaHei UI' FontSize='11' ColorX='1061' ColorY='1455' VertAlignment='1' />
+        <Slider Image='FluentSliders.png' CmdID='CMD_TIMEBAR_CTRL' Left='98' Top='6' Width='-122' Height='16' ImageWidth='128' ImageHeight='16' ImageLeft='0' ImageTop='0' BackImageLeft='0' BackImageTop='16' AltImageLeft='0' AltImageTop='32' ThumbImageLeft='0' ThumbImageTop='64' ThumbWidth='16' ThumbHeight='16' LeftMargin='8' RightMargin='8' />
+        <Label Image='Fluent.png' Text='' CmdID='CMD_TOTALTIME_MESSAGE' Left='-84' Top='0' Width='60' Height='28' FontName='Microsoft YaHei UI' FontSize='11' ColorX='1061' ColorY='1455' VertAlignment='1' />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='723' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_BASE_OPEN' Tooltip='打开文件' Left='20' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='928' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='CMD_LOAD_SKIN_XML' Tooltip='迷你' Left='68' Top='48' String='AudioMini.xml' />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='969' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_CONTROL_BOX_WINDOW' Tooltip='播放控制' Left='112' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='559' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_PROCESS_PREV' Tooltip='上一项' HoriCenter='1' Left='-112' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='641' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_PLAYBACK_5SEC_BACK' Tooltip='后退 5 秒' HoriCenter='1' Left='-56' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='453' ImageWidth='48' ImageHeight='48' Width='48' Height='48' CmdID='CMD_MEDIA_PLAY' Tooltip='播放' HoriCenter='1' Top='42'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='506' ImageWidth='48' ImageHeight='48' Width='48' Height='48' CmdID='CMD_MEDIA_PAUSE' Tooltip='暂停' HoriCenter='1' Top='42'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='682' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_PLAYBACK_5SEC_FORW' Tooltip='前进 5 秒' HoriCenter='1' Left='56' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='600' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_PROCESS_NEXT' Tooltip='下一项' HoriCenter='1' Left='112' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='764' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_AUDIO_MUTE' Tooltip='静音' Left='-240' Top='48' AutoVisible='-1'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='805' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_AUDIO_MUTE' Tooltip='取消静音' Left='-240' Top='48' AutoVisible='1'  />
+        <Slider Image='FluentSliders.png' CmdID='CMD_VOLUME_CTRL' Left='-197' Top='58' Width='78' Height='16' ImageWidth='128' ImageHeight='16' ImageLeft='0' ImageTop='0' BackImageLeft='0' BackImageTop='16' ThumbImageLeft='0' ThumbImageTop='64' ThumbWidth='16' ThumbHeight='16' LeftMargin='8' RightMargin='8' />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='846' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='ID_PLAYLIST_WINDOW' Tooltip='播放列表' Left='-103' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='887' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='CMD_FULL_WINDOW' Tooltip='全屏' Left='-60' Top='48'  />
+        <Button Image='Fluent.png' ImageLeft='0' ImageTop='412' ImageWidth='36' ImageHeight='36' Width='36' Height='36' CmdID='CMD_MAIN_MENU' Tooltip='更多' Left='-300' Top='48' VisParentMinWidth='1000'  />
+      </Static><Static Align='Client' Contain='CMD_VIDEO_WINDOW' /></Control></MainSkinArea>#include<SubCommon.txt #CONTROL1=Button #CONTROL2=Layout></Skin>

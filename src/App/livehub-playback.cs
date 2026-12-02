@@ -120,8 +120,13 @@ internal static partial class LiveHub
         }
         else if (style.CustomPotPlayerStyle)
         {
-            string prepared = TryCachedPotPlayer(executable, plan.Target);
-            if (prepared != null) executable = prepared;
+            try { executable = PrepareStyledPotPlayer(executable); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                Diagnostics.Report("准备 Fluent Glass 外观", ex);
+                plan.Target.PotStyleNotice = " · Fluent Glass 准备失败，本次沿用播放器外观。";
+            }
         }
         if (plan.NeedsRelay)
         {
@@ -147,35 +152,20 @@ internal static partial class LiveHub
         return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "player-styles");
     }
 
-    private static string TryCachedPotPlayer(string player, Target target)
-    {
-        try
-        {
-            string cached = PrepareStyledPotPlayer(player, true);
-            if (cached != null) return cached;
-            target.PotStylePreparationPlayer = player;
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { Diagnostics.Report("读取 Fluent Glass 缓存", ex); }
-        target.PotStyleNotice = "Fluent Glass 尚未就绪，本次沿用播放器外观。";
-        return null;
-    }
-
-    private static string PrepareStyledPotPlayer(string player, bool cacheOnly)
+    private static string PrepareStyledPotPlayer(string player)
     {
         string script = Path.Combine(PlayerStyleDirectory(), "Prepare-PotPlayer.ps1");
-        if (!File.Exists(script)) throw new FileNotFoundException("缺少 Fluent Glass 生成器。", script);
+        if (!File.Exists(script)) throw new FileNotFoundException("缺少 Fluent Glass 外观资源，请重新解压软件包。", script);
         string shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         int exit; bool truncated;
         var prepare = new ProcessStartInfo(shell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
-            + QuoteWindowsArg(script) + " -Player " + QuoteWindowsArg(player) + (cacheOnly ? " -CacheOnly" : ""));
+            + QuoteWindowsArg(script) + " -Player " + QuoteWindowsArg(player));
         // When launched from pwsh, its inherited module path can hide Windows PowerShell's Get-FileHash.
         prepare.EnvironmentVariables["PSModulePath"] = Path.Combine(Path.GetDirectoryName(shell), "Modules")
             + ";" + Environment.GetEnvironmentVariable("PSModulePath");
-        string path = CaptureProcessOutput(prepare, cacheOnly ? 3000 : 660000, 8192, out exit, out truncated).Trim();
-        if (cacheOnly && exit == 3) return null;
+        string path = CaptureProcessOutput(prepare, 20000, 8192, out exit, out truncated).Trim();
         if (exit != 0 || truncated || !Path.IsPathRooted(path) || !File.Exists(path))
-            throw new InvalidOperationException("Fluent Glass 准备失败。请检查 64 位 PotPlayer、默认皮肤及 Python 3.10+，或切回沿用播放器设置。");
+            throw new InvalidOperationException("Fluent Glass 准备失败。请检查 64 位 PotPlayer 及其默认皮肤是否完整，或切回沿用播放器设置。");
         return path;
     }
 

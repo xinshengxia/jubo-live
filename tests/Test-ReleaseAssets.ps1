@@ -63,7 +63,7 @@ foreach ($style in $styleSources) {
         }
     }
 }
-foreach ($name in @('assets/player-styles/Prepare-PotPlayer.ps1','assets/player-styles/mpv/mpv.conf','assets/playback/bili-native.lua','assets/playback/session-metrics.lua','assets/updater/Start-Update.ps1','assets/updater/Core.ps1','assets/updater/Install.ps1','assets/updater/channel-key.xml','assets/updater/channel-key-cs-v2.xml')) {
+foreach ($name in @('assets/player-styles/Prepare-PotPlayer.ps1','assets/player-styles/mpv/mpv.conf','assets/player-styles/fluent-glass/tools/Merge-PotPlayerSkin.ps1','assets/player-styles/fluent-glass/overlay/FluentMain.xml','assets/player-styles/fluent-glass/overlay/NativeAtlasOverlay.png','assets/playback/bili-native.lua','assets/playback/session-metrics.lua','assets/updater/Start-Update.ps1','assets/updater/Core.ps1','assets/updater/Install.ps1','assets/updater/channel-key.xml','assets/updater/channel-key-cs-v2.xml')) {
     if (!$included.ContainsKey($name)) { throw "FAIL: 默认运行包遗漏 $name" }
 }
 foreach ($required in @('THIRD_PARTY_NOTICES.md','licenses/SOURCES.json','licenses/douyinLive-LICENSE.txt',

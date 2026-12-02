@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import io
-import re
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -16,11 +15,11 @@ MUTED='#A2A2A2'
 ACCENT='#9FDCEB'
 SELECT='#353535'
 PALETTE=(TEXT,MUTED,ACCENT,SELECT,PANEL,'#B8A3EE','#545E71','#2B2B2B')
+ARTWORK=Path(__file__).resolve().parents[1]/'assets'
 
 
 class Widgets:
-    def __init__(self,src):
-        self.src=src
+    def __init__(self):
         self.sheet=Image.new('RGBA',(4096,2048))
         self.x,self.y,self.row=0,0,0
         self.cache={}
@@ -42,7 +41,7 @@ class Widgets:
             if tab and state==2:d.rounded_rectangle((bx+24,h*3-9,bx+w*3-25,h*3-4),radius=2,fill=ACCENT)
             color=TEXT if state<3 else '#697386'
             if icon:
-                path=self.src.parent/'assets'/('search.svg' if icon=='search' else 'lucide/'+icon+'.svg')
+                path=ARTWORK/('search.svg' if icon=='search' else 'lucide/'+icon+'.svg')
                 svg=path.read_text().replace('currentColor',color)
                 size=18 if w<40 else 20
                 im=Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_string=svg,width=size*3,height=size*3))).convert('RGBA')
@@ -70,14 +69,12 @@ class Widgets:
         return f"<Slider Image='FluentPanelSliders.png' CmdID='{cmd}' Left='{x}' Top='{y}' Width='{w}' Height='{h}' ImageLeft='{128 if vert else 0}' ImageTop='0' ImageWidth='{16 if vert else 128}' ImageHeight='{128 if vert else 16}' BackImageLeft='{144 if vert else 0}' BackImageTop='{0 if vert else 16}' ThumbImageLeft='0' ThumbImageTop='64' ThumbWidth='16' ThumbHeight='16' {'Vert=\'1\' TopMargin=\'8\' BottomMargin=\'8\'' if vert else 'LeftMargin=\'8\' RightMargin=\'8\''} />"
 
 
-def build_secondary(src,topxml,bottomxml,logo,allowed):
-    ui=Widgets(src)
+def build_secondary(src,topxml,bottomxml,logo):
+    ui=Widgets()
     # All panel labels can sample the same reserved palette, regardless of mode.
-    for name in ('Main.png','Fluent.png'):
-        im=Image.open(src/name).convert('RGBA');d=ImageDraw.Draw(im)
-        for i,c in enumerate(PALETTE):d.point((1060+i,1455),fill=c)
-        im.save(src/name)
-    sliders=Image.open(src/'FluentSliders.png').convert('RGBA')
+    im=Image.open(src/'Fluent.png').convert('RGBA');d=ImageDraw.Draw(im)
+    for i,c in enumerate(PALETTE):d.point((1060+i,1455),fill=c)
+    im.save(src/'Fluent.png')
     # Keep the existing horizontal cells exactly; add independent vertical cells.
     sliders=Image.new('RGBA',(256,256));sliders.paste(Image.open(src/'FluentSliders.png'),(0,0))
     for x,c in ((128,ACCENT),(144,'#464D5B')):
@@ -181,30 +178,13 @@ def build_secondary(src,topxml,bottomxml,logo,allowed):
     controls=f"<ControlBoxSkinArea Image='FluentPanels.png' AlphaMode='1' Width='416' Height='404' UseWindowFrame='0'><Control>{header}{client}</Control></ControlBoxSkinArea>"
     for name,xml in (('FluentPlaylist.xml',playlist),('FluentControls.xml',controls)):
         ET.fromstring(xml)
-        for cmd in re.findall(r"(?:CmdID|AltCmdID)='([^']+)'",xml):
-            assert not cmd or cmd in allowed,cmd
         (src/name).write_text(xml,encoding='utf-8-sig',newline='\n')
-    sub=(src/'SubCommon.txt').read_text(encoding='utf-8-sig')
-    sub=re.sub(r'<ControlBoxSkinArea\b.*?</ControlBoxSkinArea>', '#include<FluentControls.xml>',sub,flags=re.S)
-    sub=re.sub(r'<PlaylistSkinArea\b.*?</PlaylistSkinArea>', '#include<FluentPlaylist.xml>',sub,flags=re.S)
-    (src/'SubCommon.txt').write_text(sub,encoding='utf-8-sig',newline='\n')
     ui.sheet.save(src/'FluentPanels.png')
 
     # Mini and control are icon buttons in the main footer itself.
-    extra=''
-    osc=f"<MainSkinAreaOscInside Image='Fluent.png'>{logo}<Control>{topxml}{bottomxml.replace('</Static>',extra+'</Static>')}</Control></MainSkinAreaOscInside>"
+    osc=f"<MainSkinAreaOscInside Image='Fluent.png'>{logo}<Control>{topxml}{bottomxml}</Control></MainSkinAreaOscInside>"
     frame=f"<MainSkinAreaOscFrame Image='Fluent.png' AlphaMode='1' WidthLimit='760' HeightLimit='0' UseWindowFrame='0'>{logo}<Control><Static Align='Client' Contain='CMD_VIDEO_WINDOW' /></Control></MainSkinAreaOscFrame>"
     (src/'FluentOsc.xml').write_text(frame+osc,encoding='utf-8-sig',newline='\n')
-    for name in ('VideoSkin.xml','AudioSkin.xml'):
-        text=(src/name).read_text(encoding='utf-8-sig')
-        a=text.index('#if<SkinType==Touch>',text.index('#include<Common.txt>'))
-        b=text.index('</MainSkinAreaOscInside>',a)+len('</MainSkinAreaOscInside>')
-        text=text[:a]+'#include<FluentOsc.xml>\n'+text[b:]
-        # Add direct entries for control panel and mini mode to normal footer.
-        footer=text.index("Align='Bottom'",text.index('<MainSkinArea '))
-        end=text.index('</Static>',footer)
-        text=text[:end]+extra+text[end:]
-        (src/name).write_text(text,encoding='utf-8-sig',newline='\n')
 
     miniheader=ui.surface('Top',36,ui.label('音频迷你',16,4,160,28,size=12,color=1)+ui.button('CMD_LOAD_SKIN_XML',-158,2,100,32,'标准模式',extra="String='AudioSkin.xml'")+ui.button('CMD_MIN_WINDOW',-88,2,32,32,icon='minus',tip='最小化')+ui.button('ID_APP_EXIT',-44,2,32,32,icon='x',tip='关闭'),"IsTitleBar='1'")
     # Restore button sits left of min/close, with sufficient separation.
@@ -219,38 +199,15 @@ def build_secondary(src,topxml,bottomxml,logo,allowed):
     # Child video windows use the same chromes instead of the old default skin.
     child="<?xml version='1.0'?><Skin Version='1.0' MinorVersion='1000'>#include<Common.txt><MainSkinArea Image='Fluent.png' AlphaMode='1' WidthLimit='760' UseWindowFrame='0'>"+logo+'<Control>'+topxml+bottomxml+"<Static Align='Client' Contain='CMD_VIDEO_WINDOW' /></Control></MainSkinArea>#include<SubCommon.txt #CONTROL1=Button #CONTROL2=Layout></Skin>"
     (src/'ChildSkin.xml').write_text(child,encoding='utf-8-sig',newline='\n')
-    theme_scrollbars(src)
-    theme_popups(src)
-    for name in ('Common.txt','Logo.txt','SubCommon.txt'):
-        path=src/name
-        text=path.read_text(encoding='utf-8-sig')
-        path.write_text('\n'.join(line.rstrip() for line in text.splitlines())+'\n',encoding='utf-8-sig',newline='\n')
-    return {'playlist':'FluentPlaylist.xml','controls':'FluentControls.xml','fullscreen':'FluentOsc.xml','audioMini':'AudioMini.xml'}
+    render_native_overlay(src)
 
 
-def theme_scrollbars(src):
-    # Preserve native scrollbar geometry, replace only the old bitmap palette.
-    for name in ('ScrollBar.bmp','ScrollBarPL.bmp','ScrollBarCH.bmp','ScrollBarCH_Dark.bmp'):
-        path=src/name
-        if not path.exists():continue
-        im=Image.open(path).convert('RGB')
-        source=im.load();out=Image.new('RGB',im.size);pixels=out.load()
-        for y in range(im.height):
-            for x in range(im.width):
-                r,g,b=source[x,y];value=(r+g+b)/3
-                if value<40:color=(32,34,41)
-                elif value<90:color=(46,52,64)
-                elif value<160:color=(77,88,106)
-                else:color=(149,173,195)
-                pixels[x,y]=color
-        out.save(path)
-
-
-def theme_popups(src):
-    # Menu definitions sample the global Main image; reserve a new unused band.
-    base=Image.open(src/'Main.png').convert('RGBA')
-    im=Image.new('RGBA',(base.width,2256));im.paste(base,(0,0))
+def render_native_overlay(src):
+    # PotPlayer samples colors and popup sprites from its Main.png. Only these
+    # original decorations are shipped; Windows composites them locally.
+    im=Image.new('RGBA',(1068,2256))
     d=ImageDraw.Draw(im)
+    for i,c in enumerate(PALETTE):d.point((1060+i,1455),fill=c)
     colors=(PANEL,TEXT,MUTED,SELECT,ACCENT,'#3C4556')
     for i,c in enumerate(colors):d.rectangle((1000,2000+i*8,1007,2007+i*8),fill=c)
     d.rounded_rectangle((800,2000,855,2023),radius=4,fill=PANEL,outline='#485163',width=1)
@@ -259,11 +216,7 @@ def theme_popups(src):
     im.alpha_composite(mark,(860,2000))
     raw="<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12'><circle cx='6' cy='6' r='3' fill='#9FDCEB'/></svg>"
     dot=Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_string=raw,width=48,height=48))).convert('RGBA').resize((12,12),Image.Resampling.LANCZOS)
-    im.alpha_composite(dot,(880,2000));im.save(src/'Main.png')
+    im.alpha_composite(dot,(880,2000));im.save(src/'NativeAtlasOverlay.png')
     attrs="FrameX='800' FrameY='2000' FrameW='56' FrameH='24' SelTextColorX='1000' SelTextColorY='2008' TextColorX='1000' TextColorY='2008' SelColorX='1000' SelColorY='2024' DimTextColorX='1000' DimTextColorY='2016' LineColorX='1000' LineColorY='2040' CheckX='860' CheckY='2000' CheckW='14' CheckH='14' RadioX='880' RadioY='2000' RadioW='12' RadioH='12' ScrollbarIndex='1'"
     definitions=f"<CustomPopupMenuDef {attrs} />\n<CustomPopupMenuAlt {attrs} />\n"
-    for name in ('Common.txt','Logo.txt'):
-        text=(src/name).read_text(encoding='utf-8-sig')
-        text=re.sub(r'<CustomPopupMenu(?:Def|Alt)\b[^>]*/>','',text)
-        text+='\n'+definitions
-        (src/name).write_text(text,encoding='utf-8-sig',newline='\n')
+    (src/'NativePopupMenus.xml').write_text(definitions,encoding='utf-8-sig',newline='\n')

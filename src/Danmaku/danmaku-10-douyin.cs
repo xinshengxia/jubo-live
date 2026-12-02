@@ -260,7 +260,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
     //
     // 需要 cookie（tz 那份 `runtime\douyin-cookies.txt`，DouyinGuard 管）。
     // 失败只记一行日志：表情退回方括号文本，**不能影响弹幕接收**。
-    private readonly EmoticonDictionary _emoticons = new EmoticonDictionary();
+    private volatile EmoticonDictionary _emoticons = new EmoticonDictionary();
     public EmoticonDictionary Emoticons { get { return _emoticons; } }
     public event Action EmoticonsLoaded;
 
@@ -278,8 +278,8 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
                     request.Accept = "application/json, text/plain, */*";
                     request.Headers["Accept-Language"] = "zh-CN,zh;q=0.9";
                 }))
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-                body = reader.ReadToEnd();
+            using (Stream stream = response.GetResponseStream())
+                body = Encoding.UTF8.GetString(DanmakuMessageLimits.ReadExpanded(stream));
 
             // 这里不做 wbi/签名 —— 实测直接 GET 就通（带 cookie）。若哪天要签名了，
             // 表现会是 status_code != 0 或 emoji_list 为空，那时再补。
@@ -300,16 +300,16 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
                 return;
             }
 
-            int before = _emoticons.Count;
-            FillDouyinEmoticons(_emoticons, body);
+            EmoticonDictionary emoticons = new EmoticonDictionary();
+            FillDouyinEmojiList(emoticons, list);
 
-            if (_emoticons.Count > before)
+            if (emoticons.Count > 0)
             {
                 string probeUrl;
-                DanmakuHost.Log("抖音表情字典 " + _emoticons.Count + " 个（新增 "
-                    + (_emoticons.Count - before) + "）｜有[微笑]="
-                    + (_emoticons.TryGet("[微笑]", out probeUrl) ? "是" : "否"));
-                Info("抖音表情字典 " + _emoticons.Count + " 个");
+                DanmakuHost.Log("抖音表情字典 " + emoticons.Count + " 个｜有[微笑]="
+                    + (emoticons.TryGet("[微笑]", out probeUrl) ? "是" : "否"));
+                Info("抖音表情字典 " + emoticons.Count + " 个");
+                _emoticons = emoticons;
                 Action handler = EmoticonsLoaded;
                 if (handler != null) handler();
             }
@@ -333,7 +333,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
     /// 响应形如：
     ///   { "emoji_list": [ { "display_name": "[微笑]",
     ///                       "emoji_url": { "uri": "...", "url_list": ["https://...", ...] } } ] }
-    /// 取 `url_list[0]`：实测第一个就可用，且签名 x-expires 到 2036 年。
+    /// 按平台给出的顺序保留可用镜像。
     internal static void FillDouyinEmoticons(EmoticonDictionary dict, string json)
     {
         // 这里不做 wbi/签名 —— 实测直接 GET 就通（带 cookie）。若哪天要签名了，
@@ -345,8 +345,11 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
         Dictionary<string, object> root = BiliDanmakuClient.Json(json);
         System.Collections.IList list = root == null
             ? null : BiliDanmakuClient.List(BiliDanmakuClient.Val(root, "emoji_list"));
-        if (list == null) return;
+        if (list != null) FillDouyinEmojiList(dict, list);
+    }
 
+    private static void FillDouyinEmojiList(EmoticonDictionary dict, System.Collections.IList list)
+    {
         foreach (object itemObj in list)
         {
             Dictionary<string, object> item = BiliDanmakuClient.Dict(itemObj);
@@ -358,7 +361,9 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
             System.Collections.IList urls =
                 BiliDanmakuClient.List(BiliDanmakuClient.Val(emojiUrl, "url_list"));
             if (urls == null || urls.Count == 0) continue;
-            dict.Add(name, BiliDanmakuClient.ToStr(urls[0]));
+            List<string> candidates = new List<string>();
+            foreach (object url in urls) if (url is string) candidates.Add((string)url);
+            dict.AddUrls(name, candidates);
         }
     }
 

@@ -632,9 +632,9 @@ internal static partial class LiveHub
         private void PreparePotStyleInBackground(string player)
         {
             if (potStylePreparation != null || form.IsDisposed) return;
-            var preparation = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(11));
+            var preparation = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(20));
             potStylePreparation = preparation;
-            workbenchPlayerHelp.Text = "正在后台准备 Fluent Glass，仍可用原外观播放。";
+            workbenchPlayerHelp.Text = "正在后台准备 Fluent Glass。";
             SyncWorkbenchActions();
             LayoutWorkbench(false);
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
@@ -643,7 +643,7 @@ internal static partial class LiveHub
                 try
                 {
                     launchCancellation = preparation.Token;
-                    PrepareStyledPotPlayer(player, false);
+                    PrepareStyledPotPlayer(player);
                 }
                 catch (OperationCanceledException) { message = "已取消 Fluent Glass 准备，仍可使用原外观。"; }
                 catch (Exception ex)

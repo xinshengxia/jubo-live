@@ -456,8 +456,10 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
         {
             int bar = HuyaHarvestedEmoticons[i].IndexOf('|');
             if (bar <= 0) continue;
-            dict.Add(HuyaHarvestedEmoticons[i].Substring(0, bar),
-                HuyaHarvestedEmoticons[i].Substring(bar + 1));
+            string code = HuyaHarvestedEmoticons[i].Substring(0, bar);
+            string fallback;
+            dict.TryGet(code, out fallback);
+            dict.AddUrls(code, new string[] { HuyaHarvestedEmoticons[i].Substring(bar + 1), fallback });
         }
     }
     /// 把固定表填进字典。静态：测试可以直接调用它验证映射，不用构造客户端。

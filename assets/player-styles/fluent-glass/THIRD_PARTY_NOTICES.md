@@ -10,7 +10,7 @@ assets/lucide 中的图标来自 lucide-static 0.468.0。保留原始 SVG、来�
 
 ## PotPlayer 默认资源与本地生成结果
 
-公开源码包不包含 Default.dsf、从中提取或修改的兼容资源、生成的 DSF、播放器 EXE/DLL、语言文件或用户偏好。安装器只从用户本机已安装的 PotPlayer 读取这些内容，在本机生成 src/、dist/ 和 .runtime/，这些目录均不纳入新的公开源码仓库。
+公开源码及发行包随附的预渲染图像和 XML 片段由原创素材和 Lucide 图标生成。应用离线读取已安装的 PotPlayer 和 Default.dsf，将这些资源合成到独立的本地运行副本。公开源码及发行包均不包含 Default.dsf、从中提取或修改的兼容资源、合成后的 DSF、播放器 EXE/DLL、语言文件或用户偏好。
 
 没有获得或声明获得 PotPlayer 默认资源的额外再分发授权。本地生成 DSF 不代表取得其内含默认资源的公开分发权。发布或分享生成结果之前，需要另行核实其适用条款；本项目的 MIT 许可不授予这些权利。
 
@@ -18,7 +18,7 @@ assets/lucide 中的图标来自 lucide-static 0.468.0。保留原始 SVG、来�
 
 ## 字体与依赖
 
-Windows 字体只从本机读取或交由播放器绘制，不随源码包分发。Pillow 与 resvg-py 由安装器按 requirements.txt 安装，未将它们或其二进制文件打包进公开源码 ZIP；它们分别保留各自的许可证。
+文字交由播放器绘制，Windows 字体不随源码包分发。Pillow 与 resvg-py 仅供维护者重新生成 overlay 使用，分别保留各自的许可证，不随软件分发。维护者安装 requirements.txt 指定的开发依赖后可运行 `python tools/build.py` 重新生成，不需要 PotPlayer。
 
 ## 截图
 

@@ -90,6 +90,7 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-表情", "虎牙表情字典", delegate { TestHuyaEmoticons(launcher); });
         TestRunner.Add("弹幕-表情", "斗鱼表情字典", delegate { TestDouyuEmoticons(launcher); });
         TestRunner.Add("弹幕-表情", "抖音表情字典", delegate { TestDouyinEmoticons(launcher); });
+        TestRunner.Add("弹幕-表情", "四平台括号表情与抖音镜像", delegate { TestPlatformEmoticonSegments(launcher); });
 
         // ---- 6c.3) 静默观测：长时间收不到帧**只记日志、不改变行为** ——
         // 但判据本身必须锁住：抽成纯函数之前这里踩过坑（lastWarn 初始化成「现在」
@@ -1518,9 +1519,7 @@ internal static partial class HardeningTests
     /// 而创建那一刻图片通常**还没下载完** → 位图被画成字面量 `[虎年]` → **永远不会重画**。
     /// 所以常见表情（第二次出现时缓存已有）看起来正常，**首次出现**的全部是文字。
     ///
-    /// 这条锁住修复所依赖的机制：
-    ///   ① 能问出「这条文本里还有图没到位」（HasPendingImage）
-    ///   ② 图到位后重取 `Get` 会拿到**不同的**位图（就绪指纹进了 cache key）
+    /// 同一位图和下载状态使用同一组图片引用。
     private static void TestEmoticonLateImage(string launcher)
     {
         Assembly assembly = Assembly.LoadFrom(launcher);
@@ -1531,37 +1530,27 @@ internal static partial class HardeningTests
         Type dictType = assembly.GetType("EmoticonDictionary", true);
         object cache = Activator.CreateInstance(cacheType);
         object dict = Activator.CreateInstance(dictType);
-        dictType.GetMethod("Add", flags).Invoke(dict, new object[] { "[虎年]", "http://example/hu.png" });
+        dictType.GetMethod("Add", flags).Invoke(dict, new object[] { "[虎年]", "https://example.invalid/hu.png" });
         cacheType.GetField("Emoticons", flags).SetValue(cache, dict);
 
-        const string text = "冲[虎年]";
+        const string text = "冲［虎年］";
         string family = "Microsoft YaHei UI";
 
         Type sharedType = assembly.GetType("SharedBitmap", true);
-        // 第一趟：图片**还没下载好**（EmoticonImage 返回 null，和真实首帧一样）
-        cacheType.GetField("EmoticonImage", flags).SetValue(cache,
-            MakeSharedLookup(sharedType, delegate (string url) { return null; }));
+        int probes = 0;
+        cacheType.GetField("EmoticonImages", flags).SetValue(cache,
+            MakeSharedLookup(sharedType, delegate (string[] urls) { return ++probes == 1 ? null : new Bitmap(60, 60); }));
 
-        bool pendingFirst = (bool)cacheType.GetMethod("HasPendingImage", flags)
-            .Invoke(cache, new object[] { text, family });
-        Check(pendingFirst, "表情补画：图没到位时能问出「还有图没下载好」");
-
-        MethodInfo get = cacheType.GetMethod("Get", flags);
-        object fallbackHandle = get.Invoke(cache, new object[] { text, Color.White, 30f, family, true, 2 });
+        MethodInfo get = cacheType.GetMethod("GetWithImageState", flags);
+        object[] first = new object[] { text, Color.White, 30f, family, true, 2, false };
+        object fallbackHandle = get.Invoke(cache, first);
         Bitmap fallback = BitmapOf(fallbackHandle);
+        Check((bool)first[6] && probes == 1, "表情补画：图片在首次取图后到达，首帧仍标记需补画");
 
-        // 第二趟：图片到了
-        // ⚠️ 每次查都返回**新**位图：所有权模型里「谁借出谁负责还」，还掉就 Dispose。
-        //    原来这里复用同一张 arrived，被还掉之后再拿就是「参数无效」（2026-09-27 实测踩到）。
-        cacheType.GetField("EmoticonImage", flags).SetValue(cache,
-            MakeSharedLookup(sharedType, delegate (string url) { return new Bitmap(60, 60); }));
-
-        bool pendingAfter = (bool)cacheType.GetMethod("HasPendingImage", flags)
-            .Invoke(cache, new object[] { text, family });
-        Check(!pendingAfter, "表情补画：图到位后 HasPendingImage 变 false（补画时机判据）");
-
-        object paintedHandle = get.Invoke(cache, new object[] { text, Color.White, 30f, family, true, 2 });
+        object[] second = new object[] { text, Color.White, 30f, family, true, 2, true };
+        object paintedHandle = get.Invoke(cache, second);
         Bitmap painted = BitmapOf(paintedHandle);
+        Check(!(bool)second[6] && probes == 2, "表情补画：下一帧真正画出图片后才结束等待");
         Check(!object.ReferenceEquals(fallback, painted),
             "表情补画：图到位后重取会拿到**不同的**位图（" + fallback.Width + "px → " + painted.Width + "px）");
         Check(painted.Width < fallback.Width,
@@ -1571,6 +1560,70 @@ internal static partial class HardeningTests
         // 借出来的都要还（不还就是 GDI 泄漏 —— 所有权模型里这是唯一要人工守的规矩）
         ReleaseShared(fallbackHandle);
         ReleaseShared(paintedHandle);
+        cacheType.GetField("ShowEmoticons", flags).SetValue(cache, false);
+        object[] disabled = new object[] { text, Color.White, 30f, family, true, 2, true };
+        object plainHandle = get.Invoke(cache, disabled);
+        Check(!(bool)disabled[6] && probes == 2, "显示表情图片关闭时保留文本并跳过下载");
+        ReleaseShared(plainHandle);
+        cacheType.GetMethod("Clear", flags).Invoke(cache, null);
+    }
+
+    private static void TestPlatformEmoticonSegments(string launcher)
+    {
+        Assembly assembly = Assembly.LoadFrom(launcher);
+        BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+        Type dictionaryType = assembly.GetType("EmoticonDictionary", true);
+        MethodInfo match = dictionaryType.GetMethod("TryMatchImagesAt",
+            BindingFlags.NonPublic | BindingFlags.Instance);
+        string[] platforms = { "B站", "虎牙", "斗鱼", "抖音" };
+        string[] adapters = { "BiliDanmakuClient", "HuyaDanmakuClient", "DouyuDanmakuClient", "DouyinDanmakuClient" };
+        string[] builders = { "FillBiliEmoticons", "FillHuyaEmoticons", "FillDouyuEmoticons", "FillDouyinEmoticons" };
+        string[] codes = { "合成笑", "笑哭", "顽皮", "合成抖音" };
+        for (int i = 0; i < platforms.Length; i++)
+        {
+            object dictionary = Activator.CreateInstance(dictionaryType);
+            object[] arguments = new object[] { dictionary };
+            if (i == 0)
+            {
+                var item = new Dictionary<string, object> { { "emoji", "[合成笑]" }, { "url", "//i0.hdslb.com/synthetic.png" } };
+                var package = new Dictionary<string, object> { { "emoticons", new object[] { item } } };
+                arguments = new object[] { dictionary, new object[] { package } };
+            }
+            if (i == 3)
+                arguments = new object[] { dictionary, "{\"emoji_list\":[{\"display_name\":\"[合成抖音]\",\"emoji_url\":{\"url_list\":[\"invalid\",\"//p3.douyinpic.com/synthetic.webp\",\"https://p9.douyinpic.com/synthetic.webp\"]}}]}" };
+            assembly.GetType(adapters[i], true).GetMethod(builders[i], flags).Invoke(null, arguments);
+
+            string label = "前［ " + codes[i] + " ］后";
+            object[] attempt = new object[] { label, 1, null, 0 };
+            Check((bool)match.Invoke(dictionary, attempt) && (int)attempt[3] == label.Length - 1,
+                platforms[i] + "：识别混排文本中的全角括号表情");
+            string[] urls = attempt[2] as string[];
+            if (i == 0) Check(urls != null && urls[0] == "https://i0.hdslb.com/synthetic.png", "B站：支持省略协议的表情地址");
+            if (i == 3) Check(urls != null && urls.Length == 2 && urls[1] == "https://p9.douyinpic.com/synthetic.webp",
+                "抖音：跳过无效地址并保留后续镜像");
+            object[] unknown = new object[] { "前［合成未知代码］后", 1, null, 0 };
+            Check(!(bool)match.Invoke(dictionary, unknown), platforms[i] + "：未收录文本原样保留");
+        }
+
+        Type imageCacheType = assembly.GetType("DanmakuImageCache", true);
+        MethodInfo referer = imageCacheType.GetMethod("RefererFor", flags);
+        Check(referer.Invoke(null, new object[] { "https://p3-pc-sign.douyinpic.com/a.webp?x-expires=1&x-signature=synthetic" }) == null,
+            "抖音：已签名的表情图请求省略 Referer");
+        Check((string)referer.Invoke(null, new object[] { "https://p3.douyinpic.com/a.webp" }) == "https://live.douyin.com/",
+            "抖音：未签名的图仍使用平台 Referer");
+        BindingFlags instance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        using (IDisposable cache = (IDisposable)Activator.CreateInstance(imageCacheType))
+        {
+            string primary = "https://p3.douyinpic.com/synthetic.webp";
+            string mirror = "https://p9.douyinpic.com/synthetic.webp";
+            MethodInfo complete = imageCacheType.GetMethod("Complete", instance);
+            complete.Invoke(cache, new object[] { primary, null });
+            complete.Invoke(cache, new object[] { mirror, new Bitmap(22, 22) });
+            object borrowed = imageCacheType.GetMethod("TryGetMirrors", instance)
+                .Invoke(cache, new object[] { new string[] { primary, mirror } });
+            Check(borrowed != null && BitmapOf(borrowed).Width == 22, "抖音：主地址失败后正常使用备用表情图");
+            ReleaseShared(borrowed);
+        }
     }
 
     /// 抖音的表情图是 **WebP**，而 `System.Drawing` 不支持 WebP。

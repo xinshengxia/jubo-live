@@ -11,14 +11,14 @@ internal static partial class HardeningTests
 {
     /// <summary>造一个假的「URL → 共享位图」查询函数（模拟「图到了 / 还没到」）。</summary>
     /// <param name="inner">返回 null 表示「还没下载好」。</param>
-    private static object MakeSharedLookup(Type sharedBitmapType, Func<string, Bitmap> inner)
+    private static object MakeSharedLookup<TInput>(Type sharedBitmapType, Func<TInput, Bitmap> inner)
     {
         MethodInfo maker = typeof(HardeningTests).GetMethod("BuildSharedLookup",
             BindingFlags.NonPublic | BindingFlags.Static);
-        return maker.MakeGenericMethod(sharedBitmapType).Invoke(null, new object[] { inner });
+        return maker.MakeGenericMethod(typeof(TInput), sharedBitmapType).Invoke(null, new object[] { inner });
     }
 
-    private static Func<string, T> BuildSharedLookup<T>(Func<string, Bitmap> inner) where T : class
+    private static Func<TInput, T> BuildSharedLookup<TInput, T>(Func<TInput, Bitmap> inner) where T : class
     {
         // ⚠️ 构造函数是 internal：`GetConstructor(new Type[]{...})` 只找 public，会拿到 null →
         //    下一行 Invoke 就 NRE（2026-09-27 实测踩到，别改回去）。
@@ -26,7 +26,7 @@ internal static partial class HardeningTests
             BindingFlags.NonPublic | BindingFlags.Instance, null, new Type[] { typeof(Bitmap) }, null);
         MethodInfo drop = typeof(T).GetMethod("DropFromCache", BindingFlags.NonPublic | BindingFlags.Instance);
         MethodInfo acquire = typeof(T).GetMethod("Acquire", BindingFlags.NonPublic | BindingFlags.Instance);
-        return delegate (string url)
+        return delegate (TInput url)
         {
             Bitmap bitmap = inner(url);
             if (bitmap == null) return null;

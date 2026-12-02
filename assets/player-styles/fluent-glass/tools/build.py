@@ -1,40 +1,21 @@
-"""Build an original Fluent-style main skin using the installed skin as fallback.
-
-Run from this project: .venv/Scripts/python.exe tools/build.py
-"""
+"""Render the distributable Fluent Glass overlay from its original artwork."""
 from __future__ import annotations
 
 import argparse
 import io
-import json
-import re
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
 import xml.etree.ElementTree as ET
 import resvg_py
 from secondary_skins import build_secondary
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-# ModernZ pass 2 (local patch)
-# ModernZ-style overlay title bar (local patch)
-SRC = ROOT / "src"
-DIST = ROOT / "dist"
 S = 3
 INK = "#FFFFFF"
 DIM = "#A2A2A2"
 ACCENT = "#FF8232"
 SURFACE = "#202020"
-
-
-def font(size, bold=False):
-    paths = ["msyhbd.ttc" if bold else "msyh.ttc", "segoeuib.ttf" if bold else "segoeui.ttf"]
-    for name in paths:
-        path = Path("C:/Windows/Fonts") / name
-        if path.exists():
-            return ImageFont.truetype(str(path), size)
-    return ImageFont.load_default(size=size)
 
 
 def material(w, h, kind="body"):
@@ -64,14 +45,14 @@ def footer_material(w=4096, h=108):
     return im
 
 def glyph(canvas, name, cx, cy, size, color, line=1.6):
-    d=ImageDraw.Draw(canvas)
     names={'play':'play','pause':'pause','prev':'skip-back','next':'skip-forward','back':'rotate-ccw','forward':'rotate-cw','folder':'folder-open','volume':'volume-2','mute':'volume-x','list':'list-video','fullscreen':'maximize','min':'minus','max':'square','restore':'copy','close':'x','more':'ellipsis','mini':'picture-in-picture-2','controls':'sliders-horizontal'}
     if name in names:
         svg=(ROOT/'assets'/'lucide'/(names[name]+'.svg')).read_text().replace('currentColor',color)
+        if name in ('back','forward'):
+            five = "<path d='M14 9h-4l-.4 2.5h2.5a1.8 1.8 0 1 1 0 3.6H9.5' stroke-width='1.35'/>"
+            svg = svg.replace('</svg>', five + '</svg>')
         icon=Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_string=svg,width=round(size*S),height=round(size*S)))).convert('RGBA')
         canvas.alpha_composite(icon,(round((cx-size/2)*S),round((cy-size/2)*S)))
-        if name in ('back','forward'):
-            d.text((round(cx*S),round((cy+1)*S)),'5',font=font(8*S),fill=color,anchor='mm')
         return
 
 
@@ -82,7 +63,7 @@ class Atlas:
         self.items={}
         self.hires={}
 
-    def button(self,name,w,h,icon=None,primary=False,text=None):
+    def button(self,name,w,h,icon=None,primary=False):
         y=self.y
         self.y+=h+5
         strip=Image.new("RGBA",(w*4*S,h*S))
@@ -100,16 +81,14 @@ class Atlas:
             if name in hover_colors and state==1:
                 fill=None
             if fill:
-                d.rounded_rectangle(((off+1)*S,1*S,(off+w-2)*S,(h-2)*S),radius=(h/2 if primary and not text else 6)*S,fill=fill)
+                d.rounded_rectangle(((off+1)*S,1*S,(off+w-2)*S,(h-2)*S),radius=(h/2 if primary else 6)*S,fill=fill)
             if primary:
                 d.ellipse(((off+2)*S,2*S,(off+w-3)*S,(h-3)*S),outline=['#414141','#666666','#505050','#353535'][state],width=2*S)
             color=INK if state<3 else '#686868'
             if name in hover_colors and state==1:
                 color=hover_colors[name]
             if icon:
-                glyph(strip,icon,off+(25 if text else w/2),h/2,14 if name in ('min','max','restore','close') else 20,color)
-            if text:
-                d.text(((off+45)*S,h/2*S),text,font=font(13*S),fill=color,anchor="lm")
+                glyph(strip,icon,off+w/2,h/2,14 if name in ('min','max','restore','close') else 20,color)
         self.im.alpha_composite(strip.resize((w*4,h),Image.Resampling.LANCZOS),(0,y))
         self.hires[name]=strip
         self.items[name]=(0,y,w,h)
@@ -120,28 +99,8 @@ class Atlas:
         return f"ImageLeft='{x}' ImageTop='{y}' ImageWidth='{w}' ImageHeight='{h}' Width='{w}' Height='{h}'"
 
 
-def decode(b):
-    return b.decode("utf-16" if b.startswith((b"\xff\xfe",b"\xfe\xff")) else "utf-8-sig")
-
-
-def generate(default):
-    SRC.mkdir(exist_ok=True)
-    DIST.mkdir(exist_ok=True)
-    (SRC/'LICENSE_LUCIDE.txt').write_bytes((ROOT/'assets'/'lucide'/'LICENSE').read_bytes())
-    (SRC/'LICENSE_FLUENT_GLASS.txt').write_bytes((ROOT/'LICENSE').read_bytes())
-    (SRC/'THIRD_PARTY_NOTICES.md').write_bytes((ROOT/'THIRD_PARTY_NOTICES.md').read_bytes())
-    with ZipFile(default) as z:
-        native_commands=set()
-        # Preserve compatibility surfaces; the startup and main window are replaced.
-        for n in z.namelist():
-            p=SRC/n
-            if not p.resolve().is_relative_to(SRC.resolve()):
-                raise ValueError("Unsafe reference archive path")
-            p.parent.mkdir(exist_ok=True,parents=True)
-            payload=z.read(n)
-            p.write_bytes(payload)
-            if p.suffix.lower() in ('.txt','.xml'):
-                native_commands.update(re.findall(r"(?:CmdID|State)='([^']+)'",decode(payload)))
+def generate(output):
+    output.mkdir(exist_ok=True)
     a=Atlas()
     top=material(1024,36,"top")
     bottom=material(1024,108,"bottom")
@@ -151,12 +110,6 @@ def generate(default):
     palette=[INK,DIM,ACCENT,"#152B3D"]
     for x,c in enumerate(palette):
         ImageDraw.Draw(a.im).point((1060+x,1455),fill=c)
-    # PotPlayer samples label colors from the global Main.png, even where an
-    # individual widget uses another Image. Reserve four transparent edge pixels.
-    global_image=Image.open(SRC/'Main.png').convert('RGBA')
-    for x,c in enumerate(palette):
-        ImageDraw.Draw(global_image).point((1060+x,1455),fill=c)
-    global_image.save(SRC/'Main.png')
     for name in ("min","max","restore","close"):
         a.button(name,46,34,name)
     a.button("more",36,36,"more")
@@ -174,9 +127,9 @@ def generate(default):
     # stretched to the client rectangle. Oversize it so idle fullscreen has no
     # unpainted right/bottom quadrants on large monitors.
     surface=material(4096,4096)
-    surface.save(SRC/"FluentSurface.png")
-    title_material().save(SRC/"FluentTitle.png")
-    footer_material().save(SRC/"FluentFooter.png")
+    surface.save(output/"FluentSurface.png")
+    title_material().save(output/"FluentTitle.png")
+    footer_material().save(output/"FluentFooter.png")
     logo_size=144
     logo_svg=(ROOT/'assets'/'logo'/'glass-orbit.svg').read_text(encoding='utf-8')
     logo_frames=[]
@@ -191,7 +144,7 @@ def generate(default):
             frame.putalpha(frame.getchannel('A').point(lambda value:round(value*.5)))
         logo_frames.append(frame)
     emblem=logo_frames[0].resize((logo_size,logo_size),Image.Resampling.LANCZOS)
-    emblem.save(SRC/'FluentMark.png')
+    emblem.save(output/'FluentMark.png')
     # The centered vector mark remains the native Open button.
     a.items['open']=(0,a.y,logo_size,logo_size)
     # Slider cells are contiguous. PotPlayer advances exactly ThumbWidth for
@@ -205,7 +158,7 @@ def generate(default):
         svg=f"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><circle cx='8' cy='8' r='6' fill='{color}'/></svg>"
         thumb=Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_string=svg,width=64,height=64))).convert('RGBA').resize((16,16),Image.Resampling.LANCZOS)
         sliders.alpha_composite(thumb,(16*state,64))
-    sliders.save(SRC/'FluentSliders.png')
+    sliders.save(output/'FluentSliders.png')
     high_atlas=a.im.resize((1536*S,1536*S),Image.Resampling.NEAREST)
     for name,strip in a.hires.items():
         high_atlas.paste(strip,(0,a.items[name][1]*S))
@@ -213,9 +166,9 @@ def generate(default):
         high_atlas.paste(frame,(logo_size*state*S,a.y*S))
     # PotPlayer treats button source cells as native-sized; ImageWidth does not
     # act as an independent SVG/viewBox scale. Supersample, then downsample once.
-    high_atlas.resize((1536,1536),Image.Resampling.LANCZOS).save(SRC/'Fluent.png')
+    high_atlas.resize((1536,1536),Image.Resampling.LANCZOS).save(output/'Fluent.png')
     small=emblem.resize((22,22),Image.Resampling.LANCZOS)
-    small.save(SRC/"FluentMarkSmall.png")
+    small.save(output/"FluentMarkSmall.png")
 
     def button(name,cmd,position,tip,extra=''):
         return f"<Button Image='Fluent.png' {a.attrs(name)} CmdID='{cmd}' Tooltip='{tip}' {position} {extra} />"
@@ -265,29 +218,12 @@ def generate(default):
       <Static Align='Client' Contain='CMD_VIDEO_WINDOW' />
     </Control>
   </MainSkinArea>"""
-    # Keep each mode's own OSC and compatibility includes; replace only its main.
-    for name in ('VideoSkin.xml','AudioSkin.xml'):
-        original=decode((SRC/name).read_bytes())
-        start=original.index("#if<SkinType==Touch>",original.index("</MainSkinAreaOscInside>"))
-        end=original.index("</MainSkinArea>",start)+len("</MainSkinArea>")
-        xml=original[:start]+body+original[end:]
-        xml=xml.replace('\r\r\n','\n').replace('\r\n','\n').replace('\r','\n')
-        xml='\n'.join(line.rstrip() for line in xml.splitlines())+'\n'
-        (SRC/name).write_text(xml,encoding='utf-8-sig',newline='\n')
-    secondary=build_secondary(SRC,topxml,bottomxml,logo,native_commands)
-    (ROOT/"design-tokens.json").write_text(json.dumps({"name":"Fluent Glass complete","icons":"Lucide 0.468.0 SVG, resvg supersampling","material":"unified dark surface; optional native startup backdrop; opaque during drag","minWidth":760,"minHeight":404,"titleHeight":36,"footerHeight":108,"palette":{"surface":SURFACE,"text":INK,"muted":DIM,"accent":ACCENT},"sprites":a.items,"secondary":secondary},ensure_ascii=False,indent=2),encoding="utf-8")
-    validate(SRC,body,native_commands)
-    out=DIST/"FluentGlass.dsf"
-    with ZipFile(out,"w",ZIP_DEFLATED) as z:
-        for p in sorted(SRC.rglob("*")):
-            if p.is_file():
-                z.write(p,p.relative_to(SRC).as_posix())
-    with ZipFile(out) as z:
-        assert z.testzip() is None
-    print(f"Built {out} ({out.stat().st_size:,} bytes)")
+    (output/'FluentMain.xml').write_text(body,encoding='utf-8-sig',newline='\n')
+    build_secondary(output,topxml,bottomxml,logo)
+    validate(output,body)
 
 
-def validate(src,main,native_commands):
+def validate(src,main):
     root=ET.fromstring(main)
     for el in root.iter():
         if "Image" in el.attrib:
@@ -300,22 +236,11 @@ def validate(src,main,native_commands):
         w=int(e.attrib.get("ImageWidth",e.attrib.get("Width","1")))
         h=int(e.attrib.get("ImageHeight",e.attrib.get("Height","1")))
         assert x>=0 and y>=0 and x+w*(4 if e.tag=="Button" else 1)<=1536 and y+h<=1536, e.attrib
-    for e in root.iter():
-        cmd=e.attrib.get("CmdID","")
-        assert not cmd or cmd in native_commands, f"Command not present in default skin: {cmd}"
-    print("Validated main XML, image references, sprite bounds, native command IDs")
+    print("Validated main XML, image references and sprite bounds")
 
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("--default",type=Path,help="Your locally installed PotPlayer Skins/Default.dsf")
+    p.add_argument("--output",type=Path,default=ROOT/'overlay')
     args=p.parse_args()
-    if args.default is None:
-        config=ROOT/'.runtime'/'install.json'
-        try:
-            settings=json.loads(config.read_text(encoding='utf-8-sig'))
-            args.default=Path(settings['playerDirectory'])/'Skins'/'Default.dsf'
-        except (OSError,ValueError,KeyError,TypeError):
-            p.error('Run tools/install.ps1 first, or supply --default with your local Default.dsf path')
-    if not args.default.is_file():p.error('Local Default.dsf not found; run tools/install.ps1 or correct --default')
-    generate(args.default)
+    generate(args.output)

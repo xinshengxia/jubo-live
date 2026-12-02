@@ -324,28 +324,15 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
             }
 
             Dictionary<string, object> data = Dict(Val(root, "data"));
-            System.Collections.IList packages = List(Val(data, "data"));
+            System.Collections.IList packages = List(Val(data, "data")) ?? List(Val(data, "packages"));
             if (packages == null)
             {
-                DanmakuHost.Log("表情字典：响应里没有 data.data 列表，表情按文本显示");
+                DanmakuHost.Log("表情字典：响应里没有表情包列表，表情按文本显示");
                 return;
             }
 
             var emoticons = new EmoticonDictionary();
-            foreach (object packageObj in packages)
-            {
-                Dictionary<string, object> package = Dict(packageObj);
-                if (package == null) continue;
-                System.Collections.IList items = List(Val(package, "emoticons"));
-                if (items == null) continue;
-                foreach (object itemObj in items)
-                {
-                    Dictionary<string, object> item = Dict(itemObj);
-                    if (item == null) continue;
-                    // emoji 字段**本身就带方括号**（实测值形如 "[大笑]"），Add 里会规范化
-                    emoticons.Add(Str(item, "emoji"), Str(item, "url"));
-                }
-            }
+            FillBiliEmoticons(emoticons, packages);
 
             if (Stopping || _realRoomId != room) return;
             if (emoticons.Count > 0)
@@ -372,6 +359,21 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         catch (Exception ex)
         {
             if (!Stopping) Diagnostics.Report("bili-emoticon", ex);
+        }
+    }
+
+    internal static void FillBiliEmoticons(EmoticonDictionary emoticons, System.Collections.IList packages)
+    {
+        foreach (object packageObj in packages)
+        {
+            System.Collections.IList items = List(Val(Dict(packageObj), "emoticons"));
+            if (items == null) continue;
+            foreach (object itemObj in items)
+            {
+                Dictionary<string, object> item = Dict(itemObj);
+                if (item == null) continue;
+                emoticons.Add(Str(item, "emoji"), Str(item, "url"));
+            }
         }
     }
 

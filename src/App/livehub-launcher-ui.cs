@@ -1653,7 +1653,6 @@ internal static partial class LiveHub
                         status.Text = "播放器已启动，等待媒体 · " + PlatformName(target.Platform) + " " + target.Room
                             + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）" + (target.PotStyleNotice ?? "");
                         RefreshSessions();
-                        if (target.PotStylePreparationPlayer != null) PreparePotStyleInBackground(target.PotStylePreparationPlayer);
                     });
                 }
                 catch (InvalidOperationException)

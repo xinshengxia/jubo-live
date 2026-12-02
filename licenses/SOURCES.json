@@ -37,8 +37,8 @@
       "files": {
         "assets/player-styles/fluent-glass/assets/lucide/LICENSE": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc",
         "assets/player-styles/fluent-glass/LICENSE": "1c64e1871c2116bbd1e3e660a1b7f338f04a4c9d63cbea8ff83f51a9a7f7ef13",
-        "assets/player-styles/fluent-glass/THIRD_PARTY_NOTICES.md": "3c072afb0157b3ef337c50ad4cbe17244380269be60c32038af877da962f878b",
-        "assets/player-styles/fluent-glass.sha256": "2684e27a8de9331a10c0534e7755b14e3b507245d564d5314d86b99b72526d89",
+        "assets/player-styles/fluent-glass/THIRD_PARTY_NOTICES.md": "40835b87c84b46e43864994fefb4a0a842cabf975a8071f278accb60cabfd46f",
+        "assets/player-styles/fluent-glass.sha256": "1757992e3fab1a4b218d05422004590edd8afb03f74f268d03bc763ae9b51761",
         "licenses/player-styles/Feather-MIT.txt": "308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee"
       },
       "feather_notice_source": "https://raw.githubusercontent.com/feathericons/feather/1b002399e8758fb2bccea4d07312dc9e0f43dcb8/LICENSE"
