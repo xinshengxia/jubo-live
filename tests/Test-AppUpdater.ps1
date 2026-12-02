@@ -28,11 +28,58 @@ $second=$asset.Clone();$second.name='jubo-live-1.0.1-win-x64-full.zip'
 $record=@{product='cs';version='1.0.1';schema=1;assets=@($asset,$second)}
 $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress -Depth 5))
 $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new(2048,[Security.Cryptography.CspParameters]::new(24));$rsa.PersistKeyInCsp=$false
+function Sign-FixtureCatalog($item){
+    $payload=[Text.Encoding]::UTF8.GetBytes(($item|ConvertTo-Json -Compress -Depth 5))
+    @{payload=[Convert]::ToBase64String($payload);signature=[Convert]::ToBase64String($rsa.SignData($payload,'SHA256'))}|ConvertTo-Json -Compress
+}
 try {
     Write-AtomicText "$code/channel-key-cs-v2.xml" $rsa.ToXmlString($false)
     $envelope=@{payload=[Convert]::ToBase64String($bytes);signature=[Convert]::ToBase64String($rsa.SignData($bytes,'SHA256'))}
     $verified=Read-SignedCatalog ($envelope|ConvertTo-Json -Compress)
     if($verified.version -ne '1.0.1' -or (Get-UpdateChannelName) -cne 'channel-v2.json'){throw 'v2 signed fixture'}
+    $clock=[DateTimeOffset]::UtcNow
+    $unversioned=Sign-FixtureCatalog $record
+    $fresh=$record.Clone()
+    $fresh.sequence=12
+    $fresh.issuedAt=$clock.AddMinutes(-1).ToString('o')
+    $fresh.expiresAt=$clock.AddDays(1).ToString('o')
+    $fresh.keyId=Get-UpdateKeyId $rsa
+    $freshText=Sign-FixtureCatalog $fresh
+    $freshRecord=Read-SignedCatalog $freshText
+    if(!(Test-CatalogFreshness $freshRecord $clock) -or (Test-CatalogFreshness $freshRecord $clock.AddDays(2))){throw 'signed catalog freshness failed'}
+    $cache=Join-Path $Workspace 'catalog-cache'
+    $catalogPath=Join-Path $cache (Get-UpdateChannelName)
+    & {
+        function Receive-PublicFile([uri]$uri,[string]$path,[long]$limit,[int]$seconds,[string]$progressPath){
+            $fixtureText=if($uri.Host -eq 'raw.githubusercontent.com'){$unversioned}else{$freshText}
+            [IO.File]::WriteAllText($path,$fixtureText)
+        }
+        [IO.Directory]::CreateDirectory($cache)|Out-Null
+        $winner=Get-Catalog
+        if($winner.sequence -ne 12 -or [IO.File]::ReadAllText($catalogPath) -cne $freshText){throw 'older first mirror masked newer catalog'}
+    }
+    $old=Read-SignedCatalog $unversioned
+    $kept=Save-VerifiedCatalog $old $unversioned $clock
+    if($kept.sequence -ne 12){throw 'older v2 catalog replaced the verified history'}
+    $blocked=$false
+    try{$null=Save-VerifiedCatalog $old $unversioned $clock -Offline}catch{$blocked=$true}
+    if(!$blocked){throw 'offline selection dropped below the verified history'}
+    $blocked=$false
+    try{$null=Save-VerifiedCatalog $freshRecord $freshText $clock.AddDays(2) -Offline}catch{$blocked=$true}
+    if(!$blocked){throw 'expired offline catalog accepted'}
+    $conflict=$fresh.Clone()
+    $conflict.assets=@($asset.Clone(),$second.Clone())
+    $conflict.assets[1].sha256='0'*64
+    $conflictText=Sign-FixtureCatalog $conflict
+    $blocked=$false
+    try{$null=Save-VerifiedCatalog (Read-SignedCatalog $conflictText) $conflictText $clock -Offline}catch{$blocked=$true}
+    if(!$blocked){throw 'same sequence conflict in full artifact accepted'}
+    $unknownKey=$fresh.Clone()
+    $unknownKey.keyId='1'*64
+    $blocked=$false
+    try{$null=Read-SignedCatalog (Sign-FixtureCatalog $unknownKey)}catch{$blocked=$true}
+    if(!$blocked){throw 'mismatching catalog key identifier accepted'}
+    Write-Output 'PASS old v2 compatibility, signed freshness, mirror selection, persistent history, and offline catalog checks'
     $oldKey=[Security.Cryptography.RSACryptoServiceProvider]::new(2048,[Security.Cryptography.CspParameters]::new(24));$oldKey.PersistKeyInCsp=$false
     try {
         Write-AtomicText "$code/channel-key.xml" $oldKey.ToXmlString($false)
@@ -107,6 +154,71 @@ foreach($phase in 'prepared','first-file','all-files','committed'){
 }
 if((Get-CSharpUpdateMutex $installRoot 'Gate') -eq (Get-CSharpUpdateMutex ($installRoot+'-other') 'Gate')){throw 'Separate installs share a gate'}
 Write-Output 'PASS recovery at four durable transaction boundaries and install-scoped gates'
+
+# Exercise the worker and the actual startup gate together in a disposable host.
+$fixtureSource=Join-Path $Workspace 'HealthCandidate.cs'
+@'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+[assembly: AssemblyVersion("1.0.2.0")]
+internal static partial class LiveHub
+{
+    static void Main(string[] args)
+    {
+        if (!AdmitLaunch(args) || args.Length == 0 || args[0] != "healthy") return;
+        AcknowledgeUpdateHealth(null);
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        for (int i = 0; i < 150 && !File.Exists(Path.Combine(root, "fixture-stop")); i++) Thread.Sleep(100);
+    }
+}
+internal static class Diagnostics
+{
+    internal static void Report(string message, Exception ex) { Console.Error.WriteLine(message); }
+}
+'@ | Set-Content -LiteralPath $fixtureSource -Encoding ascii
+$csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+$outputExe=Join-Path $dest '看直播.exe'
+& $csc /nologo /target:winexe '/r:System.Windows.Forms.dll' '/r:System.Web.Extensions.dll' "/out:$outputExe" $fixtureSource (Join-Path $Source 'src/App/livehub-update-recovery.cs')
+if($LASTEXITCODE -ne 0){throw 'Cannot compile the disposable health fixture'}
+function Set-ProgressText([string]$text){Write-Verbose $text}
+$previousArgs=$env:JUBO_UPDATE_ARGS
+$gate=[Threading.Mutex]::new($false,(Get-CSharpUpdateMutex $installRoot 'Gate'))
+$entered=$false
+try {
+    $entered=$gate.WaitOne(0)
+    if(!$entered){throw 'Isolated installer gate was already held'}
+    $env:JUBO_UPDATE_ARGS='["exit"]'
+    $before=(Get-FileHash -LiteralPath $exePath).Hash
+    $failedTransaction=Install-InPlace $dest -DeferConfirmation
+    $restart=$true
+    $failed=$false
+    try{Start-CSharpUpdateCandidate $failedTransaction '1.0.2' ([ref]$restart)}catch{$failed=$true}
+    if(!$failed -or !$restart -or (Get-FileHash -LiteralPath $exePath).Hash -ne $before -or
+        (Test-Path -LiteralPath (Join-Path $backupParent 'pending.txt'))){throw 'candidate exit did not restore the old program before restarting'}
+
+    $env:JUBO_UPDATE_ARGS='["healthy"]'
+    $transaction=Install-InPlace $dest -DeferConfirmation
+    if(Test-Path -LiteralPath (Join-Path $transaction.directory 'committed')){throw 'candidate was committed before launch'}
+    $restart=$true
+    Start-CSharpUpdateCandidate $transaction '1.0.2' ([ref]$restart)
+    $reply=[IO.File]::ReadAllLines((Join-Path $transaction.directory 'health.ok'))
+    $child=Get-Process -Id ([int]$reply[2]) -ErrorAction SilentlyContinue
+    try {
+        if($restart -or !$child -or $child.HasExited -or [IO.File]::ReadAllText((Join-Path $backupParent 'previous.txt')) -ne $transaction.id -or
+            (Test-Path -LiteralPath (Join-Path $backupParent 'pending.txt'))){throw 'healthy candidate was not committed in place'}
+        if([IO.File]::ReadAllText("$installRoot/data/fixture.txt") -ne 'private fixture'){throw 'candidate launch changed fixture user data'}
+    }finally {
+        [IO.File]::WriteAllText((Join-Path $installRoot 'fixture-stop'),'done')
+        if($child){try{if(!$child.WaitForExit(5000)){$child.Kill();$child.WaitForExit()}}finally{$child.Dispose()}}
+    }
+}finally{
+    $env:JUBO_UPDATE_ARGS=$previousArgs
+    if($entered){$gate.ReleaseMutex()}
+    $gate.Dispose()
+}
+Write-Output 'PASS startup acknowledgement commits the new version; early exit restores the previous version'
 
 $Product='rust'
 $installRoot=Join-Path $Workspace 'artifacts/release-1.0.0';[IO.Directory]::CreateDirectory($installRoot)|Out-Null

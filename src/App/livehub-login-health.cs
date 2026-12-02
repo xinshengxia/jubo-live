@@ -71,23 +71,10 @@ internal static class LoginHealth
             if (raw.Length > 2 * 1024 * 1024 || json.Length > 2 * 1024 * 1024) throw new InvalidDataException();
             evidence.Stamp = Hash("login-check/2\n" + path + "\n" + raw + "\n" + json);
             if (raw.Length == 0 && json.Length == 0) return evidence;
-            evidence.Records = platform == "bili" ? new List<CookieRecord>() : CredentialCookies.Load(path);
-            // B站's player and danmaku client use the Netscape file itself, not its sidecar.
-            // Verify that exact source even when an older sidecar is still present.
-            // Other platforms' bare name=value strings never acquire an invented scope.
+            // Use the same on-disk Netscape source as Bilibili's danmaku client.
             if (platform == "bili" && raw.Length == 0)
             { evidence.Reason = "B站播放使用的 Cookie 文件缺失或为空。"; return evidence; }
-            if (platform == "bili")
-                foreach (string line in raw.Split('\n'))
-                {
-                    string entry = line.TrimEnd('\r');
-                    if (entry.StartsWith("#HttpOnly_")) entry = entry.Substring(10);
-                    else if (entry.StartsWith("#")) continue;
-                    string[] parts = entry.Split('\t'); long expiry;
-                    if (parts.Length == 7 && long.TryParse(parts[4], out expiry))
-                        evidence.Records.Add(new CookieRecord { Domain = parts[0], Path = parts[2], Secure = parts[3] == "TRUE",
-                            ExpiresUtc = expiry, Name = parts[5], Value = parts[6] });
-                }
+            evidence.Records = platform == "bili" ? CredentialCookies.ParseNetscape(raw) : CredentialCookies.Load(path);
             if (evidence.Records.Count == 0)
             {
                 evidence.State = "metadata"; evidence.Reason = "Cookie 作用域信息缺失或损坏，请重新登录；不会发送来源不明的裸 Cookie。";

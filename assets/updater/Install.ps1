@@ -58,7 +58,11 @@ function Complete-UpdateJournal([string]$backupParent,[string]$id) {
     if($committed){Write-AtomicText (Safe-Child $backupParent 'previous.txt') $id}
     [IO.File]::Delete($pending)
 }
-function Install-InPlace([string]$payload) {
+function Confirm-UpdateJournal($transaction) {
+    Write-AtomicText (Safe-Child $transaction.directory 'committed') $transaction.id
+    Complete-UpdateJournal $transaction.backupParent $transaction.id
+}
+function Install-InPlace([string]$payload,[switch]$DeferConfirmation) {
     $backupParent=Get-UpdateBackupParent
     $pending=Safe-Child $backupParent 'pending.txt'
     if([IO.File]::Exists($pending)){Complete-UpdateJournal $backupParent ([IO.File]::ReadAllText($pending).Trim())}
@@ -120,8 +124,9 @@ function Install-InPlace([string]$payload) {
             if($item.next){Replace-FromFile $files[$item.rel] $target;if((Get-FileHash -LiteralPath $target).Hash -ne $item.next){throw '安装后回读失败'}}
             else{[IO.File]::Delete($target)}
         }
-        Write-AtomicText (Join-Path $backup 'committed') $id
-        Complete-UpdateJournal $backupParent $id
+        $transaction=[pscustomobject]@{id=$id;directory=$backup;backupParent=$backupParent}
+        if($DeferConfirmation){return $transaction}
+        Confirm-UpdateJournal $transaction
     }catch{
         if([IO.File]::Exists($pending)){Complete-UpdateJournal $backupParent $id}
         throw
@@ -164,16 +169,69 @@ function Install-ManagedRust([string]$payload,[string]$version){
 function Quote-Argument([string]$word){
     return '"'+([regex]::Replace(([regex]::Replace($word,'(\\*)"','$1$1\"')),'(\\+)$','$1$1'))+'"'
 }
-function Restart-Owner {
+function Start-UpdateOwner([string]$transactionId,[string]$nonce) {
     $exe=if($managedRust){Join-Path (Join-Path (Split-Path $installRoot -Parent) 'current') $exeName}else{Join-Path $installRoot $exeName}
     $argsJson=$env:JUBO_UPDATE_ARGS
     $list=if($argsJson){@($argsJson|ConvertFrom-Json)}else{@()}
     $argString=(@(foreach($word in $list){if($null -ne $word){Quote-Argument ([string]$word)}}) -join ' ')
     $si=[Diagnostics.ProcessStartInfo]::new($exe,$argString);$si.WorkingDirectory=Split-Path -Parent $exe;$si.UseShellExecute=$false
-    [Diagnostics.Process]::Start($si).Dispose()
+    $si.EnvironmentVariables.Remove('JUBO_UPDATE_HEALTH_ID')
+    $si.EnvironmentVariables.Remove('JUBO_UPDATE_HEALTH_NONCE')
+    if($transactionId){
+        $si.EnvironmentVariables['JUBO_UPDATE_HEALTH_ID']=$transactionId
+        $si.EnvironmentVariables['JUBO_UPDATE_HEALTH_NONCE']=$nonce
+    }
+    return [Diagnostics.Process]::Start($si)
+}
+function Restart-Owner {
+    (Start-UpdateOwner '' '').Dispose()
+}
+function Wait-CSharpHealth($candidate,[string]$path,[string]$nonce,[string]$version,[int]$seconds=25) {
+    $expected=$nonce+[char]10+$version+[char]10+$candidate.Id.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    while($watch.Elapsed.TotalSeconds -lt $seconds){
+        if(!$candidate -or $candidate.HasExited){throw '新版本启动后提前退出'}
+        if([IO.File]::Exists($path) -and [IO.File]::ReadAllText($path) -ceq $expected){return}
+        Start-Sleep -Milliseconds 100
+    }
+    throw '新版本没有在规定时间内确认启动'
+}
+function Start-CSharpUpdateCandidate($transaction,[string]$version,[ref]$restart) {
+    $nonce=[guid]::NewGuid().ToString('N')
+    $candidate=$null
+    try {
+        $worker=Get-Process -Id $PID
+        $culture=[Globalization.CultureInfo]::InvariantCulture
+        try {
+            $lease=$nonce+[char]10+$version+[char]10+$worker.Id.ToString($culture)+[char]10+
+                $worker.StartTime.ToUniversalTime().Ticks.ToString($culture)
+        } finally {$worker.Dispose()}
+        Write-AtomicText (Safe-Child $transaction.directory 'health.request') $lease
+        Set-ProgressText '正在等待新版本确认启动…'
+        $candidate=Start-UpdateOwner $transaction.id $nonce
+        if(!$candidate){throw '无法启动新版本'}
+        Wait-CSharpHealth $candidate (Safe-Child $transaction.directory 'health.ok') $nonce $version
+    } catch {
+        $restart.Value=$false
+        if($candidate -and !$candidate.HasExited){
+            $candidate.Kill()
+            if(!$candidate.WaitForExit(5000)){throw '新版本仍在运行，已保留回退记录'}
+        }
+        Complete-UpdateJournal $transaction.backupParent $transaction.id
+        $restart.Value=$true
+        throw ('未能确认新版，已保留旧版：'+$_.Exception.Message)
+    } finally {if($candidate){$candidate.Dispose()}}
+    $restart.Value=$false
+    Confirm-UpdateJournal $transaction
 }
 function Apply-Update {
-    $record=if($env:JUBO_UPDATE_OFFLINE_CATALOG){Read-SignedCatalog ([IO.File]::ReadAllText($env:JUBO_UPDATE_OFFLINE_CATALOG))}else{Get-Catalog}
+    $offlineText=$null
+    if($env:JUBO_UPDATE_OFFLINE_CATALOG){
+        if((Get-Item -LiteralPath $env:JUBO_UPDATE_OFFLINE_CATALOG).Length -gt 65536){throw '签名清单过大'}
+        $offlineText=[IO.File]::ReadAllText($env:JUBO_UPDATE_OFFLINE_CATALOG)
+        $record=Read-SignedCatalog $offlineText
+        if(!(Test-CatalogFreshness $record ([DateTimeOffset]::UtcNow))){throw '离线签名通告尚未生效或已过期'}
+    }else{$record=Get-Catalog}
     if([version]$record.version -le [version]$currentVersion){throw '当前版本已经是此清单中的最新版本'}
     $prefix=if($Product -eq 'cs'){'jubo-live'}else{'jubo-live-rust'}
     $name="$prefix-$($record.version)-win-x64-$variant.zip"
@@ -189,6 +247,7 @@ function Apply-Update {
     }
     Set-ProgressText '正在核对安装包与文件清单…'
     $null=Expand-VerifiedPackage $download $payload $asset $record.version
+    if($offlineText){$null=Save-VerifiedCatalog $record $offlineText ([DateTimeOffset]::UtcNow) -Offline}
     $lockName=if($Product -eq 'cs'){Get-CSharpUpdateMutex $installRoot 'Worker'}else{'Local\JuboLive.Install.'+$Product}
     $mutex=[Threading.Mutex]::new($false,$lockName)
     $held=$false;$restart=$false;$gate=$null;$gateHeld=$false
@@ -231,8 +290,11 @@ function Apply-Update {
             if($installed -and [version]$installed -ge [version]($record.version+'.0')){return}
         }
         Set-ProgressText '正在替换程序文件…'
-        if($managedRust){Install-ManagedRust $payload $record.version}else{Install-InPlace $payload}
-        Set-ProgressText ("已安装 "+$record.version+"，正在重新打开程序。")
+        if($Product -eq 'cs'){
+            $transaction=Install-InPlace $payload -DeferConfirmation
+            Start-CSharpUpdateCandidate $transaction $record.version ([ref]$restart)
+        }elseif($managedRust){Install-ManagedRust $payload $record.version}else{Install-InPlace $payload}
+        Set-ProgressText ("已安装 "+$record.version+"。")
     }finally{
         if([IO.File]::Exists((Join-Path $requestDir 'ready'))){[IO.File]::Delete((Join-Path $requestDir 'ready'))}
         if($gate){if($gateHeld){$gate.ReleaseMutex()};$gate.Dispose()}

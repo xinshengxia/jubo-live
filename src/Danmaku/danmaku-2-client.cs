@@ -55,6 +55,8 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
     private readonly CancellationTokenSource _stop = new CancellationTokenSource();
     private bool Stopping { get { return _stop.IsCancellationRequested; } }
     private string _metadataRoom;
+    private static readonly int[] EmoticonRetryDelaysMs = { 3000, 10000 };
+    private enum EmoticonFetchResult { Loaded, Retry, Stop }
 
     // 发布完整快照，避免覆盖层读字典时后台还在逐条添加。
     private volatile EmoticonDictionary _emoticons = new EmoticonDictionary();
@@ -262,7 +264,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
     {
         if (Stopping || Volatile.Read(ref _metadataRoom) == room) return;
         Volatile.Write(ref _metadataRoom, room);
-        ThreadPool.QueueUserWorkItem(delegate
+        ThreadPool.QueueUserWorkItem(async delegate
         {
             try
             {
@@ -276,89 +278,79 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
                 }
             }
             catch (Exception ex) { if (!Stopping) Diagnostics.Report("bili-anchor", ex); }
-            if (!Stopping && _realRoomId == room)
-            {
-                EmoticonDictionary before = _emoticons;
-                FetchEmoticons(room);
-                if (ReferenceEquals(before, _emoticons))
-                    Interlocked.CompareExchange(ref _metadataRoom, null, room);
-            }
+            string url = "https://api.live.bilibili.com/xlive/web-ucenter/v2/emoticon/GetEmoticons"
+                + "?platform=pc&room_id=" + Uri.EscapeDataString(room);
+            bool loaded = await RefreshRoomEmoticons(room, delegate { return HttpGet(url, "https://live.bilibili.com/"); },
+                EmoticonRetryDelaysMs).ConfigureAwait(false);
+            if (!loaded) Interlocked.CompareExchange(ref _metadataRoom, null, room);
         });
     }
 
-    /// 拉取当前房间的**表情字典**并把 `[名称]` → 图片 URL 填进 _emoticons。
-    ///
-    /// 背景（用户反馈）：弹幕文本里的 `[汤圆]` `[大笑]` 是**表情代码**，网页播放器自己查表
-    /// 换成图片；我们原来只把文本原样画出来。这跟下面 HandleDanmaku 里处理的 `dmType == 1`
-    /// （服务端**直接给图片 URL** 的大表情）**是两套机制** —— 别混淆。
-    ///
-    /// ⚠️ 以下参数必须符合平台要求：
-    ///   · room_id 必须是**真实房间号**：传显示号 7777 → -500；传真实号 545068 → code 0
-    ///   · platform 必须是 `pc`：传 `web` → 「参数错误，平台来源错误」
-    ///
-    /// 失败只记一行日志：表情退化回方括号文本，**不能影响弹幕接收**。
-    private void FetchEmoticons(string room)
+    // The room remains connected if its separate dictionary endpoint is unavailable.
+    internal async Task<bool> RefreshRoomEmoticons(string room, Func<string> request, int[] retryDelaysMs)
+    {
+        for (int attempt = 0; !Stopping && _realRoomId == room; attempt++)
+        {
+            EmoticonFetchResult result = FetchEmoticons(room, request);
+            if (result == EmoticonFetchResult.Loaded) return true;
+            if (result == EmoticonFetchResult.Stop || attempt == retryDelaysMs.Length) break;
+            try { await Task.Delay(retryDelaysMs[attempt], _stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+        }
+        return false;
+    }
+
+    private EmoticonFetchResult FetchEmoticons(string room, Func<string> request)
     {
         try
         {
-            string url = "https://api.live.bilibili.com/xlive/web-ucenter/v2/emoticon/GetEmoticons"
-                + "?platform=pc&room_id=" + Uri.EscapeDataString(room);
-            Dictionary<string, object> root = Json(HttpGet(url, "https://live.bilibili.com/"));
-            if (Stopping || _realRoomId != room) return;
+            Dictionary<string, object> root = Json(request());
+            if (Stopping || _realRoomId != room) return EmoticonFetchResult.Stop;
             if (root == null)
             {
-                DanmakuHost.Log("表情字典：接口没返回可解析的 JSON，表情按文本显示");
-                return;
+                DanmakuHost.Log("表情字典：接口没返回可解析的 JSON");
+                return EmoticonFetchResult.Retry;
             }
-            if (Int(root, "code", -1) != 0)
+            int code = Int(root, "code", -1);
+            if (code != 0)
             {
-                // ⚠️ -101 = 账号未登录。这是**用户能自己解决**的情况（扫码登录一次就行），
-                //    但原来只写状态栏、日志里一个字都没有 —— 用户报「表情不显示」时
-                //    事后完全查不到原因。所有失败分支都必须落日志。
-                int code = Int(root, "code", -1);
-                DanmakuHost.Log("表情字典没拿到：code=" + code
-                    + (code == -101 ? "（账号未登录 —— 用「B站扫码」登录一次即可）" : "")
-                    + "，表情按文本显示");
-                Say("表情字典没拿到（code=" + code + "），表情按文本显示");
-                return;
+                if (code == -101)
+                {
+                    DanmakuHost.Log("表情字典：B站账号未登录，表情按文本显示");
+                    Say("B站账号未登录，表情按文本显示");
+                    return EmoticonFetchResult.Stop;
+                }
+                DanmakuHost.Log("表情字典没拿到：code=" + code);
+                return EmoticonFetchResult.Retry;
             }
 
             Dictionary<string, object> data = Dict(Val(root, "data"));
             System.Collections.IList packages = List(Val(data, "data")) ?? List(Val(data, "packages"));
             if (packages == null)
             {
-                DanmakuHost.Log("表情字典：响应里没有表情包列表，表情按文本显示");
-                return;
+                DanmakuHost.Log("表情字典：响应里没有表情包列表");
+                return EmoticonFetchResult.Retry;
             }
 
             var emoticons = new EmoticonDictionary();
             FillBiliEmoticons(emoticons, packages);
-
-            if (Stopping || _realRoomId != room) return;
-            if (emoticons.Count > 0)
+            if (Stopping || _realRoomId != room) return EmoticonFetchResult.Stop;
+            if (emoticons.Count == 0)
             {
-                // ⚠️ 打到**日志**里，不能只走状态栏。用户报「某个表情不显示」时，
-                //    第一个要回答的问题就是「字典拿到几条、里面到底有没有那个代码」，
-                //    而状态栏一闪就过去了、事后查不到。
-                string probeUrl;
-                DanmakuHost.Log("表情字典 " + emoticons.Count + " 个"
-                    + "｜有[大笑]=" + (emoticons.TryGet("[大笑]", out probeUrl) ? "是" : "否")
-                    + "｜有[虎年]=" + (emoticons.TryGet("[虎年]", out probeUrl) ? "是" : "否"));
-                _emoticons = emoticons;
-                Action handler = EmoticonsLoaded;
-                if (handler != null) handler();
+                DanmakuHost.Log("表情字典解出来 0 条（响应里有 " + packages.Count + " 个包）");
+                return EmoticonFetchResult.Retry;
             }
-            else
-            {
-                // 一个都没解出来（字段结构变了 / 全是空包）—— 同样必须留痕，
-                // 否则和「没登录」一样是**完全静默**的失败。
-                DanmakuHost.Log("表情字典解出来 0 条（响应里有 " + packages.Count
-                    + " 个包），表情按文本显示");
-            }
+            _emoticons = emoticons;
+            DanmakuHost.Log("表情字典已载入 " + emoticons.Count + " 条");
+            Action handler = EmoticonsLoaded;
+            if (handler != null) handler();
+            return EmoticonFetchResult.Loaded;
         }
         catch (Exception ex)
         {
-            if (!Stopping) Diagnostics.Report("bili-emoticon", ex);
+            if (Stopping) return EmoticonFetchResult.Stop;
+            Diagnostics.Report("bili-emoticon", ex);
+            return EmoticonFetchResult.Retry;
         }
     }
 
@@ -798,22 +790,30 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         try
         {
             if (_cookieFile == null || !File.Exists(_cookieFile)) return;
-            foreach (string raw in PlatformCredentialStorage.ReadText(_cookieFile).Split('\n'))
+            var records = CredentialCookies.ParseNetscape(PlatformCredentialStorage.ReadText(_cookieFile));
+            foreach (CookieRecord record in CredentialCookies.FilterByPlatform(records, "bili"))
             {
-                string line = raw.TrimEnd('\r');
-                if (line.Length == 0 || line[0] == '#') continue;
-                string[] parts = line.Split('\t');
-                if (parts.Length < 7) continue;
                 try
                 {
-                    string domain = parts[0].Trim();
-                    string path = parts[2].Trim();
-                    if (path.Length == 0) path = "/";
-                    Cookie cookie = new Cookie(parts[5].Trim(), parts[6].Trim(), path, domain.TrimStart('.'));
-                    cookie.Domain = domain;
-                    _jar.Add(cookie);
+                    var cookie = new Cookie(record.Name, record.Value, record.Path)
+                    {
+                        HttpOnly = record.HttpOnly,
+                        Secure = record.Secure
+                    };
+                    if (record.ExpiresUtc > 0)
+                        cookie.Expires = DateTimeOffset.FromUnixTimeSeconds(record.ExpiresUtc).UtcDateTime;
+                    if (record.Domain.StartsWith(".", StringComparison.Ordinal))
+                    {
+                        cookie.Domain = record.Domain;
+                        _jar.Add(cookie);
+                    }
+                    else
+                    {
+                        var origin = new UriBuilder(Uri.UriSchemeHttps, record.Domain) { Path = record.Path };
+                        _jar.Add(origin.Uri, cookie);
+                    }
                 }
-                catch (Exception) { }
+                catch (CookieException ex) { Debug.WriteLine(ex.GetType().Name); }
             }
         }
         catch (Exception) { }

@@ -15,6 +15,7 @@
 // --------------------------------------------------------------------------------------------
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Linq;
@@ -119,6 +120,43 @@ internal static class CredentialCookies
             // 不静默：解析失败意味着「这次登录拿不到结构化 cookie」，
             // 而它同时又会让裸头变成空串 —— 用户看到的会是「没读到 cookie」，日志里得能查到根因。
             Diagnostics.Report("cookie-cdp-parse", ex);
+        }
+        return records;
+    }
+
+    internal static List<CookieRecord> ParseNetscape(string text)
+    {
+        var records = new List<CookieRecord>();
+        using (var reader = new StringReader(text ?? ""))
+        {
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                line = line.TrimStart('\uFEFF');
+                bool httpOnly = line.StartsWith("#HttpOnly_", StringComparison.Ordinal);
+                if (httpOnly) line = line.Substring("#HttpOnly_".Length);
+                else if (line.StartsWith("#", StringComparison.Ordinal)) continue;
+
+                string[] fields = line.Split('\t');
+                bool includeSubdomains, secure;
+                long expires;
+                if (fields.Length != 7 || !bool.TryParse(fields[1], out includeSubdomains)
+                    || !bool.TryParse(fields[3], out secure)
+                    || !long.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out expires)
+                    || expires > 253402300799L) continue;
+
+                string domain = fields[0].Trim().TrimStart('.');
+                if (Uri.CheckHostName(domain) != UriHostNameType.Dns) continue;
+                string path = fields[2].Length == 0 ? "/" : fields[2];
+                if (!path.StartsWith("/", StringComparison.Ordinal)) continue;
+                var record = new CookieRecord
+                {
+                    Domain = includeSubdomains ? "." + domain : domain,
+                    Path = path, Secure = secure, HttpOnly = httpOnly, ExpiresUtc = expires,
+                    Name = fields[5], Value = fields[6]
+                };
+                if (record.Name.Length > 0 && IsHeaderSafe(record)) records.Add(record);
+            }
         }
         return records;
     }

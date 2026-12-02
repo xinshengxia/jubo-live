@@ -1668,7 +1668,12 @@ internal static partial class LiveHub
         /// <summary>建窗并进入消息循环（原 ShowDialog 的最后两步）。</summary>
         internal void Run()
         {
-            form.Shown += delegate { updateChecksActive = true; PollUpdater(); };
+            form.Shown += delegate
+            {
+                form.BeginInvoke((MethodInvoker)delegate { AcknowledgeUpdateHealth(form); });
+                updateChecksActive = true;
+                PollUpdater();
+            };
             badgeTimer.Start();
             Application.Run(form);
         }

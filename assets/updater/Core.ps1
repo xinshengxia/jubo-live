@@ -19,6 +19,12 @@ function Get-UpdateChannelName {
     if($Product -eq 'cs'){return 'channel-v2.json'}
     return 'channel.json'
 }
+function Get-UpdateKeyId($rsa) {
+    $key=$rsa.ExportParameters($false)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($sha.ComputeHash([byte[]]($key.Modulus+$key.Exponent))).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose()}
+}
 function Read-SignedCatalog([string]$text) {
     if($text.Length -gt 65536){throw '签名清单过大'}
     $box=$text|ConvertFrom-Json
@@ -28,6 +34,7 @@ function Read-SignedCatalog([string]$text) {
         $keyName=if($Product -eq 'cs'){'channel-key-cs-v2.xml'}else{'channel-key.xml'}
         $rsa.FromXmlString([IO.File]::ReadAllText((Join-Path $PSScriptRoot $keyName)))
         if(!$rsa.VerifyData($bytes,'SHA256',$sig)){throw '更新清单的发布者签名无效'}
+        $keyId=Get-UpdateKeyId $rsa
     } finally {$rsa.Dispose()}
     $record=[Text.Encoding]::UTF8.GetString($bytes)|ConvertFrom-Json
     if($record.schema -ne 1 -or $record.product -cne $Product -or $record.version -notmatch '^\d{1,8}\.\d{1,8}\.\d{1,8}$'){throw '清单不属于此程序或不是正式版本'}
@@ -38,7 +45,66 @@ function Read-SignedCatalog([string]$text) {
         $a=@($record.assets|Where-Object name -ceq $n)
         if($a.Count -ne 1 -or $a[0].sha256 -notmatch '^[0-9a-f]{64}$' -or [long]$a[0].size -le 0 -or [long]$a[0].size -gt 512MB){throw '更新附件信息无效'}
     }
+    if(@($record.PSObject.Properties.Name|Where-Object {$_ -in 'sequence','issuedAt','expiresAt','keyId'}).Count){
+        if($record.keyId -cne $keyId -or [string]$record.sequence -notmatch '^[1-9]\d{0,17}$' -or
+            !$record.issuedAt -or !$record.expiresAt){throw '更新清单的新鲜度信息无效'}
+        $issued=[DateTimeOffset]$record.issuedAt
+        $expires=[DateTimeOffset]$record.expiresAt
+        if($expires -le $issued -or ($expires-$issued).TotalDays -gt 180){throw '更新清单的有效期无效'}
+    }
     return $record
+}
+function Test-CatalogFreshness($record,[DateTimeOffset]$now) {
+    return !$record.sequence -or (([DateTimeOffset]$record.issuedAt) -le $now.AddMinutes(5) -and
+        ([DateTimeOffset]$record.expiresAt) -gt $now)
+}
+function Compare-Catalog($left,$right) {
+    if([long]$left.sequence -ne [long]$right.sequence){return ([long]$left.sequence).CompareTo([long]$right.sequence)}
+    return ([version]$left.version).CompareTo([version]$right.version)
+}
+function Assert-CatalogHistory($candidate,$previous) {
+    if(!$previous){return}
+    if([version]$candidate.version -lt [version]$previous.version -or (Compare-Catalog $candidate $previous) -lt 0){
+        throw '已验证过更新的正式清单，当前清单已过时'
+    }
+    if(!$candidate.sequence -or [long]$candidate.sequence -ne [long]$previous.sequence){return}
+    if($candidate.version -cne $previous.version -or $candidate.keyId -cne $previous.keyId -or
+        ([DateTimeOffset]$candidate.issuedAt) -ne ([DateTimeOffset]$previous.issuedAt) -or
+        ([DateTimeOffset]$candidate.expiresAt) -ne ([DateTimeOffset]$previous.expiresAt)){
+        throw '更新来源发布了冲突的签名通告'
+    }
+    foreach($asset in $candidate.assets){
+        $known=@($previous.assets|Where-Object name -CEQ $asset.name)[0]
+        if($asset.sha256 -cne $known.sha256 -or [long]$asset.size -ne [long]$known.size){
+            throw '更新来源发布了冲突的签名通告'
+        }
+    }
+}
+function Save-VerifiedCatalog($record,[string]$text,[DateTimeOffset]$now,[switch]$Offline) {
+    $mutex=[Threading.Mutex]::new($false,('Local\JuboLive.Catalog.'+$Product))
+    $held=$false
+    try {
+        try{$held=$mutex.WaitOne(4000)}catch [Threading.AbandonedMutexException]{$held=$true}
+        if(!$held){throw '正在核对其他更新通告，请稍后重试'}
+        $previous=$null
+        if([IO.File]::Exists($catalogPath)){
+            try{$previous=Read-SignedCatalog ([IO.File]::ReadAllText($catalogPath))}catch{Write-Verbose 'Ignoring unreadable cached catalog'}
+        }
+        if($Offline -and (!$record -or !(Test-CatalogFreshness $record $now))){throw '离线签名通告尚未生效或已过期'}
+        if(!$Offline -and $previous){
+            if((!$record -and $previous.sequence) -or ($record -and
+                ((Compare-Catalog $record $previous) -lt 0 -or [version]$record.version -lt [version]$previous.version))){
+                if(Test-CatalogFreshness $previous $now){return $previous}
+                throw '当前更新通告已过时，暂时无法确认最新正式版本'
+            }
+        }
+        if(!$record){throw '未取得有效且未过期的更新通告，可稍后重试或选择离线更新。'}
+        Assert-CatalogHistory $record $previous
+        Write-AtomicText $catalogPath $text
+        $latest=if($Product -eq 'cs'){'latest-v2.txt'}else{'latest.txt'}
+        Write-AtomicText (Join-Path $cache $latest) $record.version
+        return $record
+    } finally{if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}
 }
 function Write-DownloadProgress([string]$path,[long]$downloaded,[long]$total) {
     try {
@@ -87,23 +153,29 @@ function Get-Catalog {
     $channel=Get-UpdateChannelName
     $urls=@("https://raw.githubusercontent.com/$repo/updates/$channel","https://gcore.jsdelivr.net/gh/$repo@updates/$channel","https://cdn.jsdelivr.net/gh/$repo@updates/$channel","https://gh-proxy.com/https://raw.githubusercontent.com/$repo/updates/$channel")
     $tmp=Join-Path $cache ([guid]::NewGuid().ToString('N')+'.catalog')
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $now=[DateTimeOffset]::UtcNow
+    $best=$null
+    $bestText=''
+    $foundVersioned=$false
     try {
         foreach($url in $urls){
+            $remaining=16-[int][Math]::Ceiling($watch.Elapsed.TotalSeconds)
+            if($remaining -lt 1){break}
             try {
-                Receive-PublicFile $url $tmp 65536 8
+                Receive-PublicFile $url $tmp 65536 ([Math]::Min(4,$remaining))
                 $text=[IO.File]::ReadAllText($tmp);$record=Read-SignedCatalog $text
             }catch{continue}
-            # An edge may still hold an older, valid catalog. Never replace a newer verified record.
-            if([IO.File]::Exists($catalogPath)){
-                try{$previous=Read-SignedCatalog ([IO.File]::ReadAllText($catalogPath))}catch{$previous=$null}
-                if($previous -and [version]$previous.version -gt [version]$record.version){return $previous}
+            if($record.sequence){$foundVersioned=$true}
+            if(!(Test-CatalogFreshness $record $now)){continue}
+            if($best -and $record.sequence -and [long]$record.sequence -eq [long]$best.sequence){Assert-CatalogHistory $record $best}
+            if(!$best -or ((Compare-Catalog $record $best) -gt 0 -and [version]$record.version -ge [version]$best.version)){
+                $best=$record
+                $bestText=$text
             }
-            Write-AtomicText $catalogPath $text
-            $latestName=if($Product -eq 'cs'){'latest-v2.txt'}else{'latest.txt'}
-            Write-AtomicText (Join-Path $cache $latestName) $record.version
-            return $record
         }
-        throw '暂时无法取得有效的发布者签名清单。可稍后重试，或导入更新包与签名清单。'
+        if($foundVersioned -and (!$best -or !$best.sequence)){$best=$null}
+        return Save-VerifiedCatalog $best $bestText $now
     } finally {if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
 }
 function Get-Package($asset,[string]$ver,[string]$path) {

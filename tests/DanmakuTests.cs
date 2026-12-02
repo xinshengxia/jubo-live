@@ -19,6 +19,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal static partial class HardeningTests
@@ -26,6 +27,65 @@ internal static partial class HardeningTests
     //
     // 这些测试**不联网**：wbi 向量是实测抓下来的固定值，解包用自己压出来的数据，
     // 参数校验走启动器 exe 的退出码。在线链路交给 `--danmaku-probe` 单独跑。
+
+    private static void TestBiliEmoticonRetry()
+    {
+        Type type = DanmakuType("BiliDanmakuClient");
+        FieldInfo room = type.GetField("_realRoomId", BindingFlags.Instance | BindingFlags.NonPublic);
+        MethodInfo refresh = type.GetMethod("RefreshRoomEmoticons", BindingFlags.Instance | BindingFlags.NonPublic);
+        object client = Activator.CreateInstance(type, new object[] { "123", null });
+        room.SetValue(client, "123");
+        const string success = "{\"code\":0,\"data\":{\"packages\":[{\"emoticons\":["
+            + "{\"emoji\":\"[测试]\",\"url\":\"https://i0.hdslb.com/fixture.png\"}]}]}}";
+        int requests = 0;
+        Func<string> transient = delegate
+        {
+            requests++;
+            return requests == 1 ? "{\"code\":-500}" : success;
+        };
+        var retry = (Task<bool>)refresh.Invoke(client, new object[] { "123", transient, new[] { 0, 0 } });
+        Check(retry.GetAwaiter().GetResult() && requests == 2, "首次暂时失败后，在不重连的同一会话重新拿到字典");
+        object dictionary = type.GetProperty("Emoticons").GetValue(client, null);
+        Check((int)dictionary.GetType().GetProperty("Count").GetValue(dictionary, null) == 1, "成功后发布完整字典快照");
+
+        requests = 0;
+        Func<string> unauthorized = delegate { requests++; return "{\"code\":-101}"; };
+        var stopped = (Task<bool>)refresh.Invoke(client, new object[] { "123", unauthorized, new[] { 0, 0 } });
+        Check(!stopped.GetAwaiter().GetResult() && requests == 1, "登录失效只提示，不在同一轮重试");
+        Check(ReferenceEquals(dictionary, type.GetProperty("Emoticons").GetValue(client, null)), "失败保留现有字典");
+
+        requests = 0;
+        Func<string> stopDuringFetch = delegate { requests++; type.GetMethod("Stop").Invoke(client, null); return success; };
+        var cancelled = (Task<bool>)refresh.Invoke(client, new object[] { "123", stopDuringFetch, new[] { 0, 0 } });
+        Check(!cancelled.GetAwaiter().GetResult() && requests == 1, "已停止时不继续请求或发布");
+    }
+
+    private static void TestBiliNetscapeCookie()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "bili-cookie-fixture-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            File.WriteAllText(path, "# Netscape HTTP Cookie File\n"
+                + "#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t4102444800\tSESSDATA\tsynthetic-active\n"
+                + ".bilibili.com\tTRUE\t/\tTRUE\t1\texpired_fixture\tsynthetic-expired\n"
+                + "www.bilibili.com\tFALSE\t/private\tFALSE\t0\tscoped_fixture\tsynthetic-scoped\n"
+                + ".fictional.invalid\tTRUE\t/\tFALSE\t0\tother_site\tsynthetic-external\n");
+            Type type = DanmakuType("BiliDanmakuClient");
+            object client = Activator.CreateInstance(type, new object[] { "123", path });
+            var jar = (CookieContainer)type.GetField("_jar", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(client);
+            var bili = jar.GetCookies(new Uri("https://api.live.bilibili.com/"));
+            Check(bili["SESSDATA"] != null && bili["SESSDATA"].HttpOnly && bili["SESSDATA"].Secure,
+                "弹幕请求使用带 #HttpOnly_ 和 Secure 标记的有效凭据");
+            Check(bili["expired_fixture"] == null, "已到期项目不进请求容器");
+            Check(jar.GetCookies(new Uri("http://api.live.bilibili.com/"))["SESSDATA"] == null, "Secure 不经明文发送");
+            Check(jar.GetCookies(new Uri("https://www.bilibili.com/private"))["scoped_fixture"] != null
+                && jar.GetCookies(new Uri("https://deep.www.bilibili.com/private"))["scoped_fixture"] == null
+                && jar.GetCookies(new Uri("https://www.bilibili.com/"))["scoped_fixture"] == null,
+                "主机专用和路径标记不扩大作用域");
+            Check(jar.GetCookies(new Uri("https://fictional.invalid/"))["other_site"] == null, "排除非 B 站域名");
+        }
+        finally { File.Delete(path); }
+    }
 
     private static Type DanmakuType(string name)
     {
@@ -87,6 +147,8 @@ internal static partial class HardeningTests
         // 需要客户端查字典，而 dmType==1 那条大表情路径管不到它。这条测试锁住：
         // 字典查表正确 + 文本确实被**换成了图片**（不是只多存了个字段）。
         TestRunner.Add("弹幕-表情", "平台表情字典查表", delegate { TestEmoticonDictionary(launcher); });
+        TestRunner.Add("弹幕-表情", "B站表情字典重试与停止", TestBiliEmoticonRetry);
+        TestRunner.Add("弹幕-协议", "B站 Netscape 凭据作用域与到期", TestBiliNetscapeCookie);
         TestRunner.Add("弹幕-表情", "虎牙表情字典", delegate { TestHuyaEmoticons(launcher); });
         TestRunner.Add("弹幕-表情", "斗鱼表情字典", delegate { TestDouyuEmoticons(launcher); });
         TestRunner.Add("弹幕-表情", "抖音表情字典", delegate { TestDouyinEmoticons(launcher); });
