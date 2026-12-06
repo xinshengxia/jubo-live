@@ -40,6 +40,7 @@ internal sealed class DanmakuOverlayForm : Form
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
     private const int WsExTopMost = 0x00000008;
+    private const int DwmwaCloaked = 14;
 
     private const int WmHotkey = 0x0312;
     private const int WmNcHitTest = 0x0084;
@@ -136,6 +137,7 @@ internal sealed class DanmakuOverlayForm : Form
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hWnd);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out uint value, int size);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hObj);
@@ -441,7 +443,7 @@ internal sealed class DanmakuOverlayForm : Form
         IntPtr foreground = GetForegroundWindow();
         if (foreground == IntPtr.Zero) return false;
         uint pid; GetWindowThreadProcessId(foreground, out pid);
-        return pid == (uint)_targetPid;
+        return pid == (uint)_targetPid && !IsDwmCloaked(foreground);
     }
     private void UpdateHotkeyOwnership()
     {
@@ -894,7 +896,8 @@ internal sealed class DanmakuOverlayForm : Form
         }
 
         // 目标窗口没了才算「跟丢」；「不在前台」只是暂时藏起来，不能当成退出信号。
-        if (!IsEligibleTargetWindow(_targetHwnd, _targetPid) || IsIconic(_targetHwnd))
+        if (!IsEligibleTargetWindow(_targetHwnd, _targetPid)
+            || (IsIconic(_targetHwnd) && !IsDwmCloaked(_targetHwnd)))
         {
             // Invalidate the submitted geometry and SC input before switching targets.
             HideOverlay();
@@ -921,7 +924,7 @@ internal sealed class DanmakuOverlayForm : Form
         _windowMissingTick = null;
         _loggedWindowMissing = false;
 
-        if (IsIconic(_targetHwnd) || _userHidden || !IsOverlayWanted())
+        if (_userHidden || IsIconic(_targetHwnd) || IsDwmCloaked(_targetHwnd) || !IsOverlayWanted())
         {
             HideOverlay();
             return;
@@ -1487,7 +1490,15 @@ internal sealed class DanmakuOverlayForm : Form
     private bool CanUseScInput()
     {
         return _overlayVisible && !_presentFailed && !_userHidden
-            && IsEligibleTargetWindow(_targetHwnd, _targetPid) && !IsIconic(_targetHwnd);
+            && IsEligibleTargetWindow(_targetHwnd, _targetPid) && !IsIconic(_targetHwnd)
+            && !IsDwmCloaked(_targetHwnd);
+    }
+
+    private static bool IsDwmCloaked(IntPtr hwnd)
+    {
+        // The Shell cloaks windows on inactive virtual desktops without clearing WS_VISIBLE.
+        uint flags;
+        return DwmGetWindowAttribute(hwnd, DwmwaCloaked, out flags, sizeof(uint)) >= 0 && flags != 0;
     }
 
     private static bool IsEligibleTargetWindow(IntPtr hwnd, int pid)
