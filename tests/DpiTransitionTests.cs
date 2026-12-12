@@ -90,7 +90,10 @@ internal static partial class HardeningTests
                 {
                     if(resized) form.ClientSize=new Size(1353,997);
                     Size original=form.ClientSize;
-                    SizeF logical=new SizeF(original.Width*96f/current,original.Height*96f/current);
+                    // The first size comes from the design dimensions. Recovering it
+                    // from already rounded physical pixels can be off by one pixel.
+                    SizeF logical=resized ? new SizeF(original.Width*96f/current,original.Height*96f/current)
+                        : new SizeF(701,503);
                     for(int round=0;round<3;round++)
                     {
                         foreach(int dpi in new[]{96,120,144,168,192,current})
