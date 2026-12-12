@@ -777,7 +777,9 @@ internal sealed class ModernInput : Panel, IDpiScaled
         set { drawBorder = value; Invalidate(); }
     }
 
-    public ModernInput(bool multiline)
+    public ModernInput(bool multiline) : this(multiline, null) { }
+
+    internal ModernInput(bool multiline, TextBox inner)
     {
         DpiLayout.SetDesignFont(this, ModernTheme.UiFont);
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
@@ -786,7 +788,7 @@ internal sealed class ModernInput : Panel, IDpiScaled
         BackColor = ModernTheme.Card;
         Padding = new Padding(8, multiline ? 6 : 0, 8, multiline ? 6 : 0);
 
-        Inner = new TextBox();
+        Inner = inner ?? new TextBox();
         StyleInner();
         Inner.Multiline = multiline;
         if (multiline)

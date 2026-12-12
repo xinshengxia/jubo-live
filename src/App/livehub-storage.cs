@@ -125,10 +125,10 @@ internal static partial class LiveHub
         if (value == null) return null;
         string room = value.Trim();
         string platform = selectedPlatform;
-        if (room.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        if (room.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || room.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
         {
             Uri uri;
-            if (!Uri.TryCreate(room, UriKind.Absolute, out uri) || uri.Scheme != "https") return null;
+            if (!Uri.TryCreate(room, UriKind.Absolute, out uri) || !uri.IsDefaultPort || uri.UserInfo.Length != 0) return null;
             string host = uri.Host.ToLowerInvariant();
             if (host == "live.bilibili.com") platform = "bili";
             else if (host == "www.huya.com" || host == "huya.com") platform = "huya";
@@ -137,7 +137,7 @@ internal static partial class LiveHub
             else return null;
             string[] parts = uri.AbsolutePath.Trim('/').Split('/');
             room = parts[0];
-            if (platform == "bili" && room == "blanc") room = parts.Length > 1 ? parts[1] : "";
+            if (platform == "bili" && (room == "blanc" || room == "h5")) room = parts.Length > 1 ? parts[1] : "";
         }
         else
         {

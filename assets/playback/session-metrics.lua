@@ -65,6 +65,27 @@ mp.register_event("end-file", function(event)
     sample()
 end)
 mp.add_periodic_timer(1, sample)
+-- The launcher only writes this file when the Windows playback endpoint changes.
+local route_sequence = 0
+local function follow_default_audio_device()
+    local f = io.open(state .. ".audio-route", "rb")
+    if not f then return end
+    local owner, sequence = (f:read(64) or ""):match("^(%d+) (%d+)\n$")
+    f:close()
+    sequence = tonumber(sequence)
+    if tonumber(owner) ~= pid or not sequence or sequence <= route_sequence then return end
+    if not loaded or mp.get_property_native("idle-active") then return end
+    route_sequence = sequence
+    if mp.get_property("current-ao") ~= "openal" then return end
+    local device = mp.get_property("audio-device")
+    -- Both names select the default. Changing the option recreates only the AO.
+    if device == "auto" then
+        mp.set_property("audio-device", "")
+    elseif device == "" then
+        mp.set_property("audio-device", "auto")
+    end
+end
+mp.add_periodic_timer(0.5, follow_default_audio_device)
 mp.register_event("shutdown", function()
     os.remove(state .. ".metrics0")
     os.remove(state .. ".metrics1")

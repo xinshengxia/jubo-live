@@ -12,9 +12,10 @@ internal static partial class LiveHub
     {
         private bool updateChecksActive, updateClosing;
         private DateTime nextAutoCheck;
-        private string updateTicket, announcedVersion;
+        private string updateTicket;
+        private Version availableUpdate;
         private Process updateWorker;
-        private bool installingUpdate, onlineInstall, newerVersion;
+        private bool installingUpdate, onlineInstall;
         private Label updateResult;
         private ProgressBar updateDownload;
         private Timer updateDownloadTimer;
@@ -69,7 +70,7 @@ internal static partial class LiveHub
                 } catch (Exception ex) { auto.Checked = !File.Exists(Path.Combine(UpdateCache, "auto-off")); updateResult.Text = "无法保存设置：" + ex.Message; }
             };
             checkAgain = WorkbenchButton("updateCheck", "重新检查", delegate { RunUpdate(false); });
-            installUpdate = WorkbenchButton("updateInstall", "更新", delegate { RunUpdate(true); });
+            installUpdate = WorkbenchButton("updateInstall", "更新", InstallAvailableUpdate);
             localUpdate = WorkbenchButton("updateOffline", "从本地安装…", PickUpdatePackage);
             var offlineTitle = WorkbenchLabel("offlineTitle", "离线安装包", false);
             WorkbenchFont(offlineTitle, 15, System.Drawing.FontStyle.Bold);
@@ -123,16 +124,29 @@ internal static partial class LiveHub
         {
             checkAgain.Enabled = updateWorker == null;
             installUpdate.Visible = !installingUpdate;
-            installUpdate.Enabled = newerVersion && updateWorker == null;
+            installUpdate.Enabled = availableUpdate != null && updateWorker == null;
             cancelUpdate.Visible = installingUpdate;
             cancelUpdate.Enabled = installingUpdate;
             localUpdate.Enabled = !installingUpdate;
+            getUpdate.Text = availableUpdate == null ? "检查更新" : "更新到 " + availableUpdate.ToString(3);
         }
 
-        private void CheckForUpdates()
+        private void OpenUpdatesFromSidebar()
         {
             SelectWorkbenchPage("updates");
-            if (updateWorker == null) RunUpdate(false);
+            if (updateWorker != null) return;
+            if (availableUpdate == null) {
+                RunUpdate(false);
+                return;
+            }
+            if (MessageBox.Show(form, "已发现正式版 " + availableUpdate.ToString(3) + "。现在下载并安装更新？",
+                "确认更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                InstallAvailableUpdate();
+        }
+
+        private void InstallAvailableUpdate()
+        {
+            if (availableUpdate != null) RunUpdate(true);
         }
 
         private void PickUpdatePackage()
@@ -150,7 +164,6 @@ internal static partial class LiveHub
         {
             if (installingUpdate || (updateWorker != null && zip.Length == 0)) return;
             if (updateWorker != null) { updateWorker.Dispose(); updateWorker = null; }
-            newerVersion = false;
             onlineInstall = false;
             ClearDownloadProgress();
             updateTicket = Guid.NewGuid().ToString("N");
@@ -223,8 +236,9 @@ internal static partial class LiveHub
             if (!finished) return;
             string verified = Path.Combine(UpdateRequest, "version.txt");
             Version version;
-            newerVersion = !installingUpdate && updateWorker.ExitCode == 0 && File.Exists(verified)
-                && Version.TryParse(File.ReadAllText(verified).Trim(), out version) && version > CurrentVersion;
+            if (!installingUpdate && updateWorker.ExitCode == 0 && File.Exists(verified)
+                && Version.TryParse(File.ReadAllText(verified).Trim(), out version) && version.Build >= 0)
+                availableUpdate = version > CurrentVersion ? version : null;
             if (!File.Exists(progress)) updateResult.Text = "更新任务已停止。请重新检查。";
             updateWorker.Dispose(); updateWorker = null; installingUpdate = false; onlineInstall = false;
             updateDownloadTimer.Stop();
@@ -245,11 +259,13 @@ internal static partial class LiveHub
                 }
                 string latest = Path.Combine(UpdateCache,"latest-v2.txt");
                 Version version;
-                if (File.Exists(latest) && new FileInfo(latest).Length < 32 && Version.TryParse(File.ReadAllText(latest).Trim(), out version)
-                    && version > CurrentVersion && announcedVersion != version.ToString() && currentLaunch == null)
+                if (!installingUpdate && File.Exists(latest) && new FileInfo(latest).Length < 32 && Version.TryParse(File.ReadAllText(latest).Trim(), out version)
+                    && version.Build >= 0 && version > CurrentVersion && (availableUpdate == null || version > availableUpdate))
                 {
-                    announcedVersion = version.ToString(); getUpdate.Text = "更新 " + announcedVersion;
-                    status.Text = "发现新版 " + announcedVersion + "，可点主界面左下角的按钮更新。";
+                    availableUpdate = version;
+                    SyncUpdateButtons();
+                    if (currentLaunch == null)
+                        status.Text = "发现新版 " + version.ToString(3) + "，可点主界面左下角的按钮更新。";
                 }
                 if (!installingUpdate || !form.Enabled || currentLaunch != null || closingSession) return;
                 string request = Path.Combine(UpdateCache,"requests",updateTicket);

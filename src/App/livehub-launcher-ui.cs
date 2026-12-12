@@ -117,7 +117,7 @@ internal static partial class LiveHub
         internal string[] platforms = { "bili", "huya", "douyu", "douyin" };
         internal int buttonX = 18;
         internal Label inputLabel = new ModernLabel();
-        internal ModernInput input = new ModernInput(false);
+        internal ModernInput input = new ModernInput(false, new RoomInputTextBox());
         internal Button inputHelp = new ModernButton();
         internal Label status = new ModernLabel();
         internal Label qualityLabel = new ModernLabel();
@@ -712,14 +712,19 @@ internal static partial class LiveHub
         status.TextChanged += delegate { if (workbenchReady) RefreshWorkbenchStatusLayout(); else Layout(); };
         input.TextChanged += delegate
         {
+            playbackInputRevision++;
+            CancelFavoriteShare();
             previewToken++;
             previewTimer.Stop();
-            if (Parse(input.Text, platform) != null) previewTimer.Start();
+            bool share = FavoriteShareLink(input.Text) != null;
+            if (!share && Parse(input.Text, platform) != null) previewTimer.Start();
+            openMpv.Text = share ? "解析分享（回车）" : "用 mpv 打开（回车）";
         };
 
 
         cancelLaunch.Click += delegate
         {
+            CancelFavoriteShare();
             if (currentLaunch != null)
             {
                 currentLaunch.Cancel();
@@ -748,9 +753,11 @@ internal static partial class LiveHub
 
         lookup.Click += delegate { ShowLookup(form, SaveFavoriteFromLookup); };
 
-        addFav.Click += async delegate
+        addFav.Click += delegate
         {
             if (favoritesTransferBusy) return;
+            string share = FavoriteShareLink(input.Text);
+            if (share != null) { OpenFavoriteShare(share); return; }
             Target target = Parse(input.Text, platform);
             if (target == null)
             {
@@ -758,7 +765,30 @@ internal static partial class LiveHub
                 status.Text = "请先输入有效房间号";
                 return;
             }
-            string suggestion = NameForHistory(target, favorites);
+            AddFavorite(target, NameForHistory(target, favorites));
+        };
+
+        delFav.Click += delegate { DeleteFavorite(favoritesBrowser.SelectedRoomKey); };
+
+        importFav.Click += delegate { ImportFavoritesFromFile(); };
+        exportFav.Click += delegate { ExportFavoritesToFile(); };
+
+        form.FormClosing += delegate
+        {
+            watchTimer.Stop();
+            previewTimer.Stop();
+            badgeTimer.Stop();
+            CancelFavoriteShare();
+            if (currentLaunch != null) currentLaunch.Cancel();
+        };
+
+        form.AcceptButton = openMpv;
+        form.Shown += delegate { input.Focus(); if (Application.MessageLoop) foreach (string p in platforms) LoginHealth.RequestCheck(p, false); };
+        }
+
+        private async void AddFavorite(Target target, string suggestion)
+        {
+            if (favoritesTransferBusy) return;
             if (suggestion == null || suggestion.Length == 0) suggestion = target.Room;
             string name = Microsoft.VisualBasic.Interaction.InputBox(
                 "给这个" + PlatformName(target.Platform) + "房间起个收藏名：", "加入收藏", suggestion).Trim();
@@ -778,23 +808,6 @@ internal static partial class LiveHub
             next.Add(new KeyValuePair<string, string>(name, value));
             MarkFavoriteChanged(next, value);
             await CommitFavorites(next, "收藏", "已收藏 " + name);
-        };
-
-        delFav.Click += delegate { DeleteFavorite(favoritesBrowser.SelectedRoomKey); };
-
-        importFav.Click += delegate { ImportFavoritesFromFile(); };
-        exportFav.Click += delegate { ExportFavoritesToFile(); };
-
-        form.FormClosing += delegate
-        {
-            watchTimer.Stop();
-            previewTimer.Stop();
-            badgeTimer.Stop();
-            if (currentLaunch != null) currentLaunch.Cancel();
-        };
-
-        form.AcceptButton = openMpv;
-        form.Shown += delegate { input.Focus(); if (Application.MessageLoop) foreach (string p in platforms) LoginHealth.RequestCheck(p, false); };
         }
 
         // ---------------- 收藏批量导入 / 导出（1.1.4） ----------------
@@ -1372,6 +1385,19 @@ internal static partial class LiveHub
         internal async void PickPlayerProgram()
         {
             string tool = Convert.ToString(playerBox.SelectedItem).ToLowerInvariant();
+            await SelectPlayerProgram(tool);
+        }
+
+        private async Task<bool> SelectPlayerProgram(string tool)
+        {
+            if (pickingPlaybackTool) return false;
+            pickingPlaybackTool = true;
+            try { return await PickAndSavePlayer(tool); }
+            finally { pickingPlaybackTool = false; }
+        }
+
+        private async Task<bool> PickAndSavePlayer(string tool)
+        {
             using (OpenFileDialog picker = new OpenFileDialog())
             {
                 string name = ToolExecutableName(tool);
@@ -1382,7 +1408,7 @@ internal static partial class LiveHub
                 string current = LiveHub.CurrentToolPath(tool);
                 try { if (!string.IsNullOrEmpty(current) && File.Exists(current)) picker.InitialDirectory = Path.GetDirectoryName(current); }
                 catch (Exception ex) { Diagnostics.Report("播放器对话框初始目录", ex); }
-                if (picker.ShowDialog(form) != DialogResult.OK) return;
+                if (picker.ShowDialog(form) != DialogResult.OK) return false;
                 string error;
                 string path;
                 pickPlayer.Enabled = false;
@@ -1395,20 +1421,21 @@ internal static partial class LiveHub
                         string failure;
                         return SaveToolPath(tool, path, out failure) ? null : failure ?? "未知原因";
                     });
-                    if (form.IsDisposed) return;
+                    if (form.IsDisposed) return false;
                 }
-                catch (Exception ex) { if (!form.IsDisposed) { status.ForeColor = ModernTheme.Danger; status.Text = ex.Message; } return; }
+                catch (Exception ex) { if (!form.IsDisposed) { status.ForeColor = ModernTheme.Danger; status.Text = ex.Message; } return false; }
                 finally { if (!form.IsDisposed) pickPlayer.Enabled = true; }
                 if (error != null)
                 {
                     status.ForeColor = ModernTheme.Danger;
                     status.Text = "播放器路径没能保存：" + (error ?? "未知原因");
-                    return;
+                    return false;
                 }
                 LiveHub.ApplyToolPath(tool, path);
                 status.ForeColor = ModernTheme.AccentText;
                 status.Text = "已记住 " + name + " 的路径：" + path;
                 RefreshPlayerRow();
+                return true;
             }
         }
 
@@ -1522,20 +1549,42 @@ internal static partial class LiveHub
             UpdateSessionActions();
         }
 
-        internal void Launch(string player)
+        internal async void Launch(string player)
         {
-            if (currentLaunch != null || closingSession) return;
+            if (currentLaunch != null || closingSession || pickingPlaybackTool || favoriteShareRequest != null) return;
+            string share = workbenchPage == "favorites" ? FavoriteShareLink(input.Text) : null;
+            if (share != null) { OpenFavoriteShare(share); return; }
             Target target = Parse(input.Text, platform);
             if (target == null)
             {
                 status.ForeColor = ModernTheme.Danger;
-                status.Text = "房间号或链接无效";
+                status.Text = "请输入房间号、官方直播链接或 B 站 / 抖音分享文案。";
                 return;
             }
             target.SessionId = Guid.NewGuid().ToString("N");
             target.Quality = qualityBox.SelectedIndex == 2 ? "smooth" : qualityBox.SelectedIndex == 1 ? "high" : "best";
             target.BufferMode = bufferBox.SelectedIndex == 1 ? "low" : "stable";
             target.DanmakuMode = danmakuBox.SelectedIndex == 1 ? "on" : danmakuBox.SelectedIndex == 2 ? "off" : "auto";
+            if (!PlayerFileLooksValid(CurrentToolPath(player)))
+            {
+                status.ForeColor = ModernTheme.TextSecondary;
+                string prompt = "请选择 " + ToolExecutableName(player) + "，选好后继续播放 " + PlatformName(target.Platform) + " " + target.Room + "。";
+                status.Text = prompt;
+                int revision = playbackInputRevision;
+                bool selected = await SelectPlayerProgram(player);
+                if (form.IsDisposed || currentLaunch != null || closingSession) return;
+                if (!selected)
+                {
+                    if (status.Text == prompt) status.Text = "已取消选择播放器，可再次点击播放。";
+                    return;
+                }
+                if (revision != playbackInputRevision) return;
+            }
+            LaunchTarget(target, player);
+        }
+
+        private void LaunchTarget(Target target, string player)
+        {
             previewToken++;
             CancellationTokenSource request = new CancellationTokenSource();
             request.CancelAfter(TimeSpan.FromSeconds(60));

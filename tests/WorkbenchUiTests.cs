@@ -17,6 +17,8 @@ internal static partial class HardeningTests
     private static void RegisterWorkbenchUiCases()
     {
         TestRunner.Add("工作台", "侧栏逐页切换且播放栏只属于收藏", TestWorkbenchNavigation);
+        TestRunner.Add("工作台", "更新侧栏与页面同步且不会启动重复任务", TestWorkbenchUpdateSidebar);
+        TestRunner.Add("工作台", "收藏页识别分享文案并限制短链跳转", TestWorkbenchFavoriteShare);
         TestRunner.Add("工作台", "完整快捷选项与最近双播放器入口", TestWorkbenchControls);
         TestRunner.Add("工作台", "账号与本地数据职责分离且构建信息可见", TestWorkbenchDataOwnership);
         TestRunner.Add("工作台", "最近打开取最新会话且同房间旧会话不重复", TestWorkbenchLatestSessionCard);
@@ -29,6 +31,64 @@ internal static partial class HardeningTests
         TestRunner.Add("交互连续性", "头像缓存落盘且再次选中只在变化时替换", TestWorkbenchAvatarCacheRefresh);
         TestRunner.Add("交互连续性", "状态与切页刷新后选中和五个设置不闪变", TestWorkbenchSelectionStability);
         TestRunner.Add("交互连续性", "相同配置重复进入设置页不重写控件", TestWorkbenchSettingsReloadIdempotent);
+    }
+
+    private static void TestWorkbenchFavoriteShare()
+    {
+        Check(Call("FavoriteShareLink", "https://live.bilibili.com/7777") == null, "完整房间地址保留直接播放");
+        string copy = "https://live.bilibili.com/h5/7777?share=1\n打开哔哩哔哩";
+        string link = (string)Call("FavoriteShareLink", copy);
+        Check(link == "https://live.bilibili.com/h5/7777?share=1", "地址在整段文案开头也需要确认");
+        var share = new Uri("https://b23.tv/Synthetic");
+        Func<Uri, CancellationToken, string> redirect = (uri, token) => "https://live.bilibili.com/7777";
+        object target = Call("ResolveBiliShare", share, redirect, CancellationToken.None);
+        Check((string)LookupGet(target, "Room") == "7777", "B站短链解析为数字直播间");
+        int requests = 0;
+        redirect = (uri, token) => { requests++; return "https://example.invalid/7777"; };
+        try { Call("ResolveBiliShare", share, redirect, CancellationToken.None); }
+        catch (TargetInvocationException) { }
+        Check(requests == 1, "越过短链域名时停止发送请求");
+        Check(Call("FavoriteShareLink", "打不开 https://outside.invalid/b23.tv/ABC") == null, "第三方地址中的短链字样不会解析");
+
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            Control input = WorkbenchField(form, "input");
+            Control play = WorkbenchField(form, "openMpv");
+            input.Text = copy;
+            Check(play.Text == "解析分享（回车）", "收藏页粘贴分享后主按钮显示解析");
+            input.Text = "bili:7777";
+            Check(play.Text == "用 mpv 打开（回车）", "改回房间号恢复常规播放");
+        });
+    }
+
+    private static void TestWorkbenchUpdateSidebar()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            Control sidebar = WorkbenchFind(form, "workbenchCheckAppUpdate");
+            Control install = WorkbenchFind(form, "updateInstall");
+            Check(sidebar.Text == "检查更新" && !install.Enabled, "未发现新版时仅提供检查入口");
+
+            Type ui = form.Tag.GetType();
+            ui.GetField("availableUpdate", ReviewInstance).SetValue(form.Tag, new Version(99, 1, 2));
+            MethodInfo sync = ui.GetMethod("SyncUpdateButtons", ReviewInstance);
+            sync.Invoke(form.Tag, null);
+            Check(sidebar.Text == "更新到 99.1.2" && install.Enabled, "新版号和页面的更新操作同时可用");
+
+            FieldInfo worker = ui.GetField("updateWorker", ReviewInstance);
+            using (var busy = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                worker.SetValue(form.Tag, busy);
+                try
+                {
+                    sync.Invoke(form.Tag, null);
+                    typeof(Control).GetMethod("OnClick", ReviewInstance).Invoke(sidebar, new object[] { EventArgs.Empty });
+                    Check(WorkbenchActive(WorkbenchFind(form, "workbenchPage_updates")), "已有任务时侧栏仍可进入更新页查看状态");
+                    Check(!install.Enabled && ReferenceEquals(busy, worker.GetValue(form.Tag)), "已有任务时不会重复启动检查或更新");
+                }
+                finally { worker.SetValue(form.Tag, null); }
+            }
+        });
     }
 
     private static string WorkbenchProbePathArguments(string directory)

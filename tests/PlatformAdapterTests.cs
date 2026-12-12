@@ -149,6 +149,9 @@ internal static partial class HardeningTests
         Check(Call("Parse", "bili:abc", "bili") == null, "Parse：B站 房间号必须是数字（适配器规则）");
         Check(Call("Parse", "douyin:abc", "bili") == null, "Parse：抖音 房间号必须是数字（适配器规则）");
         Check(Call("Parse", "huya:a16789", "bili") != null, "Parse：虎牙 短号 a16789 合法");
+        object mobileBili = Call("Parse", "http://live.bilibili.com/h5/7777?from=share", "douyin");
+        Check(mobileBili != null && (string)LookupGet(mobileBili, "Url") == "https://live.bilibili.com/7777", "Parse：B站 H5 分享链接归一为 HTTPS 房间地址");
+        Check(Call("Parse", "https://live.bilibili.com/h5", "bili") == null, "Parse：缺少 H5 房间号时提示无效");
 
         // ---- ④ 真实启动计划里的 NeedsRelay 必须与表一致 ----
         TestPlatformAdapterPlanConsistency(adapterType, byId);

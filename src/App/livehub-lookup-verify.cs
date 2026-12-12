@@ -27,7 +27,7 @@ internal static partial class LiveHub
         {
             platform = null; if (!Basic(uri)) return false;
             string host = uri.Host.ToLowerInvariant();
-            if (host == "live.bilibili.com" && Regex.IsMatch(uri.AbsolutePath, @"^/(?:blanc/)?[0-9]{1,24}/?$")) platform = "bili";
+            if (host == "live.bilibili.com" && Regex.IsMatch(uri.AbsolutePath, @"^/(?:(?:blanc|h5)/)?[0-9]{1,24}/?$")) platform = "bili";
             else if ((host == "huya.com" || host == "www.huya.com") && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "huya";
             else if ((host == "douyu.com" || host == "www.douyu.com" || host == "m.douyu.com") && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "douyu";
             else if (host == "live.douyin.com" && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "douyin";
@@ -538,6 +538,10 @@ internal static partial class LiveHub
         }
         internal LookupCandidate ShareCore(string share, CancellationToken token)
         {
+            return ShareRoomCore(share, token, true);
+        }
+        internal LookupCandidate ShareRoomCore(string share, CancellationToken token, bool verifyDirect)
+        {
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 deadline.CancelAfter(5000);
@@ -547,7 +551,10 @@ internal static partial class LiveHub
                     for (int hop = 0; hop < 4; hop++)
                     {
                         deadline.Token.ThrowIfCancellationRequested(); Uri uri;
-                        if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || !LookupUrls.PlatformRequest(uri)) throw new LookupFailure("url", "分享跳转地址不合法。");
+                        if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || !LookupUrls.Basic(uri)
+                            || (uri.Host != "v.douyin.com" && uri.Host != "v.iesdouyin.com" && uri.Host != "www.douyin.com"
+                                && uri.Host != "live.douyin.com" && uri.Host != "www.iesdouyin.com" && uri.Host != "webcast.amemv.com"))
+                            throw new LookupFailure("url", "分享跳转地址不属于抖音。");
                         Match room = Regex.Match(uri.AbsolutePath, @"^/(?:reflow|room)/([0-9]{6,24})/?$");
                         string internalId = room.Success ? room.Groups[1].Value : Query(uri, "room_id");
                         string sec = Query(uri, "sec_user_id");
@@ -563,6 +570,7 @@ internal static partial class LiveHub
                         }
                         if (candidate != null)
                         {
+                            if (candidate.direct_input && !verifyDirect) return candidate;
                             LookupCandidate verified = Verify(candidate, deadline.Token);
                             if (verified.verification != "verified") throw new LookupFailure("blocked", verified.verification_note);
                             verified.sources.Add(new LookupSource { url = share, title = "抖音分享 HTTP 跳转与房间核验", retrieved_at = DateTime.UtcNow.ToString("o") });

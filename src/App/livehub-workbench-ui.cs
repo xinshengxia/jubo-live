@@ -146,7 +146,7 @@ internal static partial class LiveHub
                 workbenchBrand = WorkbenchLabel("workbenchBrand", "看直播", false); WorkbenchFont(workbenchBrand, 19, FontStyle.Bold);
                 workbenchWatchGroup = WorkbenchLabel("workbenchWatchGroup", "观看", true);
                 workbenchSettingsGroup = WorkbenchLabel("workbenchSettingsGroup", "设置与账号", true);
-                getUpdate = WorkbenchButton("workbenchCheckAppUpdate", "检查更新", CheckForUpdates);
+                getUpdate = WorkbenchButton("workbenchCheckAppUpdate", "检查更新", OpenUpdatesFromSidebar);
                 getUpdate.Style = ModernButton.Kind.Secondary;
                 getUpdate.ShowUpdateIcon = true;
                 WorkbenchFont(getUpdate, 12, FontStyle.Regular);
@@ -262,7 +262,7 @@ internal static partial class LiveHub
             foreach (Control child in new Control[] { input, inputHelp, openMpv, openPot, cancelLaunch,
                 qualityLabel, qualityBox, bufferLabel, bufferBox, danmakuLabel, danmakuBox,
                 scLabel, scBox, enhanceLabel, enhanceBox, danmakuSettings }) child.Parent = workbenchLaunch;
-            input.Inner.AccessibleName = "房间号或直播链接";
+            input.Inner.AccessibleName = "房间号、直播链接或分享文案";
             foreach (var pair in platformButtons) pair.Value.AccessibleName = "直播平台 " + PlatformName(pair.Key);
             workbenchLaunchHint = WorkbenchLabel("workbenchLaunchHint", "画质、缓冲、弹幕用于本次播放；SC 与画质增强保存为偏好。", true);
             WorkbenchFont(workbenchLaunchHint, 11, FontStyle.Regular);
@@ -556,6 +556,8 @@ internal static partial class LiveHub
         {
             if (!workbenchPages.ContainsKey(key)) return;
             if (workbenchPage != key) badgeGeneration++;
+            if (key != workbenchPage) playbackInputRevision++;
+            if (key != "favorites") CancelFavoriteShare();
             workbenchPage = key;
             foreach (KeyValuePair<string, Panel> pair in workbenchPages) pair.Value.Visible = pair.Key == key;
             foreach (KeyValuePair<string, WorkbenchNavigationButton> pair in workbenchNavigation) pair.Value.Selected = pair.Key == key;
