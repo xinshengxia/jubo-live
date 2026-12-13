@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -47,7 +47,14 @@ internal static partial class LiveHub
                 using (Image image = Image.FromStream(stream, true, true))
                 {
                     if (image.Width > 2048 || image.Height > 2048) return null;
-                    return new Bitmap(image, 48, 48);
+                    var result = new Bitmap(96, 96);
+                    try
+                    {
+                        using (Graphics g = Graphics.FromImage(result))
+                            PaintThumbnail(g, image, new Rectangle(0, 0, 96, 96));
+                        return result;
+                    }
+                    catch { result.Dispose(); throw; }
                 }
             }
             catch (Exception) { return null; }
@@ -150,12 +157,28 @@ internal static partial class LiveHub
                 }
             });
         }
+        private static void PaintThumbnail(Graphics graphics, Image image, Rectangle bounds)
+        {
+            var save = graphics.Save();
+            try
+            {
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                using (var attrs = new System.Drawing.Imaging.ImageAttributes())
+                {
+                    attrs.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                    graphics.DrawImage(image, bounds, 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, attrs);
+                }
+            }
+            finally { graphics.Restore(save); }
+        }
+
         internal bool Draw(Graphics graphics, string url, Rectangle bounds)
         {
             lock (images) {
                 Bitmap bitmap;
                 if (disposed || url == null || !images.TryGetValue(url, out bitmap)) return false;
-                graphics.DrawImage(bitmap, bounds); recency.Remove(url); recency.AddLast(url); return true;
+                PaintThumbnail(graphics, bitmap, bounds); recency.Remove(url); recency.AddLast(url); return true;
             }
         }
         private static byte[] Http(string url, CancellationToken token)

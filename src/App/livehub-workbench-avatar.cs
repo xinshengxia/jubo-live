@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 internal static partial class LiveHub
 {
-    // Avatars are presentation-only. The resolved URL and the bounded 48px PNG
+    // Avatars are presentation-only. The resolved URL and the bounded 96px PNG
     // live under runtime\ so a restart paints the known faces immediately; only
     // selecting a room again re-checks the platform account, and an unchanged
     // URL leaves the cached image untouched.
@@ -308,7 +308,7 @@ internal static partial class LiveHub
 
         private string ImagePath(string key)
         {
-            return imageDir == null ? null : Path.Combine(imageDir, Regex.Replace(key, "[^A-Za-z0-9._-]", "_") + ".png");
+            return imageDir == null ? null : Path.Combine(imageDir, Regex.Replace(key, "[^A-Za-z0-9._-]", "_") + ".96.png");
         }
 
         private byte[] ReadPng(string key)

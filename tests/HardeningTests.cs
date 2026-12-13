@@ -1024,6 +1024,23 @@ internal static partial class HardeningTests
         TestRunner.Add("解析", "抖音房间页解析", delegate { TestDouyinParse(); });
         TestRunner.Add("中转", "FLV 预头跳过", delegate { TestPreamble(); });
         TestRunner.Add("中转", "不完整 tag 丢弃", delegate { TestIncompleteTagDiscard(); });
+        TestRunner.Add("弹幕", "醒目留言上下区没有透底或双涂接缝", delegate
+        {
+            var draw = hub.Assembly.GetType("DanmakuRenderer",true).GetMethod("DrawScSurface", Flags);
+            foreach (float scale in new float[]{1f,1.25f,1.5f,2f})
+            using (var image = new Bitmap(512, 256))
+            using (var graphics = Graphics.FromImage(image))
+            {
+                var rect = new RectangleF(5, 5, 220*scale, 96*scale);
+                draw.Invoke(null,new object[]{graphics,rect,50*scale,scale,
+                    Color.FromArgb(160,240,240,240),Color.FromArgb(160,50,90,130)});
+                int seam=(int)(5+50*scale);
+                foreach(int x in new int[]{9,100,(int)rect.Right-5})
+                    for(int y=seam-3;y<=seam+3;y++)
+                        Check(Math.Abs(image.GetPixel(x,y).A-160)<=1,"接缝保持单层透明度");
+                Check(image.GetPixel(100,20).R>210 && image.GetPixel(100,seam+10).R<80,"上下分区颜色");
+            }
+        });
         TestRunner.Add("播放器", "预取消不启动下载", delegate
         {
             try { Call("FetchVerifiedMpv", new CancellationToken(true), null); }

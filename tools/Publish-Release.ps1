@@ -287,6 +287,12 @@ try {
             Copy-Item -LiteralPath $publicDocument -Destination (Join-Path $staging $document) -Force
         }
     }
+    # Keep updater-compatible top-level names and include only this version.
+    $note = Join-Path $staging "docs/release-notes-$releaseVersion.md"
+    $help = Join-Path $staging '使用说明.md'
+    if (!(Test-Path -LiteralPath $note -PathType Leaf)) { throw "Missing release note for $releaseVersion" }
+    [IO.File]::AppendAllText($help, [Environment]::NewLine + [Environment]::NewLine + [IO.File]::ReadAllText($note), [Text.UTF8Encoding]::new($false))
+    $overlayHashes['使用说明.md'] = (Get-Sha256 $help).ToLowerInvariant()
     Copy-Item -LiteralPath $validationExe -Destination $exePath -Force
     Copy-Item -LiteralPath ($validationExe + '.config') -Destination ($exePath + '.config') -Force
     if ((Get-FileHash -LiteralPath ($exePath + '.config')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $staging 'app.config')).Hash) {

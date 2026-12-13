@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -628,7 +628,25 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         using (Pen border = new Pen(chosen ? ModernTheme.SelectionBorder : hoverItem == index ? ModernTheme.BorderHover : ModernTheme.Border,
             borderWidth))
         {
-            g.FillPath(fill, path);
+            if (cards && cardBox.Height > Px(CardCover) && cardBox.Width > 1)
+            {
+                Color accent = item.Accent.A == 0 ? ModernTheme.Accent : item.Accent;
+                Color tone = chosen ? ModernTheme.SelectionSoft : ModernTheme.Card;
+                float split = (float)Px(CardCover) / cardBox.Height;
+                // Fill and stroke the exact same path. Region clipping cuts
+                // un-antialiased steps out of both top corners.
+                using (var gradient = new LinearGradientBrush(cardBox, accent, tone, 90f))
+                {
+                    gradient.WrapMode = WrapMode.TileFlipXY;
+                    gradient.InterpolationColors = new ColorBlend {
+                        Colors = new[] { WorkbenchPalette.Blend(accent, tone, .55f),
+                            WorkbenchPalette.Blend(accent, tone, .88f), tone, tone },
+                        Positions = new[] { 0f, split, Math.Min(.99999f,split + .00001f), 1f }
+                    };
+                    g.FillPath(gradient, path);
+                }
+            }
+            else g.FillPath(fill, path);
             g.DrawPath(border, path);
         }
         int inner = Px(12);
@@ -636,24 +654,6 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         Rectangle pot = layout.PotPlayer; pot.Offset(scroll);
         if (cards)
         {
-            Color accent = item.Accent.A == 0 ? ModernTheme.Accent : item.Accent;
-            // 选中卡的封面渐变也垫到浅琥珀底上，避免顶部亮块和卡片底色突然断层。
-            Color cardTone = chosen ? ModernTheme.SelectionSoft : ModernTheme.Card;
-            int coverHeight = Px(CardCover);
-            Rectangle cover = new Rectangle(box.Left + Px(1), box.Top + Px(1), Math.Max(0, box.Width - Px(2)), coverHeight);
-            using (GraphicsPath clip = ModernTheme.RoundRect(cardBox, Px(11)))
-            {
-                GraphicsState saved = g.Save();
-                try
-                {
-                    g.SetClip(clip, CombineMode.Intersect);
-                    using (LinearGradientBrush gradient = new LinearGradientBrush(cover,
-                        WorkbenchPalette.Blend(accent, cardTone, .55f),
-                        WorkbenchPalette.Blend(accent, cardTone, .88f), 22f))
-                        g.FillRectangle(gradient, cover);
-                }
-                finally { g.Restore(saved); }
-            }
             DrawAvatar(g, item, new Rectangle(box.Left + Px(14), box.Top + Px(14), Px(36), Px(36)));
             DrawStatePill(g, item, box, inner);
             if (chosen) DrawChosenBadge(g, box, inner);
@@ -667,7 +667,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             // 选中时「选择」丸也换成亮橙底 + 深棕字，和卡片描边/角标同色系。
             TextRenderer.DrawText(g, "选择", smallFont, choose, chosen ? ModernTheme.SelectionText : ModernTheme.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            int bodyTop = box.Top + coverHeight;
+            int bodyTop = box.Top + Px(CardCover);
             DrawText(g, item.Name, boldFont, new Rectangle(box.Left + inner, bodyTop + Px(8), Math.Max(0, box.Width - inner * 2), Px(20)), ModernTheme.Text);
             DrawText(g, item.Meta, smallFont, new Rectangle(box.Left + inner, bodyTop + Px(29), Math.Max(0, box.Width - inner * 2), Px(17)), ModernTheme.TextSecondary);
         }

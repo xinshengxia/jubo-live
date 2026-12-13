@@ -1,4 +1,4 @@
-// --------------------------------------------------------------------------------------------
+﻿// --------------------------------------------------------------------------------------------
 // 2026-09-25：单文件约束解除后本文件**独立参与编译**，所以自带 using。
 // （在此之前这些模块是被生成器拼进 live-hub-v2.cs 的，靠宿主文件的 using 才编得过。）
 // --------------------------------------------------------------------------------------------
@@ -2107,6 +2107,30 @@ internal sealed partial class DanmakuRenderer : IDisposable
         return LayoutScFull(item, x, width, scale, measure).TotalHeight;
     }
 
+    internal static void DrawScSurface(Graphics g, RectangleF bounds, float headerHeight, float scale, Color header, Color body)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        float split = Math.Max(.001f, Math.Min(.999f, headerHeight / bounds.Height));
+        GraphicsState saved = g.Save();
+        try
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = Rounded(bounds, 6f * scale))
+            using (var fill = new LinearGradientBrush(bounds, header, body, 90f))
+            using (var border = new Pen(body, Math.Max(1f, scale)))
+            {
+                fill.WrapMode = WrapMode.TileFlipXY;
+                fill.InterpolationColors = new ColorBlend {
+                    Colors = new[] { header, header, body, body },
+                    Positions = new[] { 0f, split - .0001f, split + .0001f, 1f }
+                };
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+        }
+        finally { g.Restore(saved); }
+    }
+
     private float DrawScFull(Graphics g, SuperChatItem item, float x, float y, float width, float scale, Graphics measure)
     {
         ScLayout layout = LayoutScFull(item, x, width, scale, measure);
@@ -2121,13 +2145,11 @@ internal sealed partial class DanmakuRenderer : IDisposable
         {
             string userName = item.UserName == null ? "" : item.UserName;
 
-            // ---- .top-container ----
-            RectangleF topRect = new RectangleF(x, y, width, topHeight);
-            using (GraphicsPath path = Rounded(topRect, 6f * scale))
-            using (SolidBrush back = new SolidBrush(SurfaceColor(item.BackgroundColor))) g.FillPath(back, path);
-            using (Pen border = new Pen(item.BackgroundBottomColor, Math.Max(1f, 1f * scale)))
-            using (GraphicsPath path = Rounded(topRect, 6f * scale))
-                g.DrawPath(border, path);
+            // One antialiased perimeter. Two opaque or translucent fills on top
+            // of one another would leave a dark seam at fractional scale.
+            RectangleF surface = new RectangleF(x, y, width, topHeight + layout.ContentHeight);
+            DrawScSurface(g, surface, topHeight, scale, SurfaceColor(item.BackgroundColor),
+                SurfaceColor(item.BackgroundBottomColor));
 
             if (_config.ScShowAvatar)
                 DrawAvatar(g, item, x + padX, y + (topHeight - avatar) / 2f, avatar, 34f * scale);
@@ -2138,19 +2160,6 @@ internal sealed partial class DanmakuRenderer : IDisposable
                 g.DrawString(item.Price + "元", priceFont, priceBrush,
                     layout.TextX, y + padY + 2f * scale + nameFont.GetHeight(g) + 2f * scale);
 
-            // ---- .content（圆角只有下面两个角）----
-            RectangleF contentRect = new RectangleF(x, y + topHeight, width, layout.ContentHeight);
-            using (GraphicsPath path = new GraphicsPath())
-            {
-                float d = 6f * scale;
-                path.AddArc(contentRect.X, contentRect.Bottom - d * 2, d * 2, d * 2, 90, 90);
-                path.AddArc(contentRect.Right - d * 2, contentRect.Bottom - d * 2, d * 2, d * 2, 0, 90);
-                path.AddLine(contentRect.Right, contentRect.Bottom - d, contentRect.Right, contentRect.Y);
-                path.AddLine(contentRect.Right, contentRect.Y, contentRect.X, contentRect.Y);
-                path.AddLine(contentRect.X, contentRect.Y, contentRect.X, contentRect.Bottom - d);
-                path.CloseFigure();
-                using (SolidBrush back = new SolidBrush(SurfaceColor(item.BackgroundBottomColor))) g.FillPath(back, path);
-            }
             // 走**和弹幕同一套渲染**：emoji 贴精灵图、字体里没有的字自动换字体。
             // 原来这里是裸 g.DrawString —— emoji 一律画成豆腐块（用户实测反馈：SC 里出现「口」）。
             for (int i = 0; i < layout.Lines.Length; i++)

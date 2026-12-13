@@ -287,7 +287,7 @@ internal static partial class HardeningTests
             bitmapType.GetMethod("Save", new[] { typeof(System.IO.Stream), formatType }).Invoke(bitmap, new object[] { stream, format });
             byte[] bytes = stream.ToArray(); LookupDelegate(cache, "Download", delegate { return bytes; });
             object thumbnail = LookupCall(cache, "Load", "https://i0.hdslb.com/avatar.png", CancellationToken.None);
-            Check((int)LookupGet(thumbnail, "Width") == 48 && (int)LookupGet(thumbnail, "Height") == 48, "合法平台头像解码为有界缩略图");
+            Check((int)LookupGet(thumbnail, "Width") == 96 && (int)LookupGet(thumbnail, "Height") == 96, "合法平台头像解码为有界缩略图");
             LookupCall(thumbnail, "Dispose");
         }
         LookupCall(bitmap, "Dispose"); LookupCall(cache, "Dispose");

@@ -48,6 +48,8 @@ B站　·　虎牙　·　斗鱼　·　抖音
 - 收藏和历史保存在本机。两个版本的数据独立，换版本前请备份并主动导出收藏。
 - 只从本仓库发布页下载。反馈时请附版本、平台和错误提示，勿附登录凭据、个人数据或带签名的直播地址。
 
+[当前版本说明](https://github.com/xinshengxia/jubo-live/releases/latest) · [历次发布说明](https://github.com/xinshengxia/jubo-live/blob/master/docs/releases.md)
+
 ## 开发与验证
 
 [性能基准和原始样本](bench/README.md) · [自动化检查](https://github.com/xinshengxia/jubo-live/actions) · [许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
