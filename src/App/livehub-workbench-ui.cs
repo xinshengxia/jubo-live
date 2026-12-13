@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -458,6 +458,7 @@ internal static partial class LiveHub
             workbenchPlayerCard.Controls.Add(workbenchPlayerHelp);
             getMpv = WorkbenchButton("workbenchGetMpv", "下载 mpv (83M)", async delegate
             {
+                if (mpvDownload != null) { CancelWorkbenchLaunch(); return; }
                 await SelectPlayerProgram("mpv", false, true);
             });
             getYtdlp = WorkbenchButton("workbenchGetYtdlp", "下载备用 yt-dlp", FetchYtdlp);
@@ -670,6 +671,13 @@ internal static partial class LiveHub
 
         private void CancelWorkbenchLaunch()
         {
+            if (mpvDownload != null)
+            {
+                mpvDownload.Cancel();
+                status.Text = "正在停止下载…";
+                SyncWorkbenchActions();
+                return;
+            }
             if (currentLaunch == null)
             {
                 if (potStylePreparation != null) { potStylePreparation.Cancel(); SyncWorkbenchActions(); }
@@ -683,12 +691,13 @@ internal static partial class LiveHub
             if (!workbenchReady) return;
             bool launching = currentLaunch != null;
             bool cancellingStyle = !launching && potStylePreparation != null;
-            bool showCancel = cancellingStyle || (launching && workbenchPage != "favorites");
+            bool showCancel = mpvDownload != null || cancellingStyle || (launching && workbenchPage != "favorites");
             bool visibilityChanged = workbenchStatusCancelVisible != showCancel;
             workbenchStatusCancelVisible = showCancel;
-            workbenchStatusCancel.Text = cancellingStyle ? "取消外观准备" : "取消启动";
+            workbenchStatusCancel.Text = mpvDownload != null ? "取消下载" : cancellingStyle ? "取消外观准备" : "取消启动";
+            getMpv.Text = mpvDownload != null ? "取消下载" : "下载 mpv (83M)";
             workbenchStatusCancel.Visible = showCancel;
-            workbenchStatusCancel.Enabled = launching ? cancelLaunch.Enabled : cancellingStyle && !potStylePreparation.IsCancellationRequested;
+            workbenchStatusCancel.Enabled = mpvDownload != null ? !mpvDownload.IsCancellationRequested : launching ? cancelLaunch.Enabled : cancellingStyle && !potStylePreparation.IsCancellationRequested;
             recentOpenMpv.Enabled = recentOpenPot.Enabled = !launching && recentBrowser.SelectedRoomKey != null;
             favoritesBrowser.Enabled = recentBrowser.Enabled = !launching;
             addFav.Enabled = importFav.Enabled = exportFav.Enabled = !favoritesTransferBusy;

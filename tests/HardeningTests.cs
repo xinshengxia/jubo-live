@@ -1024,6 +1024,16 @@ internal static partial class HardeningTests
         TestRunner.Add("解析", "抖音房间页解析", delegate { TestDouyinParse(); });
         TestRunner.Add("中转", "FLV 预头跳过", delegate { TestPreamble(); });
         TestRunner.Add("中转", "不完整 tag 丢弃", delegate { TestIncompleteTagDiscard(); });
+        TestRunner.Add("播放器", "预取消不启动下载", delegate
+        {
+            try { Call("FetchVerifiedMpv", new CancellationToken(true), null); }
+            catch (TargetInvocationException error)
+            {
+                Check(error.InnerException is OperationCanceledException, "预取消仅报告取消状态");
+                return;
+            }
+            Check(false, "预取消必须停止下载");
+        });
         TestRunner.Add("中转", "八路并发断流恢复与视频帧一致性", TestParallelReconnect);
         TestRunner.Add("中转", "断流重连", delegate { TestReconnect(); });
         TestRunner.Add("中转", "中转失败状态回报", delegate { TestRelayFailureSignal(); });

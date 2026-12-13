@@ -1,36 +1,57 @@
+<div align="center">
+
 # 看直播 · C# 版
 
-在 Windows 10/11 x64 上用 mpv 或 PotPlayer 看 **B站、虎牙、斗鱼、抖音**。收藏不同平台的主播，在播放窗口看弹幕和醒目留言，断流时尝试自动重连。
+**跨平台收藏主播，用 mpv 或 PotPlayer 看直播和弹幕。**
 
-[下载最新版](https://github.com/xinshengxia/jubo-live/releases/latest) · [使用说明](使用说明.md) · [反馈问题](https://github.com/xinshengxia/jubo-live/issues)
+B站　·　虎牙　·　斗鱼　·　抖音
 
-## 第一次用，选哪个？
+[**下载 Windows x64 版**](https://github.com/xinshengxia/jubo-live/releases/latest)　 · 　[9 秒看操作](docs/tour.md)　 · 　[使用指南](使用说明.md)　 · 　[反馈问题](https://github.com/xinshengxia/jubo-live/issues)
 
-| 下载包 | 适合谁 |
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/showcase/light.png">
+  <img src="docs/showcase/dark.png" width="100%" alt="收藏工作台，左侧按开播状态展示主播，右侧可从最近播放返回房间">
+</picture>
+
+<sub>应用实际界面。主播、房间、状态和历史均为演示数据。 [深色大图](docs/showcase/dark.png) · [浅色大图](docs/showcase/light.png)</sub>
+
+## 第一次看直播
+
+1. 第一次用，推荐 **win-x64-full.zip**，自带 mpv。已有播放器可选 **win-x64-lite.zip**。完整解压，运行 `看直播.exe`。
+2. 在 **我的收藏** 粘贴直播间链接，按回车用 mpv 打开。也可以选择 **用 PotPlayer 打开**。
+3. 轻量版提示下载时，选 **是** 获取 mpv，选 **否** 指定已有程序或快捷方式。完整版一般会直接开始播放。
+
+遇到平台验证提示时再登录。下载 mpv 需要连接 GitHub，约 83 MB，取消后可重试。网络受限时，进入 **播放器与画质** 选择本机程序。PotPlayer 需要自备。
+
+## 三个常用操作
+
+| 想做什么 | 在哪里操作 |
 | --- | --- |
-| **win-x64-full.zip** | 推荐首次使用。自带 mpv，解压就能看 |
-| **win-x64-lite.zip** | 已有播放器，或希望首次播放时再下载 mpv |
+| 开播就看 | 在收藏卡片上选 mpv 或 PotPlayer。选中房间后按 `Enter` 用 mpv，按 `Shift + Enter` 用 PotPlayer。 |
+| 找回上次的直播间 | 点 **最近播放**，切换平台，从记录右侧选择播放器。 |
+| 看清画面又保留弹幕 | 在 **弹幕与 SC 设置** 调小字号、限制显示区域或合并重复弹幕，调整后记得保存。 |
 
-1. 完整解压到可写目录，双击 **看直播.exe**。
-2. 粘贴直播间链接，按回车用 mpv 播放。使用 PotPlayer 时选择对应的播放按钮。
-3. 轻量版找不到 mpv 时，选“是”下载并校验，选“否”指定已有程序或快捷方式。完成后继续播放原房间。
+<details>
+<summary>展开界面演示 · 收藏 → 最近播放 → 弹幕设置</summary>
 
-<a id="recommended-mpv"></a>
+![每三秒切换一个实际界面的操作演示](docs/showcase/tour.png)
 
-### 播放器和数据
+[逐步查看操作说明](docs/tour.md)
 
-- 在“播放器与画质”中也能下载 mpv。下载约 83 MB，需要访问 GitHub。网络受限时建议直接使用完整版。
-- 收藏、历史与账号数据请妥善保管，升级前备份 data 目录。不要在反馈中附带凭据或签名链接。
-- 左下角可检查更新。也推荐体验 [Rust 版](https://github.com/xinshengxia/jubo-live-rust)，两版数据独立，收藏可手动导出和导入。
+</details>
 
-## 常用功能
+## 播放器与数据
 
-搜索主播、分平台收藏、最近播放、画质与延迟调节、弹幕过滤、播放器外观和观看会话。详见[使用说明](使用说明.md)。
+- 已有播放器可以沿用原来的设置。[播放器设置](使用说明.md) · [Rust 版下载](https://github.com/xinshengxia/jubo-live-rust/releases/latest)
+- 收藏和历史保存在本机。两个版本的数据独立，换版本前请备份并主动导出收藏。
+- 只从本仓库发布页下载。反馈时请附版本、平台和错误提示，勿附登录凭据、个人数据或带签名的直播地址。
 
-[构建与验证](docs/build.md) · [离线检查](https://github.com/xinshengxia/jubo-live/actions) · [第三方许可](THIRD_PARTY_NOTICES.md)
-## 许可与声明
+## 开发与验证
 
-- 随包分发的 mpv 采用 GPL/LGPL，许可原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `licenses/`。
-- **PotPlayer 不随包分发**：它是专有免费软件，其许可不允许再分发；本程序支持调用它，但需要用户自备并在界面里指定路径。
-- 本程序只做「本地播放器 + 平台公开页面/接口」的搬运：不破解、不下载、不转播、不提供任何内容源。直播内容版权归各平台与主播所有，请遵守各平台服务条款，仅供个人学习与自用。
-- 本项目采用 **GPL-3.0**（见 [LICENSE](LICENSE)）：可以自由使用、修改、再分发，但**再分发衍生作品时必须同样以 GPL-3.0 授权，并提供对应源码**。第三方组件（mpv、yt-dlp 等）各自保留其原始许可，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 `licenses/`。
+[性能基准和原始样本](bench/README.md) · [自动化检查](https://github.com/xinshengxia/jubo-live/actions) · [许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+
+[构建说明](docs/build.md) · [更新清单](docs/更新清单发布.md) · [了解 Rust 版](https://github.com/xinshengxia/jubo-live-rust)
+
+C# 版以 GPL-3.0 发布。请保留第三方许可和署名，分发衍生作品时提供对应源码。

@@ -14,6 +14,9 @@ jobs:
       - name: Build both paths from a clean clone, without platform requests
         shell: pwsh
         run: ./tools/Verify-CleanBuild.ps1 -Headless -Workspace "${{ runner.temp }}/livehub-verification"
+      - name: FLV relay benchmark and output verification
+        shell: pwsh
+        run: ./bench/Run.ps1
       - name: Record offline verification evidence
         if: always()
         shell: pwsh

@@ -2,13 +2,13 @@
 using System.IO;
 using System.Diagnostics;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
 {
-    private static string FetchVerifiedMpv()
+    private static string FetchVerifiedMpv(CancellationToken cancel, Action<int> progress)
     {
-        // Only the fixed script is sent to PowerShell. No user input is interpolated.
         const string script = @"$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -18,52 +18,124 @@ function Get-PlayerDigest($path) {
     try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '') }
     finally { $stream.Dispose(); $hash.Dispose() }
 }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $base = Join-Path $env:LOCALAPPDATA 'JuboLive/Players'
-$dest = Join-Path $base 'mpv-43692afa'
+$work = $env:JUBO_MPV_STAGE
+$prefix = 'mpv-43692afa'
 $expected = '43692AFA32CA24956ABC2EA9C38B01A24EB0181628BBD7BFF10C63D93077C655'
-if (Test-Path -LiteralPath $dest) {
-    if ((Get-PlayerDigest (Join-Path $dest 'mpv.exe')) -ne $expected) { throw 'Unexpected mpv binary' }
-    return
-}
-$stage = Join-Path $base ([Guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($stage)
-$zip = Join-Path $stage 'package.zip'
-try {
-    $url = 'https://github.com/xinshengxia/jubo-live/releases/download/v1.2.13/jubo-live-1.2.13-win-x64-full.zip'
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 150
-    if ((Get-Item -LiteralPath $zip).Length -ne 82985547 -or
-        (Get-PlayerDigest $zip) -ne '90D9A74F8404ED2EDBE959460EBA233232579AF83FA55F99FA4DBCDE378FA62C') { throw 'Archive mismatch' }
-    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+$members = 'bin/mpv/mpv.exe','licenses/mpv-Copyright.txt','licenses/mpv-LICENSE.GPL.txt','licenses/mpv-LICENSE.LGPL.txt','THIRD_PARTY_NOTICES.md'
+function Select-Player($directory) {
+    if ($directory.Name -cnotmatch '^mpv-43692afa(-[a-f0-9]{32})?$' -or
+        ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
     try {
-        foreach ($name in 'bin/mpv/mpv.exe','licenses/mpv-Copyright.txt','licenses/mpv-LICENSE.GPL.txt','licenses/mpv-LICENSE.LGPL.txt','THIRD_PARTY_NOTICES.md') {
-            $file = Join-Path $stage ([IO.Path]::GetFileName($name))
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($name), $file)
+        foreach ($item in $members) {
+            $file = Get-Item -LiteralPath (Join-Path $directory.FullName ([IO.Path]::GetFileName($item)))
+            if ($file.PSIsContainer -or !$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
         }
-    } finally { $archive.Dispose() }
-    Remove-Item -LiteralPath $zip
-    if ((Get-PlayerDigest (Join-Path $stage 'mpv.exe')) -ne $expected) { throw 'Player mismatch' }
-    [IO.Directory]::Move($stage, $dest)
-} finally {
-    if ((Split-Path $stage -Parent) -eq $base -and (Test-Path -LiteralPath $stage)) {
-        Remove-Item -LiteralPath $stage -Recurse -Force
+        if ((Get-PlayerDigest (Join-Path $directory.FullName 'mpv.exe')) -ne $expected) { return $false }
+    } catch { return $false }
+    [IO.File]::WriteAllText((Join-Path $work 'ready'),$directory.Name)
+    return $true
+}
+foreach ($dir in Get-ChildItem -LiteralPath $base -Directory -Filter 'mpv-43692afa*') {
+    if (Select-Player $dir) { return }
+}
+$zip = Join-Path $work 'package.zip'
+$url = 'https://github.com/xinshengxia/jubo-live/releases/download/v1.2.13/jubo-live-1.2.13-win-x64-full.zip'
+$size = 82985547
+$request = [Net.HttpWebRequest]::Create($url)
+$request.Timeout = 30000
+$request.ReadWriteTimeout = 30000
+$request.UserAgent = 'JuboLive-PlayerSetup'
+try { $response = $request.GetResponse() } catch { exit 21 }
+try {
+    if ($response.ContentLength -ge 0 -and $response.ContentLength -ne $size) { exit 22 }
+    $inputStream = $response.GetResponseStream()
+    $outputStream = [IO.File]::Open($zip,'CreateNew','Write','Read')
+    try {
+        $buffer = New-Object byte[] 65536
+        while ($true) {
+            try { $n = $inputStream.Read($buffer,0,$buffer.Length) } catch { exit 21 }
+            if (!$n) { break }
+            if ($outputStream.Length + $n -gt $size) { exit 22 }
+            $outputStream.Write($buffer,0,$n)
+        }
+    } finally { $outputStream.Dispose() }
+} finally { $response.Dispose() }
+if ((Get-Item -LiteralPath $zip).Length -ne $size -or
+    (Get-PlayerDigest $zip) -ne '90D9A74F8404ED2EDBE959460EBA233232579AF83FA55F99FA4DBCDE378FA62C') { exit 22 }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$stage = Join-Path $work 'payload'
+[void][IO.Directory]::CreateDirectory($stage)
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    foreach ($name in $members) {
+        $file = Join-Path $stage ([IO.Path]::GetFileName($name))
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($name), $file)
     }
-}";
+} finally { $archive.Dispose() }
+if ((Get-PlayerDigest (Join-Path $stage 'mpv.exe')) -ne $expected) { exit 22 }
+$dest = Join-Path $base $prefix
+try { [IO.Directory]::Move($stage, $dest) }
+catch {
+    # A concurrent installer may have finished first. Never replace a user's existing directory.
+    if (!(Test-Path -LiteralPath $dest)) { throw }
+    if (Select-Player (Get-Item -LiteralPath $dest)) { return }
+    $dest = Join-Path $base ($prefix + '-' + [guid]::NewGuid().ToString('N'))
+    [IO.Directory]::Move($stage, $dest)
+}
+if (!(Select-Player (Get-Item -LiteralPath $dest))) { exit 22 }";
         string shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
         var start = new ProcessStartInfo(shell, "-NoProfile -NonInteractive -EncodedCommand " +
             Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script)));
         start.UseShellExecute = false;
         start.CreateNoWindow = true;
-        using (var process = Process.Start(start))
+        cancel.ThrowIfCancellationRequested();
+        var root = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "JuboLive", "Players");
+        var work = Path.Combine(root, ".setup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(work);
+        start.EnvironmentVariables["JUBO_MPV_STAGE"] = work;
+        try
         {
-            if (!process.WaitForExit(180000))
+            using (var process = Process.Start(start))
             {
-                process.Kill();
-                throw new TimeoutException("下载超时，请重试或选择已有播放器。");
+                var clock = Stopwatch.StartNew();
+                int last = -1;
+                while (!process.WaitForExit(150))
+                {
+                    if (cancel.IsCancellationRequested || clock.ElapsedMilliseconds > 600000)
+                    {
+                        try { process.Kill(); } catch (InvalidOperationException) { if (!process.HasExited) throw; }
+                        process.WaitForExit();
+                        cancel.ThrowIfCancellationRequested();
+                        throw new TimeoutException("下载超时，请重试或选择已有播放器。");
+                    }
+                    // Directory entries can report zero until the writer closes.
+                    int percent;
+                    try
+                    {
+                        using (var zip = File.Open(Path.Combine(work, "package.zip"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                            percent = (int)Math.Min(100L, zip.Length * 100L / 82985547L);
+                    }
+                    catch (IOException) { continue; }
+                    if (progress != null && percent != last) progress(percent);
+                    last = percent;
+                }
+                cancel.ThrowIfCancellationRequested();
+                if (process.ExitCode == 21) throw new IOException("无法连接 GitHub，请检查网络或手动选择播放器。");
+                if (process.ExitCode == 22) throw new IOException("下载内容校验失败，未启用。请重试或手动选择播放器。");
+                if (process.ExitCode != 0) throw new IOException("无法准备播放器，请检查磁盘空间及写入权限，或手动选择播放器。");
             }
-            if (process.ExitCode != 0) throw new IOException("获取或校验失败，请检查 GitHub 连接或手动选择 mpv。");
+            string name = File.ReadAllText(Path.Combine(work, "ready"));
+            if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"\Ampv-43692afa(-[a-f0-9]{32})?\z"))
+                throw new InvalidDataException("播放器目录无效");
+            return Path.Combine(root, name, "mpv.exe");
         }
-        return Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "JuboLive", "Players", "mpv-43692afa", "mpv.exe");
+        finally
+        {
+            try { Directory.Delete(work, true); }
+            catch (IOException ex) { Diagnostics.Report("清理播放器下载暂存", ex); }
+            catch (UnauthorizedAccessException ex) { Diagnostics.Report("清理播放器下载暂存", ex); }
+        }
     }
 
     private sealed partial class LauncherUi
@@ -85,6 +157,40 @@ try {
         }
 
         /// <summary>选播放器程序：写进 exe 旁边的 live-hub.json（选一次就记住）并立刻生效。</summary>
+        private CancellationTokenSource mpvDownload;
+        private void CancelMpvDownload(object sender, FormClosedEventArgs e)
+        {
+            if (mpvDownload != null) mpvDownload.Cancel();
+        }
+
+        private async Task<string> DownloadForSetup()
+        {
+            using (var request = new CancellationTokenSource())
+            {
+                mpvDownload = request;
+                form.FormClosed += CancelMpvDownload;
+                SyncWorkbenchActions();
+                status.Text = "正在准备 mpv，下载约 83 MB…";
+                IProgress<int> progress = new Progress<int>(delegate(int percent)
+                {
+                    if (!form.IsDisposed && mpvDownload == request && !request.IsCancellationRequested)
+                        status.Text = percent < 100 ? "正在下载 mpv  " + percent + "%" : "已下载，正在校验…";
+                });
+                try
+                {
+                    string path = await Task.Run(() => FetchVerifiedMpv(request.Token, progress.Report));
+                    request.Token.ThrowIfCancellationRequested();
+                    return path;
+                }
+                finally
+                {
+                    form.FormClosed -= CancelMpvDownload;
+                    mpvDownload = null;
+                    if (!form.IsDisposed) SyncWorkbenchActions();
+                }
+            }
+        }
+
         private static string ToolExecutableName(string tool)
         {
             return tool == "yt-dlp" ? "yt-dlp.exe" : tool == "potplayer" ? "PotPlayerMini64.exe" : "mpv.exe";
@@ -132,8 +238,7 @@ try {
                 pickPlayer.Enabled = false;
                 try
                 {
-                    if (download) status.Text = "正在从 GitHub 下载并校验 mpv…";
-                    path = download ? await Task.Run((Func<string>)FetchVerifiedMpv) : LiveHub.SelectedToolExecutable(tool, picker.FileName);
+                    path = download ? await DownloadForSetup() : LiveHub.SelectedToolExecutable(tool, picker.FileName);
                     if (form.IsDisposed) return false;
                     error = await Task.Run(delegate
                     {
@@ -143,6 +248,7 @@ try {
                     });
                     if (form.IsDisposed) return false;
                 }
+                catch (OperationCanceledException) { if (!form.IsDisposed) status.Text = "已停止下载，原播放器设置未变。"; return false; }
                 catch (Exception ex) { if (!form.IsDisposed) { status.ForeColor = ModernTheme.Danger; status.Text = ex.Message; } return false; }
                 finally { if (!form.IsDisposed) pickPlayer.Enabled = true; }
                 if (error != null)
