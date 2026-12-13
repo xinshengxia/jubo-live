@@ -48,4 +48,29 @@ internal static partial class HardeningTests
             hub.GetField("RelayLogFile", Flags).SetValue(null, oldLog); Directory.Delete(dir, true);
         }
     }
+
+    private static void TestParallelReconnect()
+    {
+        // A dedicated thread per client keeps the fixture independent of ThreadPool limits.
+        var workers = new Thread[8];
+        var errors = new Exception[workers.Length];
+        using (var start = new ManualResetEvent(false))
+        {
+            for (int i = 0; i < workers.Length; i++)
+            {
+                int slot = i;
+                workers[i] = new Thread(delegate()
+                {
+                    try { start.WaitOne(); TestReconnect(); }
+                    catch (Exception error) { errors[slot] = error; }
+                });
+                workers[i].IsBackground = true;
+                workers[i].Start();
+            }
+            start.Set();
+            foreach (Thread worker in workers) Check(worker.Join(20000), "并发重连未超时");
+        }
+        foreach (Exception error in errors)
+            if (error != null) throw new Exception("并发重连失败", error);
+    }
 }

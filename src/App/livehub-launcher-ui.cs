@@ -1361,84 +1361,6 @@ internal static partial class LiveHub
             catch (Exception ex) { Diagnostics.Report("刷新播放器行", ex); }
         }
 
-        /// <summary>0 字节 / 非 PE（占位或损坏）都算无效 —— 否则点开只会得到一句 Windows 原始错误。</summary>
-        private static bool PlayerFileLooksValid(string path)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
-                if (new FileInfo(path).Length < 1024) return false;
-                using (FileStream stream = File.OpenRead(path))
-                {
-                    int b0 = stream.ReadByte(), b1 = stream.ReadByte();
-                    return b0 == 'M' && b1 == 'Z';
-                }
-            }
-            catch (Exception) { return false; }
-        }
-
-        /// <summary>选播放器程序：写进 exe 旁边的 live-hub.json（选一次就记住）并立刻生效。</summary>
-        private static string ToolExecutableName(string tool)
-        {
-            return tool == "yt-dlp" ? "yt-dlp.exe" : tool == "potplayer" ? "PotPlayerMini64.exe" : "mpv.exe";
-        }
-        internal async void PickPlayerProgram()
-        {
-            string tool = Convert.ToString(playerBox.SelectedItem).ToLowerInvariant();
-            await SelectPlayerProgram(tool);
-        }
-
-        private async Task<bool> SelectPlayerProgram(string tool)
-        {
-            if (pickingPlaybackTool) return false;
-            pickingPlaybackTool = true;
-            try { return await PickAndSavePlayer(tool); }
-            finally { pickingPlaybackTool = false; }
-        }
-
-        private async Task<bool> PickAndSavePlayer(string tool)
-        {
-            using (OpenFileDialog picker = new OpenFileDialog())
-            {
-                string name = ToolExecutableName(tool);
-                picker.Title = "选择 " + name;
-                picker.Filter = "程序或快捷方式 (*.exe, *.lnk)|*.exe;*.lnk";
-                picker.DereferenceLinks = false;
-                picker.CheckFileExists = true;
-                string current = LiveHub.CurrentToolPath(tool);
-                try { if (!string.IsNullOrEmpty(current) && File.Exists(current)) picker.InitialDirectory = Path.GetDirectoryName(current); }
-                catch (Exception ex) { Diagnostics.Report("播放器对话框初始目录", ex); }
-                if (picker.ShowDialog(form) != DialogResult.OK) return false;
-                string error;
-                string path;
-                pickPlayer.Enabled = false;
-                try
-                {
-                    path = LiveHub.SelectedToolExecutable(tool, picker.FileName);
-                    error = await Task.Run(delegate
-                    {
-                        ProbeSelectedTool(tool, path);
-                        string failure;
-                        return SaveToolPath(tool, path, out failure) ? null : failure ?? "未知原因";
-                    });
-                    if (form.IsDisposed) return false;
-                }
-                catch (Exception ex) { if (!form.IsDisposed) { status.ForeColor = ModernTheme.Danger; status.Text = ex.Message; } return false; }
-                finally { if (!form.IsDisposed) pickPlayer.Enabled = true; }
-                if (error != null)
-                {
-                    status.ForeColor = ModernTheme.Danger;
-                    status.Text = "播放器路径没能保存：" + (error ?? "未知原因");
-                    return false;
-                }
-                LiveHub.ApplyToolPath(tool, path);
-                status.ForeColor = ModernTheme.AccentText;
-                status.Text = "已记住 " + name + " 的路径：" + path;
-                RefreshPlayerRow();
-                return true;
-            }
-        }
-
         private void ObservePlayback(PlaybackSession session)
         {
             if (session.Target.MonitorRoom && !session.Ended)
@@ -1571,7 +1493,7 @@ internal static partial class LiveHub
                 string prompt = "请选择 " + ToolExecutableName(player) + "，选好后继续播放 " + PlatformName(target.Platform) + " " + target.Room + "。";
                 status.Text = prompt;
                 int revision = playbackInputRevision;
-                bool selected = await SelectPlayerProgram(player);
+                bool selected = await SelectPlayerProgram(player, true);
                 if (form.IsDisposed || currentLaunch != null || closingSession) return;
                 if (!selected)
                 {

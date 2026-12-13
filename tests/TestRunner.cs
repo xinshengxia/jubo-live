@@ -96,7 +96,7 @@ internal static class TestRunner
     /// <summary>Assert 成功：记一条 PASS（保留原来的 `PASS: ` 行格式，脚本在数它）。</summary>
     public static void Pass(string checkName)
     {
-        _currentChecks++;
+        System.Threading.Interlocked.Increment(ref _currentChecks);
         Console.WriteLine("PASS: " + checkName);
     }
 
