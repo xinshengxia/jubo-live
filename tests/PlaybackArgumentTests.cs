@@ -207,6 +207,11 @@ internal static partial class HardeningTests
                 platform + " PotPlayer 计划不含 mpv 音频/同步参数");
         }
 
+        Check((string)Call("PotRoomTitle", " 主播 ", " 直播标题 ", "备用") == "主播 - 直播标题"
+            && (string)Call("PotRoomTitle", "主播", "主播", "备用") == "主播"
+            && (string)Call("PotRoomTitle", null, "标题", "备用") == "标题"
+            && (string)Call("PotRoomTitle", " ", null, "备用") == "备用", "PotPlayer 主播与房间标题回退");
+
         string previous = Environment.GetEnvironmentVariable("ALSOFT_DRIVERS");
         string previousConfig = Environment.GetEnvironmentVariable("ALSOFT_CONF");
         string directory = ReviewDirectory();

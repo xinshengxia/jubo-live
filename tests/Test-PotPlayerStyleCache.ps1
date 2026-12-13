@@ -74,6 +74,10 @@ if ($result.Code -ne 3 -or $result.Path -or (Test-Path -LiteralPath $cache)) { t
 $cold = Read-PreparationResult (Start-StylePreparation)
 if ($cold.Code -ne 0 -or ![IO.File]::Exists($cold.Path)) { throw "冷缓存准备失败：$($cold.ErrorText)" }
 $runtime = Split-Path -Parent $cold.Path
+$defaults = [IO.File]::ReadAllText((Join-Path $runtime 'PotPlayerMini64.ini'))
+if ($defaults -notmatch '(?m)^\[Positions\]\r?\nPlayListWindowVisible=0\r?$') {
+    throw '首次启动的播放列表应在窗口位置设置中隐藏。'
+}
 $expectedSettings = "[Settings]`r`nCustomFixtureValue=1`r`n"
 [IO.File]::WriteAllText((Join-Path $runtime 'PotPlayerMini64.ini'),$expectedSettings)
 $warm = Read-PreparationResult (Start-StylePreparation -CacheOnly)

@@ -38,6 +38,7 @@ internal static partial class LiveHub
     internal sealed class BiliStreamCandidate
     {
         public string Url { get; set; }
+        internal string CanonicalRoom;
         public string Format { get; set; }
         public string Codec { get; set; }
         public int Quality { get; set; }
@@ -107,6 +108,7 @@ internal static partial class LiveHub
             List<BiliStreamCandidate> candidates = BiliPlaybackCandidates(
                 BiliPlaybackJson("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + canonical
                 + "&protocol=0,1&format=0,1,2&codec=0,1&platform=web&ptype=8&qn=" + qn, cookies), flvOnly);
+            foreach (var candidate in candidates) candidate.CanonicalRoom = canonical;
             var exact = candidates.FindAll(delegate(BiliStreamCandidate candidate) { return candidate.Quality == qn; });
             exact.AddRange(candidates.FindAll(delegate(BiliStreamCandidate candidate) { return candidate.Quality != qn; }));
             return exact;

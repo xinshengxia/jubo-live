@@ -142,8 +142,8 @@ SkinUseOsc=0
 RememberPosition=1
 StartCenterPos=1
 MultipleInstance=1
-PlayListWindowVisible=0
 [Positions]
+PlayListWindowVisible=0
 MainWidth2=1120
 MainHeight2=725
 '@ | Set-Content -LiteralPath $settingsPath -Encoding Unicode

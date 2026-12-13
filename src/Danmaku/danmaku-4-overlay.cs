@@ -1039,8 +1039,11 @@ internal sealed class DanmakuOverlayForm : Form
                 if (_checkedCompositionTarget == _targetHwnd) return false;
                 _checkedCompositionTarget = _targetHwnd;
                 var className = new StringBuilder(64);
-                if (GetClassNameW(_targetHwnd, className, className.Capacity) == 0
-                    || !string.Equals(className.ToString(), "mpv", StringComparison.OrdinalIgnoreCase)) return false;
+                if (GetClassNameW(_targetHwnd, className, className.Capacity) == 0) return false;
+                // Use the same transparent base and resize handling for both video windows.
+                string playerClass = className.ToString();
+                if (!string.Equals(playerClass, "mpv", StringComparison.OrdinalIgnoreCase)
+                    && playerClass != "PotPlayer64" && playerClass != "PotPlayer") return false;
                 _composition = DanmakuComposition.Create(_targetHwnd);
                 _compositionOwner = _targetHwnd;
                 // Force a new layered frame when switching output paths.

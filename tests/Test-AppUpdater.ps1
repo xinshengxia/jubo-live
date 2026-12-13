@@ -1,4 +1,5 @@
-﻿param([Parameter(Mandatory)][string]$Workspace,[string]$Source=(Split-Path -Parent $PSScriptRoot))
+﻿param([Parameter(Mandatory)][string]$Workspace,[string]$Source)
+if(!$Source){$Source=Split-Path -Parent $PSScriptRoot}
 $ErrorActionPreference='Stop'
 if(Test-Path -LiteralPath $Workspace){throw 'New fixture directory required'}
 [IO.Directory]::CreateDirectory($Workspace)|Out-Null
@@ -230,3 +231,4 @@ if((Get-Item $junction -Force).Target -ne (Join-Path (Split-Path $installRoot -P
 if((Get-Item $junction -Force).LinkType -ne 'Junction'){throw 'unexpected test link'}
 [IO.Directory]::Delete($junction,$false)
 Write-Output 'PASS in-place failure rollback and Rust version directory switch'
+& (Join-Path $PSScriptRoot 'Test-Retention.ps1') -Workspace $Workspace

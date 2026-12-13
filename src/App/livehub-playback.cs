@@ -476,6 +476,14 @@ internal static partial class LiveHub
     // PotPlayer 没有 mpv 那种脚本能力，所以标题由启动器拼：主播/标题（接口或 Streamlink 元数据）
     // + 画质（直接读流开头的 FLV onMetaData：宽高、帧率、编码、码率）。
     // 走本地中转的三端在这里只**标记** plan.NeedsRelay 并把端口留成占位符，真正起中转在 Launch。
+    internal static string PotRoomTitle(string anchor, string title, string fallback)
+    {
+        anchor = SafeTitle(anchor);
+        title = SafeTitle(title);
+        if (anchor.Length == 0) return title.Length == 0 ? fallback : title;
+        return title.Length == 0 || title == anchor ? anchor : anchor + " - " + title;
+    }
+
     private static string BuildPotPlayerTitle(Target target, LaunchPlan plan, bool allowSideEffects, out string title, out string probeUrl)
     {
         string url;
@@ -498,13 +506,10 @@ internal static partial class LiveHub
                 if (!File.Exists(YtDlp)) throw new FileNotFoundException("B站接口未返回可播地址，请检查房态或配置 yt-dlp 备用解析器。", YtDlp);
                 url = ResolveBiliWithYtdlp(target, YtDlp, Cookie);
             }
-            string anchor = FetchBiliAnchor(target.Room);
+            string room = first == null ? target.Room : first.CanonicalRoom ?? target.Room;
+            string anchor = FetchBiliAnchor(room);
             if (allowSideEffects) WriteBaseHint(target, anchor);
-            string roomTitle = FetchBiliRoomTitle(target.Room);
-            if (anchor != null && roomTitle != null) baseTitle = anchor + " - " + roomTitle;
-            else if (anchor != null) baseTitle = anchor;
-            else if (roomTitle != null) baseTitle = roomTitle;
-            else baseTitle = "B站直播 " + target.Room;
+            baseTitle = PotRoomTitle(anchor, FetchBiliRoomTitle(room), "B站直播 " + target.Room);
         }
         else if (target.Platform == "douyu")
         {

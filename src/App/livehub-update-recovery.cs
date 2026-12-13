@@ -229,7 +229,24 @@ internal static partial class LiveHub
             if (!confirmed && IsUpdateWorkerRunning(request)) return;
             timer.Stop();
             timer.Dispose();
-            if (confirmed) window.Enabled = enabled;
+            if (confirmed)
+            {
+                window.Enabled = enabled;
+                // Use the installed version's policy even on the first upgrade
+                // from an older updater. Cleanup waits for the worker to commit.
+                try
+                {
+                    string script = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath),
+                        "assets", "updater", "Retain-Versions.ps1");
+                    string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + "\"" + script + "\""
+                        + " -Version " + typeof(LiveHub).Assembly.GetName().Version.ToString(3)
+                        + " -Transaction " + Path.GetFileName(request.Journal);
+                    var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
+                        @"WindowsPowerShell\v1.0\powershell.exe"), args) { UseShellExecute = false, CreateNoWindow = true };
+                    using (Process cleanup = Process.Start(start)) { }
+                }
+                catch (Exception error) { Diagnostics.Report("清理旧版", error); }
+            }
             else window.Close();
         };
         window.Disposed += delegate { timer.Dispose(); };
