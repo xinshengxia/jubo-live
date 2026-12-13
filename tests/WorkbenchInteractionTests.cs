@@ -291,7 +291,7 @@ internal static partial class HardeningTests
             LookupCall(service, "Pump", targets, form, (Action<string, string, byte[]>)delegate(string key, string readyUrl, byte[] png) { applied++; });
             WaitWorkbenchCallbacks(delegate { return applied == 1; });
             Check(File.Exists(Path.Combine(runtime, "workbench-avatars.json")), "头像 URL 索引写入本地缓存");
-            Check(File.Exists(Path.Combine(runtime, "workbench-avatars", "bili_702000.png")), "头像 PNG 写入本地缓存");
+            Check(File.Exists(Path.Combine(runtime, "workbench-avatars", "bili_702000.96.png")), "头像 PNG 写入本地缓存");
             Check((string)LookupCall(service, "Get", "bili:702000") == url, "头像 URL 记录在缓存中");
             Check((byte[])LookupCall(service, "ImageBytes", "bili:702000") != null, "头像图像可从缓存读出");
             // 重启（新服务实例）：先画缓存，不联网。
