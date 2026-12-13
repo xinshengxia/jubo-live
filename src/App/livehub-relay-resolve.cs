@@ -178,7 +178,7 @@ internal static partial class LiveHub
                 if (exit == 0 && !truncated) url = FirstUrl(output);
             }
         }
-        catch (Exception) { }
+        catch (Exception ex) { RelayLog("备用解析器失败 " + ex.GetType().Name); }
         PlatformHealth.ResolutionResult(platform, url, offline);
         if (url == null && checkedState == RoomStateKind.Replay)
         {
