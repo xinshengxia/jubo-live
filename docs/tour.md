@@ -18,4 +18,6 @@
 
 轻量版提示下载时，选 **是** 获取 mpv，选 **否** 指定已有程序或快捷方式。完整版一般会直接开始播放。下载期间可取消。完成校验和保存后，应用会继续打开原房间。若更换了房间，请重新点击播放。
 
-应用从 [C# 1.2.13 的公开完整版](https://github.com/xinshengxia/jubo-live/releases/tag/v1.2.13) 获取已核验的 mpv。校验包大小、压缩包和播放器的 SHA-256，仅提取程序及许可说明。缓存有损坏时点「播放器与画质」中的下载按钮，应用会另建目录，不覆盖旧文件。两个版本可以复用通过检查的播放器。
+在主界面左下角点 **更新 mpv**，首次使用也能一键安装。应用从 [shinchiro 正式发布页](https://github.com/shinchiro/mpv-winbuild-cmake/releases/latest) 获取普通 Windows x64 构建（约 35 MB），核对大小和 SHA-256，检测 OpenAL 后切换播放器。取消或失败时保留原设置。
+
+推荐 [20261210](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210) 或后续正式版。GitHub 接口限流时使用内置的 20261210 信息。可在「播放器与画质」手动选回已有的 mpv.exe。

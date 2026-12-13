@@ -1,6 +1,6 @@
 {
   "schema": "livehub-deps-lock/1",
-  "generatedAt": "2026-12-02",
+  "generatedAt": "2026-12-13",
   "hashAlgorithm": "SHA-256；文件哈希与 components/bundles.files 里的 sha256 存小写十六进制，用于比较时统一转大写",
   "treeHashRule": "目录内每个文件写成一行 <小写相对路径（/ 分隔）>LF<大写文件 sha256>LF，行按小写相对路径字典序排列，对拼接后的 UTF-8 字节取 SHA-256（小写 hex）",
   "sourcePackages": [
@@ -20,14 +20,14 @@
       "name": "mpv",
       "target": "bin/mpv/mpv.exe",
       "source": "installed:bin/mpv/mpv.exe",
-      "version": "v0.42.0-229-gd32c910be",
+      "version": "v0.42.0-269-gafd386480",
       "versionEvidence": "mpv --version; ordinary x86_64 build; binary SHA-256 verified",
-      "sha256": "43692afa32ca24956abc2ea9c38b01a24eb0181628bbd7bff10c63d93077c655",
-      "size": 122802688,
+      "sha256": "96339a3869bdbaeb4dde87bd38bada73dfdd7ac36a9b8b3139a27d947e5dc1f0",
+      "size": 123271680,
       "license": "GPLv2+ / LGPLv2.1+（实际取决于构建；附 Copyright 与两份原文）",
       "note": "播放器主体；随包再分发需遵守 mpv 的 GPL/LGPL 条款",
       "distribution": "x86_64",
-      "upstreamCommit": "d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce"
+      "upstreamCommit": "afd386480c27e8556e9fdef503a9ca82ab754d4f"
     },
     {
       "name": "potplayer",
@@ -165,18 +165,18 @@
       ],
       "note": "Windows x86_64 mpv runtime with byte-identical copies of the launcher playback scripts.",
       "fileCount": 4,
-      "bytes": 122826470.0,
-      "treeSha256": "abb375dfa6261ce202d475a292ef0026193ed2bfb0293e1e98ec920e2d4acd46",
+      "bytes": 123295462,
+      "treeSha256": "3f3ab52f21842ab6dbdab648370a80d94fd6bc52be4c3ad26aaf769005d14669",
       "files": [
         {
           "path": "mpv.com",
-          "sha256": "115b6909d5f53d10415145575ab245a23edf86f0d72ef6b7b7fff1300080808f",
+          "sha256": "2587cfea77a0ddc3cf244e4be84a71e6e2d8d046f7c6adcfc2654a380a208590",
           "size": 3584
         },
         {
           "path": "mpv.exe",
-          "sha256": "43692afa32ca24956abc2ea9c38b01a24eb0181628bbd7bff10c63d93077c655",
-          "size": 122802688
+          "sha256": "96339a3869bdbaeb4dde87bd38bada73dfdd7ac36a9b8b3139a27d947e5dc1f0",
+          "size": 123271680
         },
         {
           "path": "portable_config/scripts/live-resync.lua",

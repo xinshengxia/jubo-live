@@ -66,6 +66,9 @@ internal static partial class HardeningTests
         WithWorkbenchForm(1, delegate(Form form)
         {
             Control sidebar = WorkbenchFind(form, "workbenchCheckAppUpdate");
+            Control mpv = WorkbenchFind(form, "workbenchUpdateMpv");
+            Check(mpv.Text == "更新 mpv" && mpv.Parent == sidebar.Parent && mpv.Bottom <= sidebar.Top,
+                "主界面可以独立更新 mpv，两个更新按钮不重叠");
             Control install = WorkbenchFind(form, "updateInstall");
             Check(sidebar.Text == "检查更新" && !install.Enabled, "未发现新版时仅提供检查入口");
 

@@ -53,4 +53,4 @@
 
 ## full 包的 mpv 运行时
 
-full 包内置普通 x86_64 构建（不使用 x86_64-v3 变体）。具体版本、对应上游提交及二进制 SHA-256 由 `deps.lock.json` 与包内 `manifest.json` 记录；版权和许可原文对应同一 mpv 上游提交。
+full 包内置 [shinchiro 20261210](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210) 的普通 x86_64 构建，源代码见 [mpv afd386480c](https://github.com/mpv-player/mpv/tree/afd386480c27e8556e9fdef503a9ca82ab754d4f) 和 [构建脚本](https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261210)（不使用 x86_64-v3 变体）。具体版本、对应上游提交及二进制 SHA-256 由 `deps.lock.json` 与包内 `manifest.json` 记录；版权和许可原文对应同一 mpv 上游提交。

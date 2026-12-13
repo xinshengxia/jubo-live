@@ -24,7 +24,7 @@ internal static partial class LiveHub
         private static string UpdateCache { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JuboLive", "Updates", "cs"); } }
         private static Version CurrentVersion { get { return typeof(LiveHub).Assembly.GetName().Version; } }
 
-        private Process OpenUpdater(string mode, string ticket, string zip = "", string catalog = "")
+        private static Process OpenUpdater(string mode, string ticket, string zip = "", string catalog = "", bool cli = false)
         {
             string path = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "updater", "Start-Update.ps1");
             var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
@@ -38,8 +38,37 @@ internal static partial class LiveHub
             info.EnvironmentVariables["JUBO_UPDATE_OFFLINE_CATALOG"] = catalog;
             info.EnvironmentVariables.Remove("JUBO_UPDATE_OWNER_START");
             var original = Environment.GetCommandLineArgs();
-            info.EnvironmentVariables["JUBO_UPDATE_ARGS"] = new JavaScriptSerializer().Serialize(new ArraySegment<string>(original, 1, original.Length - 1).ToArray());
+            info.EnvironmentVariables["JUBO_UPDATE_ARGS"] = cli ? "[]" : new JavaScriptSerializer().Serialize(new ArraySegment<string>(original, 1, original.Length - 1).ToArray());
             return Process.Start(info);
+        }
+
+        internal static void UpdateFromCommandLine(bool install)
+        {
+            string ticket = Guid.NewGuid().ToString("N");
+            string request = Path.Combine(UpdateCache, "requests", ticket);
+            string statusPath = Path.Combine(request, "status.txt");
+            using (var check = OpenUpdater("Check", ticket, cli: true))
+            {
+                check.WaitForExit();
+                if (check.ExitCode != 0)
+                    throw new IOException(File.Exists(statusPath) ? File.ReadAllText(statusPath) : "检查更新失败。");
+            }
+            var latest = Version.Parse(File.ReadAllText(Path.Combine(request, "version.txt")).Trim());
+            Console.WriteLine("current={0} latest={1}", CurrentVersion.ToString(3), latest);
+            if (!install || latest <= CurrentVersion) return;
+            // Acknowledge only after the signed package is verified. Windows
+            // must release this executable before the installer can replace it.
+            using (var worker = OpenUpdater("Install", ticket, cli: true))
+            {
+                while (!worker.WaitForExit(150))
+                {
+                    if (!File.Exists(Path.Combine(request, "ready"))) continue;
+                    File.WriteAllText(Path.Combine(request, "idle-ok"), "idle");
+                    Console.WriteLine("安装已交接，结果见 " + statusPath);
+                    return;
+                }
+                throw new IOException(File.Exists(statusPath) ? File.ReadAllText(statusPath) : "更新进程已停止。");
+            }
         }
 
         private void BuildUpdatesPage()

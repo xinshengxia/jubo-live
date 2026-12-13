@@ -41,6 +41,9 @@ internal static partial class LiveHub
             case "--bili-native-url":
             case "--bili-native-candidates":
             case "--bili-backup-candidate":
+            case "--check-update":
+            case "--update":
+            case "--update-mpv":
             case "--self-test":
             case "--ui-probe":
             case "--settings-probe":

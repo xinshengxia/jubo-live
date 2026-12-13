@@ -284,6 +284,23 @@ internal static partial class LiveHub
             InteractivePlaybackVerification = false;
 
         InitPaths();
+        if (args.Length == 1 && (args[0] == "--update" || args[0] == "--check-update" || args[0] == "--update-mpv"))
+        {
+            try
+            {
+                if (args[0] == "--update-mpv")
+                {
+                    string path = FetchVerifiedMpv(System.Threading.CancellationToken.None, null);
+                    ProbeSelectedTool("mpv", path);
+                    string failure;
+                    if (!SaveToolPath("mpv", path, out failure)) throw new IOException(failure);
+                    Console.WriteLine("mpv=" + path);
+                }
+                else LauncherUi.UpdateFromCommandLine(args[0] == "--update");
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); Environment.ExitCode = 1; }
+            return;
+        }
         if (args.Length == 2 && args[0] == "--credential-storage")
         {
             try { Console.WriteLine(PlatformCredentialStorage.Configure(args[1])); }

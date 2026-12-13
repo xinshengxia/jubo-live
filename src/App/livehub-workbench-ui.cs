@@ -59,7 +59,7 @@ internal static partial class LiveHub
         private ComboBox workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance;
         private ComboBox mpvStyle, potStyle;
         private ComboBox waitAfterOffline, monitorRoom, biliRelay;
-        private ModernButton getMpv, getYtdlp, getUpdate;
+        private ModernButton getMpv, getYtdlp, getUpdate, sidebarMpv;
         private System.Threading.CancellationTokenSource toolDownload;
         private System.Threading.CancellationTokenSource potStylePreparation;
         private readonly List<Label> workbenchPlayerCaptions = new List<Label>();
@@ -151,6 +151,10 @@ internal static partial class LiveHub
                 getUpdate.ShowUpdateIcon = true;
                 WorkbenchFont(getUpdate, 12, FontStyle.Regular);
                 workbenchSidebarFooter.Controls.Add(getUpdate);
+                sidebarMpv = WorkbenchButton("workbenchUpdateMpv", "更新 mpv", RunMpvSetup);
+                sidebarMpv.Style = ModernButton.Kind.Secondary;
+                WorkbenchFont(sidebarMpv, 12, FontStyle.Regular);
+                workbenchSidebarFooter.Controls.Add(sidebarMpv);
                 workbenchChromeIcon = new WorkbenchBrandMark { Name = "workbenchChromeIcon" };
                 workbenchChromeBrand = WorkbenchLabel("workbenchChromeBrand", "看直播", true);
                 workbenchChromeHint = WorkbenchLabel("workbenchChromeHint", "本地播放器 · 四平台", true);
@@ -449,18 +453,14 @@ internal static partial class LiveHub
             page.Controls.Add(workbenchPlayerCard); page.Controls.Add(workbenchPlayerPreferences);
             foreach (Control child in new Control[] { playerLabel, playerBox, pickPlayer, playerHint }) child.Parent = workbenchPlayerCard;
             playerHint.AutoEllipsis = true;
-            workbenchPlayerHelp = WorkbenchLabel("workbenchPlayerHelp", "这里选择要配置路径的程序；播放时可在收藏或最近播放中选择 mpv / PotPlayer。", true);
+            workbenchPlayerHelp = WorkbenchLabel("workbenchPlayerHelp", "推荐 shinchiro 普通 x64 正式版（约 35 MB）。检测通过后切换，保留原播放器。", true);
             WorkbenchFont(workbenchPlayerHelp, 12, FontStyle.Regular);
             WorkbenchFont(playerLabel, 14, FontStyle.Bold);
             WorkbenchFont(playerHint, 11, FontStyle.Regular);
             WorkbenchFont(pickPlayer, 12, FontStyle.Regular);
             WorkbenchFont(playerBox, 12, FontStyle.Regular);
             workbenchPlayerCard.Controls.Add(workbenchPlayerHelp);
-            getMpv = WorkbenchButton("workbenchGetMpv", "下载 mpv (83M)", async delegate
-            {
-                if (mpvDownload != null) { CancelWorkbenchLaunch(); return; }
-                await SelectPlayerProgram("mpv", false, true);
-            });
+            getMpv = WorkbenchButton("workbenchGetMpv", "安装或更新 mpv", RunMpvSetup);
             getYtdlp = WorkbenchButton("workbenchGetYtdlp", "下载备用 yt-dlp", FetchYtdlp);
             workbenchPlayerCard.Controls.AddRange(new Control[] { getMpv, getYtdlp });
             form.FormClosed += delegate
@@ -686,6 +686,12 @@ internal static partial class LiveHub
             currentLaunch.Cancel(); cancelLaunch.Enabled = false; status.Text = "正在取消启动…"; SyncWorkbenchActions();
         }
 
+        private async void RunMpvSetup()
+        {
+            if (mpvDownload != null) { mpvDownload.Cancel(); return; }
+            await SelectPlayerProgram("mpv", false, true);
+        }
+
         private void SyncWorkbenchActions()
         {
             if (!workbenchReady) return;
@@ -695,7 +701,8 @@ internal static partial class LiveHub
             bool visibilityChanged = workbenchStatusCancelVisible != showCancel;
             workbenchStatusCancelVisible = showCancel;
             workbenchStatusCancel.Text = mpvDownload != null ? "取消下载" : cancellingStyle ? "取消外观准备" : "取消启动";
-            getMpv.Text = mpvDownload != null ? "取消下载" : "下载 mpv (83M)";
+            sidebarMpv.Text = mpvDownload != null ? "取消下载" : "更新 mpv";
+            getMpv.Text = mpvDownload != null ? "取消下载" : "安装或更新 mpv";
             workbenchStatusCancel.Visible = showCancel;
             workbenchStatusCancel.Enabled = mpvDownload != null ? !mpvDownload.IsCancellationRequested : launching ? cancelLaunch.Enabled : cancellingStyle && !potStylePreparation.IsCancellationRequested;
             recentOpenMpv.Enabled = recentOpenPot.Enabled = !launching && recentBrowser.SelectedRoomKey != null;
@@ -894,10 +901,11 @@ internal static partial class LiveHub
                 int pad = Px(width < Px(900) ? 20 : 24);
                 workbenchChrome.SetBounds(0, 0, width, chromeHeight);
                 int shellHeight = Math.Max(Px(160), height - chromeHeight);
-                int sidebarFooterHeight = Px(56);
+                int sidebarFooterHeight = Px(98);
                 workbenchSidebar.SetBounds(0, chromeHeight, sidebar, shellHeight - sidebarFooterHeight);
                 workbenchSidebarFooter.SetBounds(0, height - sidebarFooterHeight, sidebar, sidebarFooterHeight);
-                getUpdate.SetBounds(Px(8), Px(8), sidebar - Px(16), Px(36));
+                sidebarMpv.SetBounds(Px(8), Px(8), sidebar - Px(16), Px(36));
+                getUpdate.SetBounds(Px(8), Px(50), sidebar - Px(16), Px(36));
                 workbenchContent.SetBounds(sidebar, chromeHeight, Math.Max(Px(300), width - sidebar), shellHeight);
                 int dot = Px(30), dotGap = Px(4);
                 int dotY = Math.Max(0, (chromeHeight - dot) / 2);

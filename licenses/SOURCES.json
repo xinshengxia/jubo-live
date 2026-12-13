@@ -183,25 +183,25 @@
       "path": "licenses/mpv-Copyright.txt",
       "sha256": "BFE9EE4CCEABCB8ECBFADF208D04156F73D801E6A57369A5606BB8341E204A23",
       "upstreamRepository": "mpv-player/mpv",
-      "upstreamCommit": "d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce",
+      "upstreamCommit": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
       "upstreamPath": "Copyright",
-      "url": "https://github.com/mpv-player/mpv/blob/d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce/Copyright"
+      "url": "https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/Copyright"
     },
     {
       "path": "licenses/mpv-LICENSE.GPL.txt",
       "sha256": "EDAEF632CBB643E4E7A221717A6C441A4C1A7C918E6E4D56DEBC3D8739B233F6",
       "upstreamRepository": "mpv-player/mpv",
-      "upstreamCommit": "d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce",
+      "upstreamCommit": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
       "upstreamPath": "LICENSE.GPL",
-      "url": "https://github.com/mpv-player/mpv/blob/d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce/LICENSE.GPL"
+      "url": "https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/LICENSE.GPL"
     },
     {
       "path": "licenses/mpv-LICENSE.LGPL.txt",
       "sha256": "72B672113D642CBB8EF5DCC76938DB801983C56E50B1400AB930F1A64D6DC8D9",
       "upstreamRepository": "mpv-player/mpv",
-      "upstreamCommit": "d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce",
+      "upstreamCommit": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
       "upstreamPath": "LICENSE.LGPL",
-      "url": "https://github.com/mpv-player/mpv/blob/d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce/LICENSE.LGPL"
+      "url": "https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/LICENSE.LGPL"
     },
     {
       "path": "licenses/yt-dlp-LICENSE.txt",
@@ -272,13 +272,12 @@
     },
     {
       "component": "mpv",
-      "version": "v0.42.0-229-gd32c910be",
+      "version": "v0.42.0-269-gafd386480",
       "distribution": "shinchiro x86_64",
-      "releaseUrl": "https://github.com/shinchiro/mpv-winbuild-cmake/actions/runs/45514553107/artifacts/14979868817",
-      "upstreamCommit": "d32c910be63d1dd325c7b3efeaa09c3c4c8d51ce",
-      "archiveSha256": "6b2960130007817c9be5ddfd1d3f69ca476d3d391d5549d303b7c05668cb7fad",
-      "actionsZipSha256": "091e89a2b4cc34c3ec9eca121b5a5b2d717e0cd1df3af7919673a7cdc7769f1c",
-      "executableSha256": "43692afa32ca24956abc2ea9c38b01a24eb0181628bbd7bff10c63d93077c655",
+      "releaseUrl": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210",
+      "upstreamCommit": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
+      "archiveSha256": "f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a",
+      "executableSha256": "96339a3869bdbaeb4dde87bd38bada73dfdd7ac36a9b8b3139a27d947e5dc1f0",
       "licenseEvidence": "The upstream Copyright, GPL and LGPL notices match the locked source commit byte for byte.",
       "licensePaths": [
         "licenses/mpv-Copyright.txt",
