@@ -299,7 +299,13 @@ internal static class WorkbenchDanmakuUi
             // 竖向滚动条异步挤压 card 时，card 自己的宽度才会更新；不监听就按旧宽算 grid（横向溢出 2~16px）。
             card.SizeChanged += delegate { if (card.ClientSize.Width != lastCardWidth) layout(); };
             grid.SizeChanged += delegate { layout(); };
-            ((DpiForm)owner).DpiUpdated += delegate { layout(); };
+            DpiForm dpiOwner = owner as DpiForm;
+            if (dpiOwner != null)
+            {
+                EventHandler changed = delegate { layout(); };
+                dpiOwner.DpiUpdated += changed;
+                grid.Disposed += delegate { dpiOwner.DpiUpdated -= changed; };
+            }
             heading.SizeChanged += delegate { layout(); };
             layout();
             return grid;
