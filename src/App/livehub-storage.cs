@@ -89,6 +89,12 @@ internal static partial class LiveHub
         return "http://127.0.0.1:" + port + "/live.flv?t=" + target.SessionId;
     }
 
+    private static bool PotChunkRequest(string requestLine)
+    {
+        return RelaySessionId != null && string.Equals(requestLine,
+            "GET /live.flv?player=potplayer&t=" + RelaySessionId + " HTTP/1.1", StringComparison.Ordinal);
+    }
+
     private static bool RelayRequestAllowed(string requestLine)
     {
         if (RelaySessionId == null) return true;   // 无令牌模式：旧命令行、离线测试直接调 Pump

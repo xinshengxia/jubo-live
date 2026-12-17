@@ -2,6 +2,10 @@
 
 本程序随包分发或调用了下列第三方组件。完整版权与许可原文保存在仓库的 `licenses/` 目录，并随源码、构建输出和发布包一起分发。
 
+## 同系列项目
+
+[聚播 Rust 1.1.18](https://github.com/xinshengxia/jubo-live-rust/tree/4f1c9691691f2e93b79d4520aa4bc67a28919f40) 由 xinshengxia 与贡献者维护，采用 GPL-3.0。C# 版在 `live-resync.lua`、`assets/playback/session-metrics.lua` 和 `src/App/` 适配了进度丢失恢复、会话监测、中转与 PotPlayer 恢复策略。超宽弹幕按相同目标在 DirectComposition 中独立实现。见[许可原文](licenses/jubo-live-rust-GPL-3.0.txt)和 `licenses/SOURCES.json`。
+
 ## 可选播放器外观
 
 - **ModernZ v0.3.3** 由 Samillion 和贡献者维护，继承 mpv OSC、ModernX 等项目的工作。随包提供 LGPL-2.1 Lua 源码、语言文件和专用图标字体。字体包含 Google Material Symbols（Apache-2.0）与 Microsoft Fluent System Icons（MIT）图形。署名、许可原文与上游说明位于 `licenses/player-styles/ModernZ/`。[ModernZ](https://github.com/Samillion/ModernZ)

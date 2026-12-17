@@ -10,6 +10,11 @@ local function install_recovery(resolve_source)
     local busy, stopped, failed = false, false, false
     local delays = {2, 4, 8, 15, 30, 60}
     local attempts, due, previous_pos, stable = 0, nil, nil, 0
+    -- Adapted from Jubo Live Rust 1.1.18 (GPL-3.0, see THIRD_PARTY_NOTICES.md).
+    local armed, missing_since, last_tick, next_probe = false, nil, nil, 0
+    local function report(state)
+        if enabled then mp.commandv("script-message", "livehub-retry-state", state) end
+    end
     local first_load_at, played = nil, false
     local startup_limit = 50
     local original_idle = mp.get_property("idle")
@@ -30,6 +35,7 @@ local function install_recovery(resolve_source)
         generation = generation + 1
         busy, stopped, failed = false, true, false
         due, next_path = nil, nil
+        report("detached")
         restore_idle()
     end
 
@@ -49,7 +55,7 @@ local function install_recovery(resolve_source)
             or relay == "VERIFICATION"
     end
 
-    local function reload(manual)
+    local function reload(manual, lost_clock)
         local current = mp.get_property("path")
         local path = current or (enabled and not stopped and origin)
         if not path or path == "" or busy then return end
@@ -62,29 +68,37 @@ local function install_recovery(resolve_source)
             mp.osd_message(attempts == #delays and "连接仍未恢复，每 60 秒重试一次" or "连接已中断，正在重连…", 2)
         end
         local serial = generation
-        busy, due, stable = true, nil, 0
+        busy, due, stable, missing_since = true, nil, 0, nil
+        report("busy")
         local function valid()
             local active = mp.get_property("path")
             return generation == serial and (active == current or (not active and failed))
         end
         resolve_source(path, function(new_path)
             if not valid() then return end
-            if not manual and (mp.get_property_native("pause") or blocked()) then
+            if not manual and (mp.get_property_native("pause") or blocked()
+                    or (lost_clock and (mp.get_property_native("seeking")
+                        or mp.get_property_number("time-pos") ~= nil))) then
                 busy = false
+                report("clear")
                 return
             end
-            next_path = new_path
-            failed = false
-            mp.commandv("loadfile", new_path, "replace")
+            next_path, failed = new_path, false
+            if mp.commandv("loadfile", new_path, "replace") == nil and busy then
+                next_path, busy, failed = nil, false, true
+                report("busy")
+            end
         end, function()
             if not valid() then return end
             busy = false
             failed = failed or not manual or mp.get_property_native("eof-reached")
+            report(failed and "busy" or "clear")
             if manual then mp.osd_message("刷新直播地址失败，可稍后再试", 4) end
         end)
     end
 
     mp.register_event("start-file", function()
+        armed, missing_since, previous_pos, last_tick = false, nil, nil, nil
         local path = mp.get_property("path")
         if next_path and path == next_path then
             origin = path
@@ -99,6 +113,7 @@ local function install_recovery(resolve_source)
     mp.register_event("file-loaded", function()
         if not stopped then origin = origin or mp.get_property("path") end
         busy, failed = false, false
+        if not stopped then report("clear") end
         previous_pos, stable = nil, 0
     end)
 
@@ -118,6 +133,7 @@ local function install_recovery(resolve_source)
             cancel()
         elseif event.reason == "error" or event.reason == "eof" then
             failed, busy = true, false
+            report("busy")
         end
     end)
     mp.register_event("shutdown", cancel)
@@ -138,12 +154,32 @@ local function install_recovery(resolve_source)
             mp.commandv("quit", "2")
             return
         end
-        if busy or not origin or mp.get_property_native("pause") then return end
+        local now = mp.get_time()
+        if not last_tick or now - last_tick > 3 then missing_since = nil end
+        last_tick = now
+        if busy or not origin or mp.get_property_native("pause") or mp.get_property_native("seeking") then
+            missing_since, previous_pos = nil, nil
+            return
+        end
         local terminal = failed or mp.get_property_native("eof-reached")
         if not terminal then
             due = nil
             local pos = mp.get_property_number("time-pos")
+            -- A fixed numeric clock is not a missing one. A buffering player
+            -- can still advance on its own; never reload on a single read.
+            local active = mp.get_property("path")
+            if not pos and armed and now >= next_probe and (not active or active == origin) and not blocked() then
+                missing_since = missing_since or now
+                if now - missing_since >= 20 then
+                    missing_since, next_probe = nil, now + 60
+                    reload(false, true)
+                    return
+                end
+            else
+                missing_since = nil
+            end
             if pos and previous_pos and pos > previous_pos and pos - previous_pos < 3 then
+                armed = true
                 stable = stable + (pos - previous_pos)
                 if stable >= 15 then attempts = 0 end
             else
@@ -152,9 +188,8 @@ local function install_recovery(resolve_source)
             previous_pos = pos
             return
         end
-        previous_pos, stable = nil, 0
+        previous_pos, stable, missing_since = nil, 0, nil
         if blocked() then due = nil; return end
-        local now = mp.get_time()
         due = due or (now + delays[math.min(attempts + 1, #delays)])
         if now >= due then reload(false) end
     end)

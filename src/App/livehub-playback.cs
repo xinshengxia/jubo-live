@@ -57,7 +57,7 @@ internal static partial class LiveHub
         // 会话号在这里兜底生成：中转 URL 拿它当令牌，状态文件也按它命名，必须早于任何拼串
         CurrentPlaybackCancellation.ThrowIfCancellationRequested();
         if (target.SessionId == null) target.SessionId = NewSessionId();
-        if (allowNetwork)
+        if (allowNetwork && target.RecoveryStarted == 0)
         {
             var preferences = DanmakuConfig.Load(DanmakuHost.ConfigPath());
             target.MonitorRoom = preferences.MonitorPlaybackRoom;
@@ -131,6 +131,7 @@ internal static partial class LiveHub
         if (plan.NeedsRelay)
         {
             int port = StartRelay(plan.Target);
+            plan.Target.Relayed = true;
             arguments = arguments.Replace(RelayPortToken, port.ToString());
         }
         var start = BuildPlayerProcessStartInfo(plan.Player, executable, arguments, openAlConfig);
@@ -241,8 +242,13 @@ internal static partial class LiveHub
         // 读失败就按关处理 —— 画质设置读不到不该让播放起不来。
         try
         {
-            string quality = DanmakuConfig.Load(DanmakuHost.ConfigPath()).MpvQuality;
-            if (quality == "light")
+            string quality = target.Economical ? "economical" :
+                (target.MpvEnhancement ?? DanmakuConfig.Load(DanmakuHost.ConfigPath()).MpvQuality);
+            if (!target.Economical) target.MpvEnhancement = quality;
+            if (quality == "economical")
+                common += " --vo=gpu-next,gpu --scale=bilinear --dscale=bilinear --cscale=bilinear"
+                    + " --correct-downscaling=no --deband=no --interpolation=no";
+            else if (quality == "light")
                 common += " --scale-antiring=0.7";                       // GPU 平均几乎不涨
             else if (quality == "high")
                 common += " --vo=gpu-next,gpu --profile=high-quality";   // GPU 翻倍
@@ -447,6 +453,12 @@ internal static partial class LiveHub
 
     // PotPlayer 路径：先把直播直链解析出来，再交给 PotPlayer 打开。
     // 不用 Streamlink 的本地 HTTP 中转：它给播放器的响应没有长度信息，PotPlayer 会一直停在「即将播放」。
+    private static string PotRelayUrl(Target target)
+    {
+        // Leave the existing session token as the final query field.
+        return RelayUrl(target, RelayPortToken).Replace("?t=", "?player=potplayer&t=");
+    }
+
     private static LaunchPlan ResolvePotPlayerPlan(Target target, bool allowNetwork, bool allowSideEffects)
     {
         // PotPlayer **不随包分发**（专有软件，EULA 不允许再分发），所以「没装」是常态：
@@ -469,6 +481,7 @@ internal static partial class LiveHub
         if (url == null || url.Length == 0)
             throw new InvalidOperationException("没解析出 " + PlatformName(target.Platform) + " 的直播地址");
         target.PotPlaybackTitle = SafeTitle(title);
+        if (plan.NeedsRelay) url = PotRelayUrl(target);
         plan.Arguments = PotPlayerArguments(url, target.PotPlaybackTitle);
         return plan;
     }

@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 internal static partial class LiveHub
 {
-    private static void RunPotPlayerWatcher(string platform, string room, string sessionId, int pid, long startTicks, bool watchRoom)
+    private static void RunPotPlayerWatcher(string platform, string room, string sessionId, int pid, long startTicks, bool watchRoom, bool resume)
     {
         try
         {
@@ -20,6 +20,12 @@ internal static partial class LiveHub
                 if (target == null) return;
                 target.SessionId = sessionId;
                 string relayState = SessionRelayStatePath(target);
+                if (resume)
+                {
+                    var monitor = new Thread(new ThreadStart(delegate { WatchPotRecovery(player, startTicks, target); }));
+                    monitor.IsBackground = true;
+                    monitor.Start();
+                }
                 if (watchRoom)
                 {
                     // The room lookup can block. Keep window events on their own queue
@@ -83,6 +89,11 @@ internal static partial class LiveHub
             };
             RefreshOwnership(GetForegroundWindow());
             timer.Start();
+        }
+
+        internal static bool ReopenPaused(IntPtr window)
+        {
+            return PostMessageW(window, WmCommand, new IntPtr(ReopenCurrentFile), IntPtr.Zero);
         }
 
         private static bool RelayEnded(string relayState)

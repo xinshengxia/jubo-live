@@ -47,6 +47,9 @@ internal static partial class LiveHub
         public Process PendingRelay;
         public bool MonitorRoom = true;
         public bool RelayBiliFlv;
+        public bool Relayed, Economical, PotResume;
+        public string MpvEnhancement;
+        public long RecoveryStarted;
         public int ActualBiliQuality;
         public List<BiliStreamCandidate> PotBiliCandidates;
         public string PotPlaybackTitle;
@@ -67,6 +70,8 @@ internal static partial class LiveHub
         public long LaunchAt;
         public string PlaybackPhase = "waiting";
         public string DisplayState = "等待媒体";
+        public readonly PlaybackHealth Health = new PlaybackHealth();
+        public bool SamplingHealth;
         public long PotStatusAt;
         public string PotStatus;
         public bool Ended;
@@ -427,8 +432,10 @@ internal static partial class LiveHub
                     long startTicks;
                     if (long.TryParse(args[6], out startTicks))
                     {
-                        if (args[5] == "pot" || args[5] == "pot-room")
-                            RunPotPlayerWatcher(args[1], args[2], args[3], playerId, startTicks, args[5] == "pot-room");
+                        if (args[5] == "pot" || args[5] == "pot-room" || args[5] == "pot-resume" || args[5] == "pot-room-resume")
+                            RunPotPlayerWatcher(args[1], args[2], args[3], playerId, startTicks,
+                                args[5] == "pot-room" || args[5] == "pot-room-resume",
+                                args[5] == "pot-resume" || args[5] == "pot-room-resume");
                         else if (args[5] == "room")
                         {
                             try

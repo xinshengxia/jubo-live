@@ -4,14 +4,15 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-// Each accepted message has one premultiplied texture. DWM evaluates the horizontal
+// Each message has one motion clock for all its texture tiles. DWM evaluates the horizontal
 // animation after Commit. The scheduler still owns admission, position and expiry.
 internal sealed class DanmakuComposition : IDisposable
 {
     private sealed class Sprite
     {
         internal readonly IntPtr[] Visuals = new IntPtr[4];
-        internal IntPtr Surface, Animation;
+        internal IntPtr[] Surfaces;
+        internal IntPtr Animation;
         internal int Revision, TextOpacity, Height, Seen;
         internal float X, Y, Speed;
     }
@@ -177,12 +178,21 @@ internal sealed class DanmakuComposition : IDisposable
                 || sprite.TextOpacity != renderer.CompositionTextOpacity;
             if (changed)
             {
-                using (Bitmap bitmap = renderer.RenderCompositionMessage(message))
+                // Rebuild the child tree only for a changed wide message. The
+                // single-surface fast path still replaces content in place.
+                if (sprite.Surfaces != null && (sprite.Surfaces.Length > 1 || DanmakuRenderer.CompositionWidth(message) > TileWidth))
+                    for (int index = 0; index < _branches.Length; index++) Detach(sprite, index);
+                ReleaseTiles(sprite);
+                int total = DanmakuRenderer.CompositionWidth(message);
+                sprite.Surfaces = new IntPtr[(total - 1) / TileWidth + 1];
+                for (int i = 0; i < sprite.Surfaces.Length; i++)
                 {
-                    IntPtr surface = Upload(bitmap);
-                    Release(ref sprite.Surface);
-                    sprite.Surface = surface;
-                    sprite.Height = bitmap.Height;
+                    Rectangle tile = TileBounds(total, i, (int)Math.Ceiling(message.Height) + 2 * DanmakuRenderer.CompositionPadding);
+                    using (Bitmap bitmap = renderer.RenderCompositionTile(message, tile))
+                    {
+                        sprite.Surfaces[i] = Upload(bitmap);
+                        sprite.Height = bitmap.Height;
+                    }
                 }
                 sprite.Revision = message.VisualRevision;
                 sprite.TextOpacity = renderer.CompositionTextOpacity;
@@ -207,7 +217,7 @@ internal sealed class DanmakuComposition : IDisposable
                 bool attach = sprite.Visuals[index] == IntPtr.Zero;
                 if (attach) sprite.Visuals[index] = CreateObject(7);
                 IntPtr visual = sprite.Visuals[index];
-                if (changed || attach) SetObject(visual, 15, sprite.Surface); // SetContent
+                if (changed || attach) SetTileContent(visual, sprite.Surfaces);
                 if (move || attach)
                 {
                     if (sprite.Animation != IntPtr.Zero) SetObject(visual, 3, sprite.Animation); // Animated X
@@ -229,6 +239,43 @@ internal sealed class DanmakuComposition : IDisposable
             _sprites.Remove(message);
         }
         _expired.Clear();
+    }
+
+    // Bound every surface independently of player width. The parent carries
+    // both motion and clipping; integer offsets keep adjacent tiles aligned.
+    private const int TileWidth = 2048;
+    internal static Rectangle TileBounds(int total, int index, int height)
+    {
+        int x = checked(index * TileWidth);
+        if (x < 0 || x >= total || height <= 0) throw new ArgumentOutOfRangeException();
+        return new Rectangle(x, 0, Math.Min(TileWidth, total - x), height);
+    }
+
+    private void SetTileContent(IntPtr visual, IntPtr[] surfaces)
+    {
+        if (surfaces.Length == 1)
+        {
+            SetObject(visual, 15, surfaces[0]);
+            return;
+        }
+        for (int i = 0; i < surfaces.Length; i++)
+        {
+            IntPtr tile = CreateObject(7);
+            try
+            {
+                SetObject(tile, 15, surfaces[i]);
+                SetFloat(tile, 4, i * TileWidth);
+                AddVisual(visual, tile);
+            }
+            finally { Release(ref tile); }
+        }
+    }
+
+    private static void ReleaseTiles(Sprite sprite)
+    {
+        if (sprite.Surfaces == null) return;
+        for (int i = 0; i < sprite.Surfaces.Length; i++) Release(ref sprite.Surfaces[i]);
+        sprite.Surfaces = null;
     }
 
     private void SetMotion(Sprite sprite, FlyingDanmaku message, int width, long stamp)
@@ -309,7 +356,7 @@ internal sealed class DanmakuComposition : IDisposable
     {
         for (int index = 0; index < sprite.Visuals.Length; index++) Release(ref sprite.Visuals[index]);
         Release(ref sprite.Animation);
-        Release(ref sprite.Surface);
+        ReleaseTiles(sprite);
     }
 
     private void ReleaseSprites()

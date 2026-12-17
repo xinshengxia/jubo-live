@@ -40,6 +40,7 @@ local function fixture(in_session, fail_first)
             else
                 props["eof-reached"]=false;props["time-pos"]=0;callbacks["file-loaded"]();callbacks["playback-restart"]()
             end
+            return true
         end
     }
     package.loaded.mp=fake
@@ -50,7 +51,7 @@ local function fixture(in_session, fail_first)
     function state:tick(seconds)
         for _=1,seconds do
             self.now=self.now+1
-            if props.path and not props.pause and not props["eof-reached"] then
+            if not self.freeze and props["time-pos"] and props.path and not props.pause and not props["eof-reached"] then
                 props["time-pos"]=props["time-pos"]+1
             end
             for _,fn in ipairs(ticks) do fn() end
@@ -85,6 +86,26 @@ local ok,err=pcall(function()
     s=fixture(true);write(room_file,"UNKNOWN");s.remaining_errors=7;s:eof();s:tick(320)
     assert(#s.loads==8 and s.props.path and s.loads[7]-s.loads[6]>=60,"long outage backs off and later recovers")
     s:tick(18);local now=s.now;s:eof();s:tick(4);assert(#s.loads==9 and s.loads[9]-now<=4,"sustained media resets delay")
+    s=fixture(true);s.props["time-pos"]=nil;s:tick(30)
+    assert(#s.loads==0,"no progress yet")
+    s.props["time-pos"]=0;s:tick(3);s.freeze=true;s:tick(30)
+    assert(#s.loads==0,"a fixed numeric clock must not trigger a reload")
+    s.freeze=false;s.props["time-pos"]=nil;s:tick(20)
+    assert(#s.loads==0,"twenty seconds since the first missing observation are required")
+    s:tick(1);assert(#s.loads==1,"clock loss after progression")
+    s:tick(3);s.props["time-pos"]=nil;s:tick(60)
+    assert(#s.loads==1,"cooldown before another clock evaluation")
+    s:tick(17);assert(#s.loads==2,"next attempt needs a full new observation period")
+    for _,guard in ipairs({"pause","seeking","offline","verification","suspend","switch"}) do
+        s=fixture(true);s:tick(4);s.props["time-pos"]=nil;s:tick(16)
+        if guard=="offline" then write(room_file,"OFFLINE")
+        elseif guard=="verification" then write(relay_file,"VERIFICATION")
+        elseif guard=="suspend" then s.now=s.now+12
+        elseif guard=="switch" then s:change()
+        else s.props[guard]=true end
+        s:tick(8);s.props[guard]=false;write(room_file,"LIVE");write(relay_file,"")
+        s:tick(10);assert(#s.loads==0,"clock guard: "..guard)
+    end
     for _,action in ipairs({"stop","change","quit"}) do
         s=fixture(true);s:eof();s:tick(1);s[action](s);s:eof();s:tick(80)
         assert(#s.loads==0 and s.props.idle=="no","cancel after "..action)

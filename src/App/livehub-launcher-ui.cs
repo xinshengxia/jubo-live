@@ -431,7 +431,7 @@ internal static partial class LiveHub
         enhanceLabel.SetBounds(18, 99, 72, 24);
         form.Controls.Add(enhanceLabel);
         enhanceBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        enhanceBox.Items.AddRange(new object[] { "无", "轻度", "高质量" });
+        enhanceBox.Items.AddRange(new object[] { "无", "轻度", "高质量", "多开省资源" });
         try { enhanceBox.SelectedIndex = Math.Max(0, Array.IndexOf(pqIds, DanmakuHost.LoadOrCreateConfig().MpvQuality)); }
         catch (Exception) { enhanceBox.SelectedIndex = 0; }
         enhanceBox.SetBounds(94, 95, 150, 28);
@@ -440,9 +440,16 @@ internal static partial class LiveHub
             + "无：使用播放器默认渲染设置。\r\n"
             + "轻度：启用 --scale-antiring=0.7，减轻缩放边缘振铃。\r\n"
             + "高质量：使用 --profile=high-quality。\r\n"
+            + "多开省资源：简化缩放，画面可能略软，仅本次运行有效。\r\n"
             + "显卡负载随分辨率、帧率和硬件而变化。");
         enhanceBox.SelectedIndexChanged += delegate
         {
+            if (syncingWorkbench || enhanceBox.SelectedIndex < 0) return;
+            if (enhanceBox.SelectedIndex == pqIds.Length)
+            {
+                status.Text = "多开省资源仅对本次运行中新开的 mpv 生效，已保存的画质偏好不变。";
+                return;
+            }
             try
             {
                 DanmakuConfig cfg = DanmakuHost.LoadOrCreateConfig();
@@ -560,6 +567,7 @@ internal static partial class LiveHub
         form.Controls.Add(reopen);
         sessionsList.View = View.Details;
         sessionsList.FullRowSelect = true;
+        sessionsList.MultiSelect = false;
         sessionsList.HideSelection = false;
         sessionsList.Columns.Add("房间", 250);
         sessionsList.Columns.Add("播放器", 100);
@@ -602,6 +610,7 @@ internal static partial class LiveHub
             if (Application.MessageLoop) foreach (string p in platforms) LoginHealth.RequestCheck(p, false);
             PumpWorkbenchAvatars();
             RefreshSessions();
+            PollPlaybackHealth();
         };
         watchTimer.Start();
 
@@ -1431,6 +1440,7 @@ internal static partial class LiveHub
                 else if (down) state = "已下播";
                 else if (session.Ended) state = session.PlaybackPhase == "failed" ? "起播失败" : "播放器已退出";
                 else if (relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)) state = "重播 · 流取不到";
+                else if (CurrentAlert(session) != 0) state = "播放异常";
                 else if (relayState == "RECONNECTING" || session.PlaybackPhase == "retrying") state = "重连中";
                 else if (session.PlaybackPhase == "unconfirmed") state = "未确认起播";
                 else if (session.HistoryRecorded) state = session.LiveState == RoomStateKind.Replay
@@ -1484,6 +1494,8 @@ internal static partial class LiveHub
                 return;
             }
             target.SessionId = Guid.NewGuid().ToString("N");
+            target.Economical = player == "mpv" && enhanceBox.SelectedIndex == pqIds.Length;
+            target.PotResume = player == "potplayer" && potResume != null && potResume.SelectedIndex == 1;
             target.Quality = qualityBox.SelectedIndex == 2 ? "smooth" : qualityBox.SelectedIndex == 1 ? "high" : "best";
             target.BufferMode = bufferBox.SelectedIndex == 1 ? "low" : "stable";
             target.DanmakuMode = danmakuBox.SelectedIndex == 1 ? "on" : danmakuBox.SelectedIndex == 2 ? "off" : "auto";
@@ -1603,6 +1615,7 @@ internal static partial class LiveHub
                             session.PlayerStartedUtc = process.StartTime.ToUniversalTime();
                         }
                         catch (Exception ex) { Diagnostics.Report("会话进程身份记录", ex); }
+                        if (target.RecoveryStarted > 0) session.Health.Replacement(target.RecoveryStarted);
                         sessions.Insert(0, session);
                         PruneEndedDuplicateSessions(sessions);
                         if (sessions.Count > 20)

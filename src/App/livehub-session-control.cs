@@ -69,6 +69,7 @@ internal static partial class LiveHub
             resyncSession.Enabled = !closingSession && currentLaunch == null && session != null && !session.Ended;
             // 重新打开保留原语义：会话结束后仍可用（就是「重开刚才的房间」）。
             reopen.Enabled = !closingSession && currentLaunch == null && session != null;
+            RefreshHealthActions(session);
             UpdateSessionSyncDiagnostics();
         }
 
@@ -76,6 +77,8 @@ internal static partial class LiveHub
         {
             PlaybackSession session = SelectedPlaybackSession();
             if (session == null || closingSession || (resync && currentLaunch != null)) return;
+            if (resync && (session.Ended || pickingPlaybackTool)) return;
+            Target replacement = resync ? ReplacementTarget(session.Target, PlaybackMs()) : null;
             closingSession = true;
             session.UserStopped = true;
             UpdateSessionActions();
@@ -92,11 +95,7 @@ internal static partial class LiveHub
                         RefreshSessions();
                         if (resync)
                         {
-                            input.Text = session.Target.Platform + ":" + session.Target.Room;
-                            qualityBox.SelectedIndex = session.Target.Quality == "smooth" ? 2 : session.Target.Quality == "high" ? 1 : 0;
-                            bufferBox.SelectedIndex = session.Target.BufferMode == "low" ? 1 : 0;
-                            danmakuBox.SelectedIndex = session.Target.DanmakuMode == "on" ? 1 : session.Target.DanmakuMode == "off" ? 2 : 0;
-                            Launch(session.Player);
+                            LaunchTarget(replacement, session.Player);
                         }
                         else status.Text = "已停止选中会话；其他播放器不受影响。";
                         UpdateSessionActions();

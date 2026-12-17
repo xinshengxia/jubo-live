@@ -52,6 +52,25 @@ internal static partial class LiveHub
         return success && status <= 2;
     }
 
+    private static bool ReadPotClock(IntPtr window, int pid, PlaybackReading result)
+    {
+        ulong status, after;
+        UIntPtr position, duration;
+        if (!IsPotPlayerWindow(window, pid) || !TryReadPotStatus(window, out status) || status == 0
+            || !IsPotPlayerWindow(window, pid)
+            || SendMessageTimeoutW(window, 0x400, (UIntPtr)0x5004, IntPtr.Zero, 2, 25, out position) == IntPtr.Zero
+            || position.ToUInt64() > int.MaxValue) return false;
+        if (IsPotPlayerWindow(window, pid)
+            && SendMessageTimeoutW(window, 0x400, (UIntPtr)0x5002, IntPtr.Zero, 2, 25, out duration) != IntPtr.Zero
+            && duration.ToUInt64() > 0 && duration.ToUInt64() <= int.MaxValue)
+            result.Duration = (long)duration.ToUInt64();
+        if (!IsPotPlayerWindow(window, pid) || !TryReadPotStatus(window, out after) || after != status) return false;
+        result.Mode = status == 1 ? "paused" : "running";
+        result.Position = (long)position.ToUInt64();
+        result.Generation = window.ToInt64();
+        return true;
+    }
+
     private static string PotPlaybackStatus(PlaybackSession session)
     {
         // Query the owned process only, with a bounded wait if its UI is busy.
@@ -87,7 +106,8 @@ internal static partial class LiveHub
                 if (length == 0 || length == data.Length || data[length-1] != 10) return null;
                 string[] fields = Encoding.ASCII.GetString(data, 0, length-1).TrimEnd('\r').Split(' ');
                 int sourcePid;
-                if (fields.Length != 7 || fields[0] != "v1" || !int.TryParse(fields[2], NumberStyles.None, MetricCulture, out sourcePid)
+                if (!((fields.Length == 7 && fields[0] == "v1") || (fields.Length == 8 && fields[0] == "v2")
+                    || (fields.Length == 11 && fields[0] == "v3")) || !int.TryParse(fields[2], NumberStyles.None, MetricCulture, out sourcePid)
                     || sourcePid != pid || !long.TryParse(fields[1], NumberStyles.None, MetricCulture, out timestamp)
                     || timestamp > now || timestamp < now - 4) return null;
                 return fields;
@@ -111,15 +131,50 @@ internal static partial class LiveHub
         return long.TryParse(value, NumberStyles.None, MetricCulture, out count) ? count.ToString(MetricCulture) : "—";
     }
 
-    internal static string ReadMpvMetrics(string statePath, int pid, long now)
+    private static string[] LatestMpvSlot(string statePath, int pid, long now, out long stamp)
     {
         long recent, prior;
         string first = statePath + ".metrics";
         var a = ReadMetricSlot(first + "0", pid, now, out recent);
         var b = ReadMetricSlot(first + "1", pid, now, out prior);
         var fields = a != null && (b == null || recent >= prior) ? a : b;
+        stamp = ReferenceEquals(fields, a) ? recent : prior;
+        return fields;
+    }
+
+    private static bool ReadMpvClock(PlaybackReading result, string statePath, int pid, long now)
+    {
+        long stamp, position = -1, generation;
+        var fields = LatestMpvSlot(statePath, pid, now, out stamp);
+        if (fields == null || fields[0] != "v3" || (fields[7] != "playing" && fields[7] != "waiting")
+            || !long.TryParse(fields[10], NumberStyles.None, MetricCulture, out generation) || generation <= 0
+            || (fields[8] != "-" && (!long.TryParse(fields[8], NumberStyles.None, MetricCulture, out position)
+                || position > 100000000000L))) return false;
+        switch (fields[9])
+        {
+            case "running": case "paused": case "seeking": case "retrying":
+            case "detached": case "idle": case "buffering": break;
+            default: return false;
+        }
+        if (fields[6] != "-")
+        {
+            double seconds;
+            if (!double.TryParse(fields[6], NumberStyles.AllowDecimalPoint, MetricCulture, out seconds)
+                || !(seconds >= 0 && seconds <= 1e7)) return false;
+            result.Cache = (long)Math.Round(seconds * 1000);
+        }
+        result.Mode = fields[9];
+        result.Generation = generation;
+        result.Stamp = stamp;
+        result.Position = position;
+        return true;
+    }
+
+    internal static string ReadMpvMetrics(string statePath, int pid, long now)
+    {
+        long stamp;
+        var fields = LatestMpvSlot(statePath, pid, now, out stamp);
         if (fields == null) return "mpv 暂无新采样";
-        long stamp = ReferenceEquals(fields, a) ? recent : prior;
         string time = DateTimeOffset.FromUnixTimeSeconds(stamp).LocalDateTime.ToString("HH:mm:ss", MetricCulture);
         return "A-V " + MetricNumber(fields[3], true) + " ms  ·  丢帧 解码 " + MetricCount(fields[4])
             + " / 输出 " + MetricCount(fields[5]) + "  ·  缓存 " + MetricNumber(fields[6], false) + " s  ·  采样 " + time;

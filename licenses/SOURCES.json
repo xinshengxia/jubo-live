@@ -2,6 +2,16 @@
   "schema": "livehub-third-party-sources/1",
   "reviewedOn": "2026-11-07",
   "scope": "License verification snapshots, not assertions of the original adoption revisions",
+  "relatedProject": {
+    "source": "https://github.com/xinshengxia/jubo-live-rust",
+    "commit": "4f1c9691691f2e93b79d4520aa4bc67a28919f40",
+    "author": "xinshengxia and contributors",
+    "usage": "Adapted mpv recovery and metrics, playback health, PotPlayer and relay policies. Independent DirectComposition tile implementation.",
+    "upstreamPath": "LICENSE",
+    "license": "GPL-3.0",
+    "localPath": "licenses/jubo-live-rust-GPL-3.0.txt",
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+  },
   "player_styles": [
     {
       "name": "ModernZ",
@@ -115,6 +125,14 @@
     }
   ],
   "files": [
+    {
+      "path": "licenses/jubo-live-rust-GPL-3.0.txt",
+      "sha256": "3972DC9744F6499F0F9B2DBF76696F2AE7AD8AF9B23DDE66D6AF86C9DFB36986",
+      "upstreamRepository": "xinshengxia/jubo-live-rust",
+      "upstreamCommit": "4f1c9691691f2e93b79d4520aa4bc67a28919f40",
+      "upstreamPath": "LICENSE",
+      "url": "https://github.com/xinshengxia/jubo-live-rust/blob/4f1c9691691f2e93b79d4520aa4bc67a28919f40/LICENSE"
+    },
     {
       "path": "licenses/douyinLive-LICENSE.txt",
       "sha256": "792D236D726B8BD52D4958CBBF40F160D19491C94915C4EF4416411F5051B008",

@@ -20,8 +20,8 @@ internal static partial class LiveHub
     //  1) 斗鱼 CDN 的响应是 Connection: keep-alive 且既没有 Content-Length 也没有 chunked，
     //     HTTP/1.1 下 body 没有边界，PotPlayer 会永远停在「即将播放」
     //     （虎牙是 chunked、B站 是 Connection: close，所以它们直接给直链就行；mpv/ffmpeg 不在乎）。
-    //  2) 给 PotPlayer 的响应要照抄 B站 CDN 的形状：Connection: close + 裸字节流。
-    //     实测给它 chunked 反而会被卡住（同样的流，chunked 卡、裸流播）。
+    //  2) 仅带本次会话标记的 PotPlayer HTTP/1.1 请求使用分块传输，规避长响应的 4 GiB 边界。
+    //     mpv 和 HTTP/1.0 仍返回连续 FLV。两条路径都只在整场响应结束时断开。
     //  3) PotPlayer 会先开一条连接探测、再开第二条正式播；斗鱼一个直链基本只够喂一条连接，
     //     所以每条连接都要重新解析一次直链（复用旧链接第二条只能收到 ~31KB 就 EOF）。
     // 曾经有个 PickFreePort()（先绑 0 拿端口→立刻释放→把端口交给子进程去绑）。2026-09-20 删掉：
@@ -186,6 +186,7 @@ internal static partial class LiveHub
         try
         {
             string role = pot ? (watchRoom ? "pot-room" : "pot") : "room";
+            if (pot && target.PotResume && target.Relayed) role += "-resume";
             string extra = " " + role + " " + player.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture);
             var start = new ProcessStartInfo(Application.ExecutablePath,
                 "--watch " + target.Platform + " " + target.Room + " " + target.SessionId + " " + player.Id + extra + ChildProcessPathArguments());
@@ -472,13 +473,31 @@ internal static partial class LiveHub
         { PublishRelayStatus(statusFile, "ERROR"); listener.Stop(); return; }
         // 重播暂时取不到流也让播放器连进来：live-title.lua 会显示准确原因，Pump 按 20 秒节流重试。
         // 真 OFF 已在 ResolveRelayUrlFresh 里置 offline，仍走 ERROR，不会打开一个假的播放窗口。
-        PublishRelayStatus(statusFile, "READY " + boundPort);
+        using (var channel = new RelayChannel(RelaySessionId))
+        {
+            PublishRelayStatus(statusFile, "READY " + boundPort);
+            ServeRelay(listener, platform, room, firstAddress, ownership, channel);
+        }
+        listener.Stop();
+        PublishRelayState(platform, room, "");
+    }
+
+    private static void ServeRelay(TcpListener listener, string platform, string room, RelayFirstAddress firstAddress,
+        RelayOutputOwnership ownership, RelayChannel channel)
+    {
         DateTime started = DateTime.UtcNow;
         DateTime lastClient = DateTime.UtcNow;
         int[] active = new int[1];
         bool served = false;
+        long lastFlow = -1;
         while (true)
         {
+            long now = PlaybackMs();
+            if (now / 500 != lastFlow)
+            {
+                channel.Write(ownership, now);
+                lastFlow = now / 500;
+            }
             if (RelayShouldExit(served, active[0], started, lastClient, DateTime.UtcNow)) break;
             if (!listener.Pending()) { Thread.Sleep(60); continue; }
             // PotPlayer 会先开一个连接探测、再开一个正式播放；必须并发服务，否则第二个连接被堵住（表现为有码率但黑屏）
@@ -519,8 +538,6 @@ internal static partial class LiveHub
             worker.IsBackground = true;
             worker.Start();
         }
-        listener.Stop();
-        PublishRelayState(platform, room, "");
     }
 
     private static string RelayLogFile;
@@ -561,21 +578,24 @@ internal static partial class LiveHub
         }
         if (relayTerminalOffline) { RejectRelayRequest(output, "410 Gone"); return; }
         long connection = ownership.Attach();
-        try { TransferRelay(client, output, platform, room, resolveUpstream, ownership, connection); }
-        finally { ownership.Detach(connection); }
+        RelayFlow flow = ownership.Counters(connection);
+        var body = new RelayBody(output, PotChunkRequest(firstLine), flow);
+        try
+        {
+            body.Headers();
+            TransferRelay(client, body, platform, room, resolveUpstream, ownership, connection, flow);
+            if (!ClientGone(client)) body.Finish();
+        }
+        finally
+        {
+            ownership.Detach(connection);
+            RelayLog("连接结束 " + flow.Frame(PlaybackMs(), 0).TrimEnd());
+        }
     }
 
-    private static void TransferRelay(TcpClient client, NetworkStream output, string platform, string room,
-        RelayResolver resolveUpstream, RelayOutputOwnership ownership, long connection)
+    private static void TransferRelay(TcpClient client, RelayBody output, string platform, string room,
+        RelayResolver resolveUpstream, RelayOutputOwnership ownership, long connection, RelayFlow flow)
     {
-        // 立刻回响应头（探测连接也要马上有响应），再去连上游
-        // 形状照抄 B站 CDN（实测 PotPlayer 认）：无长度、无分块、Connection: close，裸字节流
-        byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\n"
-            + "Server: live-hub\r\n"
-            + "Content-Type: video/x-flv\r\n"
-            + "Connection: close\r\n\r\n");
-        output.Write(head, 0, head.Length);
-
         bool firstUpstream = true;
         long totalBytes = 0;
         long reportBytes = 0;
@@ -603,7 +623,7 @@ internal static partial class LiveHub
         string finalState = "RECONNECTING";
         while (!budget.Exhausted && consecutiveOutage.Elapsed < TimeSpan.FromMinutes(3))
         {
-            if (relayTerminalOffline) return;
+            if (relayTerminalOffline) { flow.State("ended"); return; }
             if (ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
             bool offline;
             string upstream = resolveUpstream(out offline);
@@ -612,11 +632,13 @@ internal static partial class LiveHub
             {
                 if (!relayWaitAfterOffline)
                 {
+                    flow.State("ended");
                     relayTerminalOffline = true;
                     PublishRelayState(platform, room, RelayOfflineEnded);
                     return;
                 }
                 // 主播下播：**不要**断掉播放器连接——挂在这里等重开，播放器那边由状态文件显示「已下播」
+                flow.State("waiting");
                 if (publishedState != "OFFLINE")
                 {
                     publishedState = "OFFLINE";
@@ -644,12 +666,14 @@ internal static partial class LiveHub
                 string resolverState = ReadActiveRelayState(platform, room);
                 if (resolverState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal))
                 {
+                    flow.State("waiting");
                     publishedState = "REPLAY-UNAVAILABLE";
                     string reason = resolverState.Substring("REPLAY-UNAVAILABLE|".Length);
                     RelayLog(ReplayUnavailableMessage(reason) + "，" + RelayRetrySeconds + " 秒后再试");
                     if (!WaitRelayRetry(client, Math.Max(2000, RelayRetrySeconds * 1000))) return;
                     continue;
                 }
+                flow.State(resolverState.StartsWith("VERIFICATION", StringComparison.Ordinal) ? "waiting" : "retrying");
                 if (publishedState != "RECONNECTING")
                 {
                     publishedState = "RECONNECTING";
@@ -697,7 +721,7 @@ internal static partial class LiveHub
                         // 播放器可能在等首包时就断开（实测 PotPlayer 约 1 秒没数据就重连）：
                         // 这里和下面转发 tag 一样按「播放器断开」处理，直接结束这条连接，
                         // 别掉进 catch 被当成上游异常，白解析一次地址再重连。
-                        try { output.Write(flvHeader, 0, flvHeader.Length); }
+                        try { output.Send(flvHeader, false); }
                         catch (Exception) { RelayLog("播放器断开，结束"); return; }
                         totalBytes += flvHeader.Length;
                         trackFlags = flvHeader[4];
@@ -727,10 +751,10 @@ internal static partial class LiveHub
                             RelayLog("时间线修正[" + RelayHostForLog(upstream) + "] 原因=" + timeline.LastReason
                                 + " 原始跳变=" + timeline.LastJumpMs + "ms 累计修正=" + timeline.Corrections
                                 + " 跨代际跳变=" + timeline.Jumps);
-                        try { output.Write(tag, 0, tag.Length); }
+                        int advancedTrack = mediaTracks.Observe(tag);
+                        try { output.Send(tag, advancedTrack == 1); }
                         catch (Exception) { RelayLog("播放器断开，结束"); return; }
                         totalBytes += tag.Length;
-                        int advancedTrack = mediaTracks.Observe(tag);
                         if (advancedTrack >= 0)
                         {
                             bool allTracksActive = deadline.Advance(advancedTrack);
@@ -803,6 +827,7 @@ internal static partial class LiveHub
             // 播放器已经走了就别再解析上游地址：解析一次就是一次整页抓取
             // （实测死循环时 25 秒能抓 30 多次抖音房间页），只等新连接进来。
             if (ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
+            flow.State("retrying");
             if (publishedState != "RECONNECTING"
                 && (publishedState != "ONLINE" || deadline.MediaStalled || mediaProgress.ElapsedMilliseconds >= 1500))
             {
@@ -823,6 +848,7 @@ internal static partial class LiveHub
         // 以前这里无条件写空串（= 一切正常）。但能走到这一行，要么重连次数打满、要么重开等待超时，
         // 都是「中转要结束了」——写空串等于骗播放器说一切正常：画面停住却没有任何提示。
         // 正常收尾（播放器断开）走的是上面的 return，不会到这里。
+        flow.State("ended");
         if (finalState != null) ownership.Publish(connection, true, delegate
         {
             PublishRelayState(platform, room, finalState);

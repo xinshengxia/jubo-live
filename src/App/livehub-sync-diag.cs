@@ -116,6 +116,7 @@ internal static partial class LiveHub
             line.Append(" player=").Append(session.Player == "potplayer" ? "potplayer" : "mpv");
             line.Append(" sync=").Append(SafeLogField(PlaybackSyncSummary(session.Player, session.Target)));
             line.Append(" 播放器采样=").Append(PlayerMetricsSummary(session, true));
+            line.Append(" 健康=").Append(SafeLogField(HealthDetails(session)));
             line.Append(" relay=");
             if (diag.Count == 0) line.Append("none");
             else
@@ -175,6 +176,8 @@ internal static partial class LiveHub
             string sync = PlaybackSyncSummary(session.Player, session.Target);
             string relay = RelayDiagSummary(ReadRelayDiagText(session.Target));
             string text = PlayerMetricsSummary(session) + "\r\n同步基线：" + sync + "\r\n中继：" + relay;
+            string details = HealthDetails(session);
+            if (details.Length > 0) text = details + "\r\n" + text;
             if (workbenchSessionSync.Text != text)
             {
                 workbenchSessionSync.Text = text;

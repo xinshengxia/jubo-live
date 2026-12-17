@@ -1592,18 +1592,22 @@ internal sealed partial class DanmakuRenderer : IDisposable
     // Padding admits bicubic filter edges and subpixel offsets. The visual subtracts it
     // from the scheduler's content origin, so measured lanes and lifetimes stay identical.
     internal const int CompositionPadding = 3;
-    internal Bitmap RenderCompositionMessage(FlyingDanmaku message)
+    internal static int CompositionWidth(FlyingDanmaku message)
+    {
+        return checked((int)Math.Ceiling(message.VisualWidth) + CompositionPadding * 2);
+    }
+
+    internal Bitmap RenderCompositionTile(FlyingDanmaku message, Rectangle tile)
     {
         int padding = CompositionPadding;
-        Bitmap bitmap = new Bitmap((int)Math.Ceiling(message.VisualWidth) + padding * 2,
-            (int)Math.Ceiling(message.Height) + padding * 2, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        Bitmap bitmap = new Bitmap(tile.Width, tile.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         try
         {
             using (Graphics g = Graphics.FromImage(bitmap))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                DrawMessageBitmap(g, message, padding, padding);
+                DrawMessageBitmap(g, message, padding - tile.X, padding);
             }
             return bitmap;
         }

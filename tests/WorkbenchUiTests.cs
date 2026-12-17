@@ -245,7 +245,10 @@ internal static partial class HardeningTests
     private static void WorkbenchForceLayout(Control control)
     {
         control.PerformLayout();
-        foreach (Control child in control.Controls) WorkbenchForceLayout(child);
+        // Each page is checked separately at every scale. Forcing layout on
+        // all hidden pages here repeats expensive work without observing it.
+        foreach (Control child in control.Controls)
+            if (WorkbenchLocallyVisible(child)) WorkbenchForceLayout(child);
     }
 
     private static void WorkbenchCheckViewport(Control root, int dpi)
@@ -308,7 +311,7 @@ internal static partial class HardeningTests
     {
         WithWorkbenchForm(1, delegate(Form form)
         {
-            foreach (var pair in new Dictionary<string, int> { { "qualityBox", 3 }, { "bufferBox", 2 }, { "danmakuBox", 3 }, { "scBox", 4 }, { "enhanceBox", 3 } })
+            foreach (var pair in new Dictionary<string, int> { { "qualityBox", 3 }, { "bufferBox", 2 }, { "danmakuBox", 3 }, { "scBox", 4 }, { "enhanceBox", 4 } })
             {
                 IList options = WorkbenchOptions(WorkbenchField(form, pair.Key), pair.Key);
                 Check(options.Count == pair.Value, "工作台：原设置选项完整 " + pair.Key);

@@ -1003,6 +1003,14 @@ internal static partial class HardeningTests
         TestRunner.Add("播放", "mpv 直播音频时钟与缓冲画质策略", TestMpvLiveClockPolicy);
         TestRunner.Add("播放", "所选播放器指标的来源、丢帧与过期", TestPlayerMetrics);
         TestRunner.Add("播放", "播放确认归属、加载与实际画质", TestOwnedPlaybackPhase);
+        TestRunner.Add("播放恢复", "进度停滞、时钟丢失与误操作保护", TestPlaybackIncidents);
+        TestRunner.Add("播放恢复", "动态时移窗口与大流量边界", TestPotProgress);
+        TestRunner.Add("播放恢复", "共享计数与并发探测隔离", TestRelayChannel);
+        TestRunner.Add("播放恢复", "无人值守恢复条件和中止条件", TestPotResumeWatch);
+        TestRunner.Add("播放恢复", "中转分块、进度计数及超时诊断", TestRelayFraming);
+        TestRunner.Add("播放恢复", "采样归属、省资源选项与单会话重开", TestTelemetryAndOptions);
+        TestRunner.Add("播放恢复", "超宽弹幕分块和像素边界", TestWideComposition);
+        TestRunner.Add("播放恢复", "临时选项和异常操作仅限所选会话", TestHealthWorkbench);
         TestRunner.Add("播放", "有效媒体推进与中转会话主连接", TestRelayMediaOwnership);
         TestRunner.Add("播放", "取消启动会中断外部解析等待", TestLaunchCaptureCancellation);
         TestRunner.Add("播放", "PotPlayer 有归属窗口才确认同档换线", TestPotCandidatePolicy);

@@ -5,7 +5,12 @@ local state = (mp.get_property_native("options/script-opts") or {}).live_title_s
 if not state or state == "" then return end
 local pid = mp.get_property_number("pid")
 if not pid then return end
-local loaded = false
+local loaded, generation = false, 0
+local retrying, detached = false, false
+mp.register_script_message("livehub-retry-state", function(value)
+    retrying = value == "busy"
+    detached = detached or value == "detached"
+end)
 local phase, sequence, played, quality, confirmed_quality = nil, 0, false, 0, 0
 mp.register_script_message("livehub-playback-quality", function(value) quality = tonumber(value) or 0 end)
 
@@ -36,14 +41,24 @@ local function sample()
     end
     local f = io.open(state .. ".metrics" .. (now % 2), "wb")
     if f then
-        f:write(string.format("v1 %d %d %s\n", now, pid, table.concat(values, " ")))
+        local mode = "running"
+        if detached then mode = "detached"
+        elseif mp.get_property_native("pause") then mode = "paused"
+        elseif mp.get_property_native("seeking") then mode = "seeking"
+        elseif retrying or mp.get_property_native("eof-reached") then mode = "retrying"
+        elseif mp.get_property_native("idle-active") or not loaded then mode = "idle"
+        elseif mp.get_property_native("paused-for-cache") then mode = "buffering" end
+        f:write(string.format("v3 %d %d %s %s %s %s %d\n", now, pid, table.concat(values, " "),
+            loaded and phase == "playing" and "playing" or "waiting",
+            number("time-pos", 1000, "%.0f"), mode, generation))
         f:close()
     end
 end
 playback_phase("waiting")
 mp.register_event("start-file", function()
-    quality = 0
+    quality, loaded, generation = 0, false, generation + 1
     playback_phase("loading")
+    sample()
 end)
 mp.register_event("file-loaded", function()
     loaded = true
@@ -54,6 +69,7 @@ mp.register_event("playback-restart", function()
     for _, track in ipairs(mp.get_property_native("track-list") or {}) do
         if track.selected and (track.type == "audio" or track.type == "video") then
             playback_phase("playing")
+            sample()
             return
         end
     end

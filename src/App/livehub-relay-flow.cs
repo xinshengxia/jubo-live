@@ -23,7 +23,22 @@ internal static partial class LiveHub
     internal sealed class RelayOutputOwnership
     {
         private readonly object gate = new object();
-        private readonly SortedDictionary<long, bool> connections = new SortedDictionary<long, bool>();
+        private readonly SortedDictionary<long, RelayFlow> connections = new SortedDictionary<long, RelayFlow>();
+        private RelayFlow ended;
+
+        internal RelayFlow Counters(long id)
+        {
+            lock (gate) return connections[id];
+        }
+
+        internal string Frame(long now)
+        {
+            lock (gate)
+            {
+                RelayFlow flow = owner == 0 ? ended : connections[owner];
+                return flow == null ? null : flow.Frame(now, connections.Count);
+            }
+        }
         private long serial, owner, publishedOwner;
 
         internal long Attach()
@@ -31,7 +46,7 @@ internal static partial class LiveHub
             lock (gate)
             {
                 long id = ++serial;
-                connections.Add(id, false);
+                connections.Add(id, new RelayFlow { Id = id });
                 if (owner == 0) owner = id;
                 return id;
             }
@@ -42,7 +57,7 @@ internal static partial class LiveHub
             lock (gate)
             {
                 if (!connections.ContainsKey(id)) return;
-                connections[id] = true;
+                connections[id].Confirmed = true;
                 if (id > owner) owner = id;
             }
         }
@@ -66,12 +81,16 @@ internal static partial class LiveHub
         {
             lock (gate)
             {
+                RelayFlow flow;
+                if (!connections.TryGetValue(id, out flow)) return;
+                flow.Closed();
                 connections.Remove(id);
+                if (connections.Count == 0) ended = flow;
                 if (owner != id) return;
                 owner = 0;
                 foreach (var entry in connections)
                 {
-                    if (owner == 0 || entry.Value)
+                    if (owner == 0 || entry.Value.Confirmed)
                     {
                         owner = entry.Key;
                     }

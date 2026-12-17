@@ -58,7 +58,7 @@ internal static partial class LiveHub
         private WorkbenchPanel workbenchPlayerCard, workbenchPlayerPreferences;
         private ComboBox workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance;
         private ComboBox mpvStyle, potStyle;
-        private ComboBox waitAfterOffline, monitorRoom, biliRelay;
+        private ComboBox waitAfterOffline, monitorRoom, biliRelay, potResume;
         private ModernButton getMpv, getYtdlp, getUpdate, sidebarMpv;
         private System.Threading.CancellationTokenSource toolDownload;
         private System.Threading.CancellationTokenSource potStylePreparation;
@@ -268,7 +268,7 @@ internal static partial class LiveHub
                 scLabel, scBox, enhanceLabel, enhanceBox, danmakuSettings }) child.Parent = workbenchLaunch;
             input.Inner.AccessibleName = "房间号、直播链接或分享文案";
             foreach (var pair in platformButtons) pair.Value.AccessibleName = "直播平台 " + PlatformName(pair.Key);
-            workbenchLaunchHint = WorkbenchLabel("workbenchLaunchHint", "画质、缓冲、弹幕用于本次播放；SC 与画质增强保存为偏好。", true);
+            workbenchLaunchHint = WorkbenchLabel("workbenchLaunchHint", "画质、缓冲、弹幕用于本次播放。多开省资源仅本次运行有效。", true);
             WorkbenchFont(workbenchLaunchHint, 11, FontStyle.Regular);
             workbenchLaunch.Controls.Add(workbenchLaunchHint);
             // Draft quick settings: an 11px label with a 10px scope hint on the
@@ -404,6 +404,7 @@ internal static partial class LiveHub
                 workbenchSessionActions.Controls.Add(action);
             }
             page.Controls.Add(workbenchSessionActions);
+            BuildPlaybackHealth(page);
             stopSession.Click += delegate { CloseSelectedPlayback(false); };
             resyncSession.Click += delegate { CloseSelectedPlayback(true); };
             avSyncMark.Click += delegate { MarkSelectedAvSyncIssue(); };
@@ -484,15 +485,25 @@ internal static partial class LiveHub
             waitAfterOffline = PlaybackPreferenceBox("workbenchWaitAfterOffline", config.WaitAfterOffline, "结束此会话", "等待重新开播", (c,v) => c.WaitAfterOffline = v);
             monitorRoom = PlaybackPreferenceBox("workbenchMonitorRoom", config.MonitorPlaybackRoom, "关闭", "开启", (c,v) => c.MonitorPlaybackRoom = v);
             biliRelay = PlaybackPreferenceBox("workbenchBiliRelay", config.RelayBiliFlv, "直连", "FLV 使用中转", (c,v) => c.RelayBiliFlv = v);
-            string[] captions = { "画质 · 本次播放", "mpv 缓冲 · 本次播放", "弹幕 · 本次播放", "mpv 画质增强 · 保存偏好", "mpv 播放外观", "PotPlayer 播放外观",
-                "中转确认下播后", "观看时轮询房态", "B站断流恢复" };
+            potResume = new ModernComboBox { Name = "workbenchPotResume", DropDownStyle = ComboBoxStyle.DropDownList };
+            potResume.Items.AddRange(new object[] { "关闭", "开启（仅本次运行）" });
+            potResume.SelectedIndex = 0;
+            enhanceTip.SetToolTip(potResume, "仅对新开的 PotPlayer 中转生效。断流后长时间停在时移尾部时尝试重开，可能跳过部分内容。");
+            potResume.SelectedIndexChanged += delegate
+            {
+                status.Text = potResume.SelectedIndex == 1
+                    ? "新开的 PotPlayer 中转直播将尝试无人值守恢复，重开时可能跳过内容。退出聚播后设置重置。"
+                    : "新开的 PotPlayer 直播将不再自动重开。";
+            };
+            string[] captions = { "画质 · 本次播放", "mpv 缓冲 · 本次播放", "弹幕 · 本次播放", "mpv 画质增强", "mpv 播放外观", "PotPlayer 播放外观",
+                "中转确认下播后", "观看时轮询房态", "B站断流恢复", "PotPlayer 无人值守恢复" };
             foreach (string caption in captions)
             {
                 Label label = WorkbenchLabel("workbenchPlayerCaption" + workbenchPlayerCaptions.Count, caption, true);
                 WorkbenchFont(label, 11, FontStyle.Regular);
                 workbenchPlayerCaptions.Add(label); workbenchPlayerPreferences.Controls.Add(label);
             }
-            workbenchPlayerPreferences.Controls.AddRange(new Control[] { workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance, mpvStyle, potStyle, waitAfterOffline, monitorRoom, biliRelay });
+            workbenchPlayerPreferences.Controls.AddRange(new Control[] { workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance, mpvStyle, potStyle, waitAfterOffline, monitorRoom, biliRelay, potResume });
         }
 
         private ComboBox PlaybackPreferenceBox(string name, bool enabled, string off, string on, Action<DanmakuConfig, bool> set)
@@ -546,10 +557,27 @@ internal static partial class LiveHub
         {
             workbenchLookup = new LookupUi("all", "", null, SharedLookupService, SharedLookupVerifier, form);
             workbenchLookup.SaveAsync = SaveFavoriteFromLookup;
-            workbenchLookup.View.Dock = DockStyle.Fill;
+            workbenchLookup.View.Dock = DockStyle.Top;
             workbenchPages["lookup"].Controls.Add(workbenchLookup.View);
-            workbenchPages["lookup"].AutoScroll = false;
-            workbenchPages["lookup"].AutoScrollMinSize = Size.Empty;
+        }
+
+        private void LayoutWorkbenchLookup()
+        {
+            // Wrapped search actions, filters and favorite controls must leave
+            // a usable result list, even in a short, high-DPI workbench.
+            Panel page = workbenchPages["lookup"];
+            var table = (TableLayoutPanel)workbenchLookup.View;
+            int room = page.ClientSize.Height;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                table.PerformLayout();
+                int[] rows = table.GetRowHeights();
+                int minimum = table.Padding.Vertical + Px(180);
+                for (int i = 0; i < rows.Length; i++)
+                    if (i != 4) minimum += rows[i];
+                table.Height = Math.Max(room, minimum);
+                page.AutoScrollMinSize = minimum > room ? new Size(0, minimum) : Size.Empty;
+            }
         }
 
         internal void SelectWorkbenchPage(string key)
@@ -700,6 +728,7 @@ internal static partial class LiveHub
             bool showCancel = mpvDownload != null || cancellingStyle || (launching && workbenchPage != "favorites");
             bool visibilityChanged = workbenchStatusCancelVisible != showCancel;
             workbenchStatusCancelVisible = showCancel;
+            if (visibilityChanged) RefreshHealthActions(SelectedPlaybackSession());
             workbenchStatusCancel.Text = mpvDownload != null ? "取消下载" : cancellingStyle ? "取消外观准备" : "取消启动";
             sidebarMpv.Text = mpvDownload != null ? "取消下载" : "更新 mpv";
             getMpv.Text = mpvDownload != null ? "取消下载" : "安装或更新 mpv";
@@ -729,7 +758,7 @@ internal static partial class LiveHub
                 int enhance = Math.Max(0, Array.IndexOf(pqIds, config.MpvQuality));
                 // Source handlers save these preferences, but only when the value changes.
                 if (scBox.SelectedIndex != sc) scBox.SelectedIndex = sc;
-                if (enhanceBox.SelectedIndex != enhance) enhanceBox.SelectedIndex = enhance;
+                if (enhanceBox.SelectedIndex != pqIds.Length && enhanceBox.SelectedIndex != enhance) enhanceBox.SelectedIndex = enhance;
             }
             finally { syncingWorkbench = previous; }
         }
@@ -939,22 +968,25 @@ internal static partial class LiveHub
                 workbenchTitle.SetBounds(pad, Px(8), titleWidth, Px(32));
                 int subtitleLeft = pad + titleWidth + Px(14);
                 workbenchSubtitle.SetBounds(subtitleLeft, Px(15), Math.Max(Px(60), pad + inner - subtitleLeft), Px(18));
-                int statusWidth = inner - (workbenchStatusCancelVisible ? Px(126) : 0);
+                int statusWidth = inner - (workbenchStatusCancelVisible || showHealthLink ? Px(126) : 0);
                 int statusText = TextRenderer.MeasureText(status.Text, status.Font,
                     new Size(Math.Max(Px(100), statusWidth), int.MaxValue), TextFormatFlags.WordBreak).Height;
                 int footerHeight = Math.Max(Px(32), Math.Min(Px(54), statusText + Px(8)));
                 workbenchFooter.SetBounds(pad, Math.Max(Px(180), contentHeight - footerHeight - Px(8)), inner, footerHeight);
                 status.SetBounds(Px(16), 0, statusWidth - Px(16), footerHeight);
                 workbenchStatusCancel.SetBounds(inner - Px(118), Math.Max(0, (footerHeight - Px(29)) / 2), Px(118), Px(29));
+                healthLink.Bounds = workbenchStatusCancel.Bounds;
                 int hostTop = Px(50);
                 workbenchHost.SetBounds(pad, hostTop, inner, Math.Max(Px(120), workbenchFooter.Top - hostTop - Px(10)));
                 foreach (Panel page in workbenchPages.Values) page.SetBounds(0, 0, workbenchHost.ClientSize.Width, workbenchHost.ClientSize.Height);
                 LayoutWorkbenchFavorites(); LayoutWorkbenchRecent(); LayoutWorkbenchSessions(); LayoutWorkbenchPlayers();
-                foreach (Panel page in workbenchPages.Values) page.PerformLayout();
+                // The other pages will be measured when they become active.
+                workbenchPages[workbenchPage].PerformLayout();
                 LayoutWorkbenchFavorites(); LayoutWorkbenchRecent(); LayoutWorkbenchSessions(); LayoutWorkbenchPlayers();
                 Panel dataPage;
-                if (workbenchPages.TryGetValue("data", out dataPage)) WorkbenchDataUi.Relayout(dataPage, form);
-                foreach (Panel workbenchPage in workbenchPages.Values) FitWorkbenchPageScroll(workbenchPage);
+                if (workbenchPage == "data" && workbenchPages.TryGetValue("data", out dataPage)) WorkbenchDataUi.Relayout(dataPage, form);
+                if (workbenchPage == "lookup") LayoutWorkbenchLookup();
+                else FitWorkbenchPageScroll(workbenchPages[workbenchPage]);
                 SyncWorkbenchActions();
                 form.AutoScroll = false;
                 form.AutoScrollMinSize = Size.Empty;
@@ -1164,6 +1196,7 @@ internal static partial class LiveHub
             int actionRows = width >= actionWidth ? 1 : width >= Px(300) ? 2 : 3;
             workbenchSessionActions.SetBounds(0, y, width, Px(34) * actionRows);
             y += workbenchSessionActions.Height + Px(4);
+            y = LayoutHealthActions(y, width);
             int hintWidth = Math.Max(Px(80), width - Px(12));
             int hintHeight = Math.Max(Px(18), Math.Min(Px(44), TextRenderer.MeasureText(workbenchSessionHint.Text,
                 workbenchSessionHint.Font, new Size(hintWidth, int.MaxValue), TextFormatFlags.WordBreak).Height + Px(2)));
@@ -1220,7 +1253,7 @@ internal static partial class LiveHub
             workbenchPlayerCard.SetBounds(0, 0, width, getMpv.Bottom + Px(12));
             int columns = inner >= Px(760) ? 4 : inner >= Px(600) ? 3 : 2;
             int gap = Px(16), cell = (inner - gap * (columns - 1)) / columns;
-            ComboBox[] boxes = { workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance, mpvStyle, potStyle, waitAfterOffline, monitorRoom, biliRelay };
+            ComboBox[] boxes = { workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance, mpvStyle, potStyle, waitAfterOffline, monitorRoom, biliRelay, potResume };
             int prefTop = workbenchPlayerCard.Bottom + Px(14);
             int prefHeight = Px(16) + ((boxes.Length + columns - 1) / columns) * Px(76);
             workbenchPlayerPreferences.SetBounds(0, prefTop, width, prefHeight);
