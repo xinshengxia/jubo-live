@@ -96,6 +96,16 @@ internal sealed class HeartbeatAckWatch
 internal static class PlayerFollowPolicy
 {
     internal const int WindowGraceMs = 30000;
+
+    // Small shell flyouts share the XAML class. Avoid localized window titles.
+    internal static bool IsTaskView(uint shellPid, uint pid, string className, bool coversMonitor)
+    {
+        return shellPid != 0 && shellPid == pid && coversMonitor
+            && (className == "XamlExplorerHostIslandWindow"
+                || className == "XamlExplorerHostIslandWindow_WASDK"
+                || className == "MultitaskingViewFrame");
+    }
+
     internal static bool ShouldExit(bool? processAlive, int missingMs)
     {
         // 权限不足/查询失败 = 未知，不作为退出证据。

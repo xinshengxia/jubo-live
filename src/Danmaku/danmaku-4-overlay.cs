@@ -133,6 +133,7 @@ internal sealed class DanmakuOverlayForm : Form
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hWnd);
@@ -1468,14 +1469,35 @@ internal sealed class DanmakuOverlayForm : Form
         return false;
     }
 
+    // Win+Tab previews can show unowned tool windows on every desktop while
+    // the player on the current desktop is still visible and uncloaked.
+    private static bool TaskViewActive(IntPtr foreground)
+    {
+        if (foreground == IntPtr.Zero) return false;
+        uint pid, shellPid;
+        IntPtr shell = GetShellWindow();
+        if (shell == IntPtr.Zero || GetWindowThreadProcessId(shell, out shellPid) == 0
+            || GetWindowThreadProcessId(foreground, out pid) == 0 || shellPid != pid) return false;
+
+        var name = new StringBuilder(64);
+        RECT rect;
+        if (GetClassNameW(foreground, name, name.Capacity) == 0
+            || !GetWindowRect(foreground, out rect)) return false;
+        Rectangle bounds = Screen.FromHandle(foreground).Bounds;
+        bool covers = rect.Left <= bounds.Left && rect.Top <= bounds.Top
+            && rect.Right >= bounds.Right && rect.Bottom >= bounds.Bottom;
+        return PlayerFollowPolicy.IsTaskView(shellPid, pid, name.ToString(), covers);
+    }
+
     /// 什么时候把覆盖层藏起来。
     /// 默认模式（贴在播放器正上方）**不需要藏** —— 别的程序盖住播放器时，覆盖层自然一起被盖住。
     /// 只有 AlwaysOnTop（HWND_TOPMOST）时才有必要：那种情况下不藏就会一直霸在最前面。
     private bool IsOverlayWanted()
     {
+        IntPtr foreground = GetForegroundWindow();
+        if (TaskViewActive(foreground)) return false;
         if (!_config.AlwaysOnTop) return true;
         if (!_config.HideWhenNotForeground) return true;
-        IntPtr foreground = GetForegroundWindow();
         if (foreground == IntPtr.Zero) return true;
         if (foreground == _targetHwnd) return true;
         // mpv / PotPlayer 的弹窗（右键菜单等）是它自己的子窗口
@@ -1494,7 +1516,7 @@ internal sealed class DanmakuOverlayForm : Form
     {
         return _overlayVisible && !_presentFailed && !_userHidden
             && IsEligibleTargetWindow(_targetHwnd, _targetPid) && !IsIconic(_targetHwnd)
-            && !IsDwmCloaked(_targetHwnd);
+            && !IsDwmCloaked(_targetHwnd) && !TaskViewActive(GetForegroundWindow());
     }
 
     private static bool IsDwmCloaked(IntPtr hwnd)

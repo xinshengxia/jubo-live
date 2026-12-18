@@ -10,6 +10,7 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-协议", "Tars 类型不匹配与损坏长度", TestTarsRecovery);
         TestRunner.Add("弹幕-房间", "虎牙网页状态与未知状态文案", TestHuyaRoomState);
         TestRunner.Add("弹幕-窗口", "窗口恢复宽限与播放器退出", TestPlayerFollow);
+        TestRunner.Add("弹幕-窗口", "任务视图与普通外壳窗口", TestTaskView);
         TestRunner.Add("弹幕-连接", "发送失败只终止故障连接", TestFailedSocketSend);
         TestRunner.Add("弹幕-连接", "虎牙心跳缺回包与恢复", TestHeartbeatAckWatch);
         TestRunner.Add("弹幕-抖音", "保存的 Cookie 提供 WSS ttwid", delegate
@@ -101,6 +102,18 @@ internal static partial class HardeningTests
             Check(unknown.ToString() == "Unknown", "虎牙状态：缺失/错误响应为未知");
             Check((string)CallStatic(state, "Suffix", unknown) == "", "虎牙状态：未知不显示未开播");
         }
+    }
+
+    private static void TestTaskView()
+    {
+        Type policy = DanmakuType("PlayerFollowPolicy");
+        const string host = "XamlExplorerHostIslandWindow";
+        foreach (string name in new[] { host, host + "_WASDK", "MultitaskingViewFrame" })
+            Check((bool)CallStatic(policy, "IsTaskView", 5u, 5u, name, true), "窗口：任务视图 " + name);
+        Check(!(bool)CallStatic(policy, "IsTaskView", 5u, 6u, host, true), "窗口：其他进程");
+        Check(!(bool)CallStatic(policy, "IsTaskView", 0u, 0u, host, true), "窗口：外壳不可用");
+        Check(!(bool)CallStatic(policy, "IsTaskView", 5u, 5u, host, false), "窗口：小型浮窗");
+        Check(!(bool)CallStatic(policy, "IsTaskView", 5u, 5u, "CabinetWClass", true), "窗口：资源管理器");
     }
 
     private static void TestPlayerFollow()
