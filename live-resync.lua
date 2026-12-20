@@ -1,5 +1,6 @@
 -- Explicitly loaded by the launcher, also usable as ordinary mpv key bindings.
 local mp = require "mp"
+local session_ready
 local options = mp.get_property_native("options/script-opts") or {}
 
 -- Recovery is enabled only for a launcher's per-session state file. Only the
@@ -12,6 +13,12 @@ local function install_recovery(resolve_source)
     local attempts, due, previous_pos, stable = 0, nil, nil, 0
     -- Adapted from Jubo Live Rust 1.1.18 (GPL-3.0, see THIRD_PARTY_NOTICES.md).
     local armed, missing_since, last_tick, next_probe = false, nil, nil, 0
+    session_ready = function()
+        return enabled and origin and not stopped and not busy and not failed and
+            mp.get_property("path") == origin and not mp.get_property_native("idle-active") and
+            not mp.get_property_native("eof-reached")
+    end
+
     local function report(state)
         if enabled then mp.commandv("script-message", "livehub-retry-state", state) end
     end
@@ -197,43 +204,218 @@ end
 
 install_recovery(function(path, load) load(path) end)
 
-local function live_seek_end()
-    if not mp.get_property_native("seekable") then return nil end
-    local state = mp.get_property_native("demuxer-cache-state") or {}
-    local edge = nil
-    for _, range in ipairs(state["seekable-ranges"] or {}) do
-        if type(range["end"]) == "number" and type(range.start) == "number"
-            and range["end"] - range.start >= 1 then
-            edge = math.max(edge or 0, range["end"] - 1)
+-- Adapted from Jubo Live Rust 1.1.20 (GPL-3.0, see THIRD_PARTY_NOTICES.md).
+-- This controller only runs on a launcher-owned relay. Neither the player's
+-- read-ahead duration nor the oldest packet in the seekable range measures
+-- live delay. Compare the relay's mapped video PTS with the same mpv clock.
+local function install_edge()
+    local state, mode = options.live_title_state_file, options.live_resync_edge
+    local pid = mp.get_property_number("pid")
+    local managed = state and state ~= "" and pid and (mode == "follow" or mode == "manual")
+    local automatic, held, started = mode == "follow", false, nil
+    local generation, seek_until, cool_until = 0, 0, 0
+    local owned_speed, since, began, last_tick, last_pos
+    local stamp, clock, observed, last_pts, gap
+    local buffer, last_starved
+    local function near(a, b) return a and b and math.abs(a - b) < 0.0001 end
+
+    local function release(now)
+        if owned_speed then
+            local restore = near(mp.get_property_number("speed"), owned_speed)
+            owned_speed = nil
+            if restore then mp.set_property_number("speed", 1) end
+            cool_until = now + 60
+        end
+        since, began = nil, nil
+    end
+    local function restore_buffer()
+        if buffer then
+            if near(mp.get_property_number("cache-secs"), buffer) then
+                mp.set_property_number("cache-secs", 3)
+            end
+            buffer = nil
         end
     end
-    return edge
+    local function user_hold()
+        held = true
+        release(mp.get_time())
+        restore_buffer()
+    end
+    local function reset()
+        release(mp.get_time())
+        restore_buffer()
+        stamp, clock, observed, last_pts, gap = nil, nil, nil, nil, nil
+        last_tick, last_pos, started, last_starved = nil, nil, nil, nil
+    end
+    local function blocked()
+        return mp.get_property_native("pause") or mp.get_property_native("seeking")
+            or mp.get_property_native("paused-for-cache")
+    end
+    local function jump()
+        if (managed and (not started or not session_ready())) or blocked() then
+            mp.osd_message("请先恢复正常播放，再追到直播", 2)
+            return
+        end
+        local pos = mp.get_property_number("time-pos")
+        local cache = mp.get_property_native("demuxer-cache-state") or {}
+        local target
+        -- Only jump forward inside the same continuous range. Never seek to
+        -- the very last packet, cross a gap, unpause, or implicitly reload.
+        for _, range in ipairs(cache["seekable-ranges"] or {}) do
+            if pos and range.start and range["end"] and pos >= range.start - 0.1 and pos <= range["end"] then
+                target = range["end"] - 1
+                break
+            end
+        end
+        -- The HTTP response itself is non-seekable. mpv can still seek
+        -- inside a reported cached range without opening a new connection.
+        if not target then
+            mp.osd_message("暂时无法在缓存内快进，可按 Ctrl+R 刷新", 3)
+        elseif target - pos < 0.4 then
+            mp.osd_message("已接近当前缓存末端", 2)
+        else
+            local now = mp.get_time()
+            release(now)
+            seek_until = now + 1
+            if mp.commandv("seek", target, "absolute", "exact") then
+                held = false
+                cool_until = math.max(cool_until, now + 5)
+                mp.osd_message("已快进到直播缓存末端附近", 2)
+            else
+                mp.osd_message("无法快进，可按 Ctrl+R 刷新", 3)
+            end
+        end
+    end
+    mp.add_key_binding(managed and "Ctrl+l" or nil, "jump_live", jump)
+    mp.add_key_binding(nil, "auto_toggle", function()
+        if not managed then return end
+        automatic, held = not automatic, false
+        release(mp.get_time())
+        restore_buffer()
+        mp.osd_message(automatic and "自动追直播已开启" or "自动追直播已关闭", 2)
+    end)
+    if not managed then return end
+
+    local function read(suffix)
+        local f = io.open(state .. suffix, "rb")
+        if not f then return "" end
+        local data = f:read(128) or ""
+        f:close()
+        return data
+    end
+    local function request()
+        local value = read(".jump")
+        if value == "" then return end
+        local at, owner, entry = value:match("^v1 (%d+) (%d+) (%d+)\r?\n$")
+        if not at or not os.remove(state .. ".jump") then return end
+        local age = os.time() - tonumber(at)
+        if age >= 0 and age <= 2 and tonumber(owner) == pid and tonumber(entry) == generation then jump() end
+    end
+    local function sample(now, pos)
+        local at, source, pts = read(".edge"):match("^v1 (%d+) (%d+ %d+ %d+) (%d+)\n$")
+        if not at then return nil end
+        local age = os.time() - tonumber(at) / 1000
+        if age < -1 or age > 2.8 then return nil end
+        if at == stamp then
+            if observed and now - observed < 2.8 then return gap end
+            return nil
+        end
+        local base = 0
+        if mp.get_property_native("options/rebase-start-time") then
+            base = mp.get_property_number("demuxer-start-time")
+            if not base then return nil end
+        end
+        pts = tonumber(pts) / 1000
+        local value = pts - base - pos
+        local changed = clock and clock ~= source
+        local continuous = not changed and observed and now - observed < 3
+            and pts > last_pts and math.abs(pts - last_pts - (now - observed)) < 1.5
+        stamp, clock, observed, last_pts, gap = at, source, now, pts, nil
+        if changed then cool_until = now + 60 end
+        if not continuous or value < 0 or value > 120 then return nil end
+        gap = value
+        local f = io.open(state .. ".lag", "wb")
+        if f then
+            f:write(string.format("v1 %d %d %d %d\n", os.time(), pid, generation, math.floor(value * 1000 + 0.5)))
+            f:close()
+        end
+        return gap
+    end
+
+    mp.register_event("start-file", function()
+        reset()
+        generation = generation + 1
+    end)
+    mp.register_event("playback-restart", function()
+        started = started or mp.get_time()
+    end)
+    mp.register_event("end-file", reset)
+    mp.register_event("shutdown", reset)
+    mp.register_event("seek", function()
+        if started and mp.get_time() > seek_until then user_hold() end
+    end)
+    mp.observe_property("pause", "bool", function(_, paused)
+        if started and paused then user_hold() end
+    end)
+    mp.observe_property("speed", "number", function()
+        -- Read the current property, not an older queued notification.
+        local speed = mp.get_property_number("speed")
+        if speed and not near(speed, owned_speed or 1) then user_hold() end
+    end)
+    mp.observe_property("paused-for-cache", "bool", function(_, starved)
+        if not starved then return end
+        local now = mp.get_time()
+        release(now)
+        if not automatic or held or not started or now - started < 3 or
+                not session_ready() or mp.get_property_native("pause") or mp.get_property_native("seeking") then return end
+        cool_until = now + 60
+        -- Never override an explicit cache profile. More read-ahead only
+        -- after real starvation, no extra wait before the first picture.
+        if near(mp.get_property_number("cache-secs"), buffer or 3)
+                and near(mp.get_property_number("demuxer-readahead-secs"), 2) then
+            local seconds = last_starved and now - last_starved < 60 and 8 or 5
+            if mp.set_property_number("cache-secs", seconds) then buffer = seconds end
+        end
+        last_starved = now
+    end)
+
+    mp.add_periodic_timer(mode == "follow" and 0.25 or 0.5, function()
+        local now = mp.get_time()
+        request()
+        if buffer and last_starved and now - last_starved > 60 then restore_buffer() end
+        local pos = mp.get_property_number("time-pos")
+        local advancing = last_tick and now - last_tick < 1.6 and last_pos and pos
+            and pos > last_pos and pos - last_pos < 1.8
+        last_tick, last_pos = now, pos
+        if not started or not session_ready() or blocked() or not advancing then
+            release(now)
+            observed, gap = nil, nil
+            return
+        end
+        local distance = sample(now, pos)
+        local cache = mp.get_property_number("demuxer-cache-duration")
+        local speed = mp.get_property_number("speed")
+        if not automatic or held or now < cool_until or now < seek_until or not distance
+                or distance > 15 or not cache or cache < 1.2 or not near(speed, owned_speed or 1)
+                or mp.get_property_native("audio-pitch-correction") == false then
+            release(now)
+            return
+        end
+        if owned_speed then
+            if distance <= 2 or now - began >= 30 then release(now) end
+            return
+        end
+        if distance <= 3 or cache <= 1.8 then since = nil; return end
+        since = since or now
+        if now - since >= 3 then
+            local rate = distance > 4.5 and 1.05 or 1.03
+            owned_speed, began = rate, now
+            if not mp.set_property_number("speed", rate) then
+                owned_speed, began, since = nil, nil, nil
+                cool_until = now + 60
+            end
+        end
+    end)
 end
 
-mp.add_key_binding("Ctrl+l", "jump_live", function()
-    local cache_end = live_seek_end()
-    if cache_end then
-        mp.commandv("seek", cache_end, "absolute", "exact")
-        mp.osd_message("正在追到缓存末尾…", 2)
-    else
-        mp.commandv("script-binding", "live_resync/reload")
-    end
-end)
-
-local auto_timer
-mp.add_key_binding(nil, "auto_toggle", function()
-    if auto_timer then
-        auto_timer:kill()
-        auto_timer = nil
-        mp.osd_message("自动追直播已关闭", 2)
-    else
-        auto_timer = mp.add_periodic_timer(5, function()
-            local pos = mp.get_property_number("time-pos")
-            local edge = live_seek_end()
-            if not mp.get_property_native("pause") and pos and edge and edge - pos > 6 then
-                mp.commandv("seek", edge, "absolute", "exact")
-            end
-        end)
-        mp.osd_message("自动追直播已开启", 2)
-    end
-end)
+install_edge()

@@ -39,7 +39,7 @@ internal static partial class LiveHub
         string statusFile = Path.Combine(RuntimeDir, "relay-" + token + ".status");
         try { if (File.Exists(statusFile)) File.Delete(statusFile); } catch (Exception) { }
         ProcessStartInfo psi = new ProcessStartInfo(exe, "--relay " + target.Platform + " " + target.Room + " 0 " + token
-            + " " + NormalizeQuality(target.Quality) + ChildProcessPathArguments());
+            + " " + NormalizeQuality(target.Quality) + (target.BufferMode == "follow" ? " follow" : "") + ChildProcessPathArguments());
         psi.UseShellExecute = true;
         psi.WorkingDirectory = Path.GetDirectoryName(exe);
         Process relay = Process.Start(psi);
@@ -458,8 +458,10 @@ internal static partial class LiveHub
         listener.Start();
         int boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;   // 传 0 时这里是系统分配的端口
         bool startupOffline;
+        var startup = Stopwatch.StartNew();
         string upstream = ResolveRelayUrl(platform, room, false, out startupOffline);
-        var firstAddress = new RelayFirstAddress(platform == "douyu" ? upstream : null);
+        RelayLog("resolve_ms=" + startup.ElapsedMilliseconds);
+        var firstAddress = new RelayFirstAddress(RelaySessionId == null && platform == "douyu" ? upstream : null);
         var ownership = new RelayOutputOwnership();
         RelayLog("上游地址=" + (upstream == null ? "(解析失败)" : "解析成功") + "，监听 127.0.0.1:" + boundPort);
         if (upstream == null && startupOffline)
@@ -473,9 +475,12 @@ internal static partial class LiveHub
         { PublishRelayStatus(statusFile, "ERROR"); listener.Stop(); return; }
         // 重播暂时取不到流也让播放器连进来：live-title.lua 会显示准确原因，Pump 按 20 秒节流重试。
         // 真 OFF 已在 ResolveRelayUrlFresh 里置 offline，仍走 ERROR，不会打开一个假的播放窗口。
+        using (ownership.Startup)
         using (var channel = new RelayChannel(RelaySessionId))
         {
             PublishRelayStatus(statusFile, "READY " + boundPort);
+            RelayLog("ready_ms=" + startup.ElapsedMilliseconds);
+            if (RelaySessionId != null && upstream != null) ownership.Startup.Start(upstream, platform);
             ServeRelay(listener, platform, room, firstAddress, ownership, channel);
         }
         listener.Stop();
@@ -495,11 +500,12 @@ internal static partial class LiveHub
             long now = PlaybackMs();
             if (now / 500 != lastFlow)
             {
+                ownership.Startup.Expire();
                 channel.Write(ownership, now);
                 lastFlow = now / 500;
             }
             if (RelayShouldExit(served, active[0], started, lastClient, DateTime.UtcNow)) break;
-            if (!listener.Pending()) { Thread.Sleep(60); continue; }
+            if (!listener.Pending()) { Thread.Sleep(served ? 60 : 15); continue; }
             // PotPlayer 会先开一个连接探测、再开一个正式播放；必须并发服务，否则第二个连接被堵住（表现为有码率但黑屏）
             TcpClient client = listener.AcceptTcpClient();
             if (!RelayAcceptsConnection(Interlocked.CompareExchange(ref active[0], 0, 0)))
@@ -583,7 +589,7 @@ internal static partial class LiveHub
         try
         {
             body.Headers();
-            TransferRelay(client, body, platform, room, resolveUpstream, ownership, connection, flow);
+            TransferRelay(client, body, platform, room, resolveUpstream, ownership, connection, flow, PotChunkRequest(firstLine));
             if (!ClientGone(client)) body.Finish();
         }
         finally
@@ -594,8 +600,11 @@ internal static partial class LiveHub
     }
 
     private static void TransferRelay(TcpClient client, RelayBody output, string platform, string room,
-        RelayResolver resolveUpstream, RelayOutputOwnership ownership, long connection, RelayFlow flow)
+        RelayResolver resolveUpstream, RelayOutputOwnership ownership, long connection, RelayFlow flow, bool pot)
     {
+        var edge = new VideoEdge();
+        var startup = Stopwatch.StartNew();
+        bool videoSent = false;
         bool firstUpstream = true;
         long totalBytes = 0;
         long reportBytes = 0;
@@ -625,9 +634,10 @@ internal static partial class LiveHub
         {
             if (relayTerminalOffline) { flow.State("ended"); return; }
             if (ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
-            bool offline;
-            string upstream = resolveUpstream(out offline);
-            if (ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
+            bool offline = false;
+            RelayInput warm = reconnects == 0 ? ownership.Startup.Take(pot) : null;
+            string upstream = warm != null ? warm.Url : resolveUpstream(out offline);
+            if (warm == null && ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
             if (upstream == null && offline)
             {
                 if (!relayWaitAfterOffline)
@@ -696,15 +706,16 @@ internal static partial class LiveHub
             bool advancedThisAttempt = false;
             bool attemptConfirmed = false;
             RelayMediaProgress segmentProgress = new RelayMediaProgress();
-            var deadline = new RelayMediaDeadline(delegate { return ClientGone(client); });
+            var deadline = warm != null ? warm.Deadline : new RelayMediaDeadline(delegate { return ClientGone(client); });
+            bool handedBack = false;
             try
             {
-                using (deadline)
-                using (HttpWebResponse response = OpenRelayUpstreamWithDeadline(upstream, platform, deadline))
-                using (Stream input = response.GetResponseStream())
+                using (HttpWebResponse response = warm == null ? OpenRelayUpstreamWithDeadline(upstream, platform, deadline) : null)
                 {
-                    RelayLog((firstUpstream ? "上游 " : "重连 ") + (int)response.StatusCode + " " + response.ContentType
-                        + " 主机=" + RelayHostForLog(upstream));
+                    Stream input = warm != null ? warm.Open(client) : response.GetResponseStream();
+                    if (warm != null && !pot && RelayFollow && (platform == "bili" || platform == "douyu"))
+                        input = StartNearLive(input);
+                    RelayLog((warm != null ? "预连接 " : firstUpstream ? "上游 " : "重连 ") + "主机=" + RelayHostForLog(upstream));
                     byte[] firstTagHeader = null;
                     if (!firstUpstream)
                     {
@@ -721,8 +732,14 @@ internal static partial class LiveHub
                         // 播放器可能在等首包时就断开（实测 PotPlayer 约 1 秒没数据就重连）：
                         // 这里和下面转发 tag 一样按「播放器断开」处理，直接结束这条连接，
                         // 别掉进 catch 被当成上游异常，白解析一次地址再重连。
+                        if (warm != null) warm.Remember(flvHeader);
                         try { output.Send(flvHeader, false); }
-                        catch (Exception) { RelayLog("播放器断开，结束"); return; }
+                        catch (Exception)
+                        {
+                            if (warm != null && pot) handedBack = ownership.Startup.ReturnProbe(warm);
+                            RelayLog("播放器断开，结束");
+                            return;
+                        }
                         totalBytes += flvHeader.Length;
                         trackFlags = flvHeader[4];
                     }
@@ -736,6 +753,12 @@ internal static partial class LiveHub
                         byte[] tag = ReadCompleteFlvTag(input, firstTagHeader);
                         firstTagHeader = null;
                         if (tag == null) break;
+                        if (warm != null) warm.Remember(tag);
+                        if (warm != null && warm.Probing && ClientGone(client))
+                        {
+                            handedBack = ownership.Startup.ReturnProbe(warm);
+                            return;
+                        }
                         long correctionsBefore = timeline.Corrections;
                         long epochTailsBefore = timeline.EpochTailEpisodes;
                         if (!timeline.Accept(tag))
@@ -753,8 +776,19 @@ internal static partial class LiveHub
                                 + " 跨代际跳变=" + timeline.Jumps);
                         int advancedTrack = mediaTracks.Observe(tag);
                         try { output.Send(tag, advancedTrack == 1); }
-                        catch (Exception) { RelayLog("播放器断开，结束"); return; }
+                        catch (Exception)
+                        {
+                            if (warm != null && pot) handedBack = ownership.Startup.ReturnProbe(warm);
+                            RelayLog("播放器断开，结束");
+                            return;
+                        }
                         totalBytes += tag.Length;
+                        if (!videoSent && advancedTrack == 1)
+                        {
+                            videoSent = true;
+                            RelayLog("request_to_video_ms=" + startup.ElapsedMilliseconds);
+                        }
+                        if (advancedTrack == 1 && !pot) edge.Record(tag, connection, reconnects, timeline.Corrections, ownership);
                         if (advancedTrack >= 0)
                         {
                             bool allTracksActive = deadline.Advance(advancedTrack);
@@ -797,6 +831,11 @@ internal static partial class LiveHub
             {
                 RelayLog("上游异常: " + ex.GetType().Name + " HResult=0x" + ex.HResult.ToString("x")
                     + " 主机=" + RelayHostForLog(upstream));
+            }
+            finally
+            {
+                if (warm == null) deadline.Dispose();
+                else if (!handedBack) warm.Dispose();
             }
             if (exhausted)
             {

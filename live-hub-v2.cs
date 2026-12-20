@@ -78,6 +78,7 @@ internal static partial class LiveHub
     }
 
     private static string RelaySessionId;
+    private static bool RelayFollow;
     private static string RelayQuality = "best";
     private static string RelayPlatform;
     private static string RelayRoom;
@@ -385,15 +386,16 @@ internal static partial class LiveHub
             Environment.Exit(SelfTest() ? 0 : 1);
         }
         // 斗鱼中转进程：--relay <平台> <房间> <端口>（winexe 无窗口，由启动器拉起后独立运行）
-        if ((args.Length == 4 || args.Length == 5 || args.Length == 6) && args[0] == "--relay")
+        if ((args.Length == 4 || args.Length == 5 || args.Length == 6 || (args.Length == 7 && args[6] == "follow")) && args[0] == "--relay")
         {
             int relayPort;
             string statusFile = args.Length == 5 && Regex.IsMatch(args[4], "^[0-9a-f]{32}$")
                 ? Path.Combine(RuntimeDir, "relay-" + args[4] + ".status") : null;
-            if (args.Length == 6 && Regex.IsMatch(args[4], "^[0-9a-f]{32}$"))
+            if (args.Length >= 6 && Regex.IsMatch(args[4], "^[0-9a-f]{32}$"))
             {
                 RelaySessionId = args[4];
                 RelayQuality = NormalizeQuality(args[5]);
+                RelayFollow = args.Length == 7;
                 statusFile = Path.Combine(RuntimeDir, "relay-" + args[4] + ".status");
             }
             // 平台/房间一律按白名单校验：这两个值直接拼进文件名（runtime\relay-*、session-*）与日志，

@@ -23,6 +23,12 @@ internal static class WorkbenchDanmakuUi
         if (view != null) foreach (Control child in view.Controls) Refresh(child);
     }
 
+    internal static bool SelectTheme(Control view, bool dark)
+    {
+        var page = view as SettingsPage;
+        return page != null && page.SelectTheme(dark);
+    }
+
     private sealed class Binding
     {
         internal string Name;
@@ -415,6 +421,23 @@ internal static class WorkbenchDanmakuUi
                 if (grid.Parent != null) grid.Parent.BackColor = ModernTheme.Card;
             }
             Invalidate(true);
+        }
+
+        internal bool SelectTheme(bool dark)
+        {
+            if (saving) return false;
+            var config = DanmakuHost.LoadOrCreateConfig();
+            if (config.DarkMode != dark)
+            {
+                config.DarkMode = dark;
+                if (!config.Save(DanmakuHost.ConfigPath())) return false;
+            }
+            // Discard only the theme preview, preserving unrelated edits.
+            foreach (var item in bindings) if (item.Name == "DarkMode") item.Dirty = false;
+            loadedSignature = null;
+            ApplyConfig(config, false);
+            ModernTheme.Apply(dark);
+            return true;
         }
 
         internal void RefreshFromConfig(bool force)

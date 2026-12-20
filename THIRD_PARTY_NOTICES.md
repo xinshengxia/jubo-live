@@ -4,7 +4,7 @@
 
 ## 同系列项目
 
-[聚播 Rust 1.1.18](https://github.com/xinshengxia/jubo-live-rust/tree/4f1c9691691f2e93b79d4520aa4bc67a28919f40) 由 xinshengxia 与贡献者维护，采用 GPL-3.0。C# 版在 `live-resync.lua`、`assets/playback/session-metrics.lua` 和 `src/App/` 适配了进度丢失恢复、会话监测、中转与 PotPlayer 恢复策略。超宽弹幕按相同目标在 DirectComposition 中独立实现。见[许可原文](licenses/jubo-live-rust-GPL-3.0.txt)和 `licenses/SOURCES.json`。
+[聚播 Rust 1.1.20](https://github.com/xinshengxia/jubo-live-rust/tree/11b71fef668af7322fd46f201524dd657645e387) 由 xinshengxia 与贡献者维护，采用 GPL-3.0。C# 版在 `live-resync.lua`、`assets/playback/session-metrics.lua` 和 `src/App/` 适配了进度丢失恢复、会话监测、中转与 PotPlayer 恢复策略。另从该版适配了直播追赶控制、启动关键帧选择和 tests/live_edge.lua 测试。超宽弹幕按相同目标在 DirectComposition 中独立实现。见[许可原文](licenses/jubo-live-rust-GPL-3.0.txt)和 `licenses/SOURCES.json`。
 
 ## 可选播放器外观
 

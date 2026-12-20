@@ -65,6 +65,10 @@ internal static partial class HardeningTests
     {
         WithWorkbenchForm(1, delegate(Form form)
         {
+            Control light = WorkbenchFind(form, "sidebarLight"), dark = WorkbenchFind(form, "sidebarDark");
+            Check(light.Right <= dark.Left && light.Top >= WorkbenchFind(form, "workbenchBrand").Bottom, "主题按钮位于品牌下方且不重叠");
+            Check(((ComboBox)WorkbenchFind(form, "workbenchPlayerBuffer")).Items.Contains("跟紧直播")
+                && !WorkbenchFind(form, "workbenchJumpLive").Enabled, "可以选择跟紧直播，无会话时禁止快进");
             Control sidebar = WorkbenchFind(form, "workbenchCheckAppUpdate");
             Control mpv = WorkbenchFind(form, "workbenchUpdateMpv");
             Check(mpv.Text == "更新 mpv" && mpv.Parent == sidebar.Parent && mpv.Bottom <= sidebar.Top,
@@ -311,7 +315,7 @@ internal static partial class HardeningTests
     {
         WithWorkbenchForm(1, delegate(Form form)
         {
-            foreach (var pair in new Dictionary<string, int> { { "qualityBox", 3 }, { "bufferBox", 2 }, { "danmakuBox", 3 }, { "scBox", 4 }, { "enhanceBox", 4 } })
+            foreach (var pair in new Dictionary<string, int> { { "qualityBox", 3 }, { "bufferBox", 3 }, { "danmakuBox", 3 }, { "scBox", 4 }, { "enhanceBox", 4 } })
             {
                 IList options = WorkbenchOptions(WorkbenchField(form, pair.Key), pair.Key);
                 Check(options.Count == pair.Value, "工作台：原设置选项完整 " + pair.Key);

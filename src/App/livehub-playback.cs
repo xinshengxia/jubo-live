@@ -179,6 +179,7 @@ internal static partial class LiveHub
             LaunchPlan offline = ResolvePlan(target, player, false, false);
             return new ProcessStartInfo(offline.FileName, offline.Arguments);
         }
+        if (player != "mpv" && target.BufferMode == "follow") target.BufferMode = "low";
         return Launch(ResolvePlan(target, player, true, true));
     }
 
@@ -254,7 +255,7 @@ internal static partial class LiveHub
                 common += " --vo=gpu-next,gpu --profile=high-quality";   // GPU 翻倍
         }
         catch (Exception ex) { Diagnostics.Report("读取画质增强开关", ex); }
-        return common + MpvAudioOutputArgs + " --video-sync=audio --framedrop=vo" + (target.BufferMode == "low"
+        return common + MpvAudioOutputArgs + " --video-sync=audio --framedrop=vo" + (target.BufferMode == "low" || target.BufferMode == "follow"
             ? " --cache=yes --cache-secs=3 --demuxer-readahead-secs=2"
             : " --cache=yes --cache-secs=15 --demuxer-readahead-secs=10");
     }
@@ -265,11 +266,11 @@ internal static partial class LiveHub
     {
         if (player == "potplayer")
             return "PotPlayer 自身同步（本程序不传 video-sync/framedrop/autosync/audio-delay）· 缓冲档="
-                + (target != null && target.BufferMode == "low" ? "低延迟" : "稳定");
+                + (target != null && (target.BufferMode == "low" || target.BufferMode == "follow") ? "低延迟" : "稳定");
         return "OpenAL → WASAPI（ALSOFT_DRIVERS=wasapi） · video-sync=audio · framedrop=vo · autosync=30（延迟读数平滑）"
             + " · audio-delay=未显式设置（mpv 默认 0） · 缓存="
-            + (target != null && target.BufferMode == "low"
-                ? "低延迟（cache-secs=3 / demuxer-readahead-secs=2）"
+            + (target != null && (target.BufferMode == "low" || target.BufferMode == "follow")
+                ? (target.BufferMode == "follow" && target.Relayed ? "跟紧直播" : "低延迟") + "（cache-secs=3 / demuxer-readahead-secs=2）"
                 : "稳定（cache-secs=15 / demuxer-readahead-secs=10）")
             + " · hwdec=auto-safe";
     }
@@ -362,7 +363,7 @@ internal static partial class LiveHub
                 + " " + QuoteWindowsArg("--script=" + LiveTitleScript.Replace('\\', '/'));
             if (File.Exists(LiveResyncScript)) args += " " + QuoteWindowsArg("--script=" + LiveResyncScript.Replace('\\', '/'));
             args += " " + QuoteWindowsArg("--script-opts=" + YtdlHookOpts()
-                + (plan.NeedsRelay ? ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target)) : "")
+                + (plan.NeedsRelay ? LiveEdgeOptions(target) + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target)) : "")
                 + ",live_title_state_file=" + MpvListValue(SessionRoomStatePath(target))
                 + (File.Exists(LiveResyncScript) ? ",live_title_autoreplay=yes" : "")
                 + (baseFile != null ? ",live_title_base_file=" + MpvListValue(baseFile) : ""));
@@ -389,7 +390,7 @@ internal static partial class LiveHub
             // 注意：别给 mpv 加 --network-timeout=3600，超出允许范围会让 mpv 直接退出（踩过）
             string opts = "live_title_bitrate_file=" + MpvListValue(BitrateHintPath(target))
                 + ",live_title_state_file=" + MpvListValue(SessionRoomStatePath(target))
-                + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target))
+                + LiveEdgeOptions(target) + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target))
                 + ",live_title_autoreplay=yes";
             if (baseFile != null) opts += ",live_title_base_file=" + MpvListValue(baseFile);
             args += " " + QuoteWindowsArg("--script-opts=" + opts);
@@ -415,7 +416,7 @@ internal static partial class LiveHub
             args += " --ytdl=no";
             string opts = "live_title_bitrate_file=" + MpvListValue(BitrateHintPath(target))
                 + ",live_title_state_file=" + MpvListValue(SessionRoomStatePath(target))
-                + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target))
+                + LiveEdgeOptions(target) + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target))
                 + ",live_title_autoreplay=yes";
             if (baseFile != null) opts += ",live_title_base_file=" + MpvListValue(baseFile);
             args += " " + QuoteWindowsArg("--script-opts=" + opts);
@@ -430,14 +431,14 @@ internal static partial class LiveHub
             string baseTitle = titles.FullTitle;
             mediaTitle = titles.RoomTitle;
             string baseFile = allowSideEffects ? WriteBaseHint(target, baseTitle) : null;
-            if (allowSideEffects) WriteBitrateHint(target);
+            if (allowSideEffects) QueueBitrateHint(target, null);
             string args = MpvWindowArgs + MpvBufferArgs(target)
                 + " " + QuoteWindowsArg("--script=" + LiveTitleScript.Replace('\\', '/'));
             if (File.Exists(LiveResyncScript)) args += " " + QuoteWindowsArg("--script=" + LiveResyncScript.Replace('\\', '/'));
             args += " --ytdl=no";
             string opts = "live_title_bitrate_file=" + MpvListValue(BitrateHintPath(target))
                 + ",live_title_state_file=" + MpvListValue(SessionRoomStatePath(target))
-                + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target))
+                + LiveEdgeOptions(target) + ",live_title_relay_file=" + MpvListValue(SessionRelayStatePath(target))
                 + ",live_title_autoreplay=yes";
             if (baseFile != null) opts += ",live_title_base_file=" + MpvListValue(baseFile);
             args += " " + QuoteWindowsArg("--script-opts=" + opts);
@@ -449,6 +450,37 @@ internal static partial class LiveHub
         plan.Arguments = QuoteWindowsArg("--script=" + metricsScript.Replace('\\', '/')) + " " + plan.Arguments;
         AddMpvMediaTitle(plan, mediaTitle, allowSideEffects);
         return plan;
+    }
+
+    // A slow title endpoint must not delay media resolution. Keep the
+    // diagnostic path synchronous, and never block on background hint probes.
+    private static string QuickTitle(Target target, bool launching, Func<string> fetch)
+    {
+        if (!launching) return fetch();
+        var cancellation = CurrentPlaybackCancellation;
+        var pending = System.Threading.Tasks.Task.Run(delegate
+        {
+            launchCancellation = cancellation;
+            try { return fetch(); }
+            catch (Exception) { return null; }
+            finally { launchCancellation = default(CancellationToken); }
+        });
+        if (pending.Wait(250, CurrentPlaybackCancellation) && !string.IsNullOrWhiteSpace(pending.Result))
+            return pending.Result;
+        return PlatformName(target.Platform) + "直播 " + target.Room;
+    }
+
+    private static void QueueBitrateHint(Target target, string url)
+    {
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                if (url == null) WriteBitrateHint(target);
+                else WriteBitrateHint(target, url);
+            }
+            catch (Exception ex) { Diagnostics.Report("后台码率探测", ex); }
+        });
     }
 
     // PotPlayer 路径：先把直播直链解析出来，再交给 PotPlayer 打开。
@@ -520,14 +552,17 @@ internal static partial class LiveHub
                 url = ResolveBiliWithYtdlp(target, YtDlp, Cookie);
             }
             string room = first == null ? target.Room : first.CanonicalRoom ?? target.Room;
-            string anchor = FetchBiliAnchor(room);
-            if (allowSideEffects) WriteBaseHint(target, anchor);
-            baseTitle = PotRoomTitle(anchor, FetchBiliRoomTitle(room), "B站直播 " + target.Room);
+            baseTitle = QuickTitle(target, allowSideEffects, delegate
+            {
+                string anchor = FetchBiliAnchor(room);
+                return PotRoomTitle(anchor, FetchBiliRoomTitle(room), "B站直播 " + target.Room);
+            });
+            if (allowSideEffects) WriteBaseHint(target, baseTitle);
         }
         else if (target.Platform == "douyu")
         {
             url = RelayUrl(target, RelayPortToken);
-            baseTitle = FetchDouyuTitle(target.Room);
+            baseTitle = QuickTitle(target, allowSideEffects, delegate { return FetchDouyuTitle(target.Room); });
         }
         else if (target.Platform == "douyin")
         {
@@ -540,7 +575,7 @@ internal static partial class LiveHub
         {
             // 虎牙：也走本地中转（CDN 会定期掐连接，中转负责重连），主播名自己取
             url = RelayUrl(target, RelayPortToken);
-            baseTitle = FetchHuyaTitle(target.Room);
+            baseTitle = QuickTitle(target, allowSideEffects, delegate { return FetchHuyaTitle(target.Room); });
         }
         // 画质从「上游真实地址」读：斗鱼走中转时，本地地址是启动器自己的服务，元数据一样（原样转发），
         // 但为了不和播放抢连接，这里单独解析一个上游地址来探测。
@@ -592,8 +627,10 @@ internal static partial class LiveHub
     private sealed class PrefixedStream : Stream
     {
         private readonly byte[] prefix;
-        private readonly int end;
+        private int end;
         private int at;
+        private IAsyncResult pending;
+        private int pendingOffset;
         private readonly Stream inner;
 
         public PrefixedStream(byte[] prefix, int start, int count, Stream inner)
@@ -604,15 +641,28 @@ internal static partial class LiveHub
             this.inner = inner;
         }
 
+        internal void ContinueRead(IAsyncResult read, int position)
+        {
+            pending = read;
+            pendingOffset = position;
+        }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
+            if (pending != null && at >= end)
+            {
+                int received = inner.EndRead(pending);
+                pending = null;
+                at = pendingOffset;
+                end = at + received;
+            }
             int fromPrefix = 0;
             if (at < end)
             {
                 fromPrefix = Math.Min(count, end - at);
                 Buffer.BlockCopy(prefix, at, buffer, offset, fromPrefix);
                 at += fromPrefix;
-                if (fromPrefix == count) return fromPrefix;
+                if (fromPrefix == count || pending != null) return fromPrefix;
             }
             int fromInner = inner.Read(buffer, offset + fromPrefix, count - fromPrefix);
             return fromInner <= 0 ? fromPrefix : fromPrefix + fromInner;

@@ -33,6 +33,7 @@ internal static partial class LiveHub
         if (r == null) return health.Status;
         if (PlaybackMs() - r.At > 5000) return "等待有效采样";
         string result = health.Status;
+        if (CanJumpLive(session)) result += " · 本机积压 " + LiveLag(session, r.Generation);
         if (health.Tail >= 0) result += " · 距时移尾部 " + (health.Tail / 1000.0).ToString("0.0", MetricCulture) + " s";
         if (health.RecoveryMs >= 0) result += " · 恢复用时 " + (health.RecoveryMs / 1000.0).ToString("0.0", MetricCulture) + " s";
         return result + "\r\n视频 " + r.Video + " 帧 · 送出 " + (r.Bytes / 1048576.0).ToString("0.0", MetricCulture)

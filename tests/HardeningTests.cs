@@ -1013,6 +1013,8 @@ internal static partial class HardeningTests
         TestRunner.Add("播放恢复", "临时选项和异常操作仅限所选会话", TestHealthWorkbench);
         TestRunner.Add("播放", "有效媒体推进与中转会话主连接", TestRelayMediaOwnership);
         TestRunner.Add("播放", "取消启动会中断外部解析等待", TestLaunchCaptureCancellation);
+        TestRunner.Add("播放", "预连接与探测后复用", TestRelayProbeHandoff);
+        TestRunner.Add("播放", "中转直播积压与起播关键帧", TestLiveEdge);
         TestRunner.Add("播放", "PotPlayer 有归属窗口才确认同档换线", TestPotCandidatePolicy);
         TestRunner.Add("解析", "B站原生流格式优先级与失败回退", TestBiliPlaybackUrl);
         TestRunner.Add("中转", "关闭等待后本次会话持续返回下播", TestStopAfterOffline);

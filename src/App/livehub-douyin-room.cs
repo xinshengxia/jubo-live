@@ -563,7 +563,7 @@ internal static partial class LiveHub
         }
         string url = PickDouyinFlvUrlForQuality(info.FlvUrls, target.Quality);
         if (url == null) throw new InvalidOperationException("抖音 " + target.Room + " 没解析出可用的直播地址");
-        WriteBitrateHint(target, url);
+        QueueBitrateHint(target, url);
         return url;
     }
 

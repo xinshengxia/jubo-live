@@ -26,6 +26,13 @@ internal static partial class LiveHub
         private readonly SortedDictionary<long, RelayFlow> connections = new SortedDictionary<long, RelayFlow>();
         private RelayFlow ended;
 
+        internal readonly RelayStart Startup = new RelayStart();
+
+        internal void WriteIfCurrent(long id, Action write)
+        {
+            lock (gate) { if (id == owner) write(); }
+        }
+
         internal RelayFlow Counters(long id)
         {
             lock (gate) return connections[id];
@@ -123,7 +130,7 @@ internal static partial class LiveHub
 
     // A read timeout only limits a single Read call. This timer aborts the
     // attempt even if bytes keep arriving without a playable media timeline.
-    private sealed class RelayMediaDeadline : IDisposable
+    internal sealed class RelayMediaDeadline : IDisposable
     {
         private readonly Stopwatch elapsed = Stopwatch.StartNew();
         private readonly Func<bool> playerGone;
@@ -199,7 +206,12 @@ internal static partial class LiveHub
         public void Dispose()
         {
             watchdog.Dispose();
-            lock (gate) { cancelled = true; request = null; }
+            lock (gate)
+            {
+                cancelled = true;
+                if (request != null) request.Abort();
+                request = null;
+            }
         }
 
     }

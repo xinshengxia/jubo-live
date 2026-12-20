@@ -21,6 +21,26 @@ internal static partial class LiveHub
         private string workbenchIdleHint;
         private WorkbenchPanel workbenchContent, workbenchLaunch, workbenchFooter;
         private Panel workbenchHost, workbenchModels;
+        private ModernButton lightTheme, darkTheme;
+        private readonly ModernButton jumpLive = new ModernButton();
+
+        private void SelectTheme(bool dark)
+        {
+            if (dark == ModernTheme.IsDark) return;
+            try
+            {
+                if (WorkbenchDanmakuUi.SelectTheme(workbenchDanmakuPage, dark)) return;
+            }
+            catch (Exception ex) { Diagnostics.Report("保存主题", ex); }
+            status.Text = "主题未保存，请稍后重试。";
+        }
+
+        private void HighlightTheme()
+        {
+            lightTheme.Selected = !ModernTheme.IsDark;
+            darkTheme.Selected = ModernTheme.IsDark;
+        }
+
         private FlowLayoutPanel workbenchSessionActions;
         // 观看会话页的同步基线/中继计数（只读）与「标记音画异常」入口。
         private Label workbenchSessionSync;
@@ -178,6 +198,17 @@ internal static partial class LiveHub
                     drag.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) WorkbenchWindowDrag.Begin(form); };
                     drag.DoubleClick += delegate { WorkbenchWindowDrag.ToggleMaximize(form); };
                 }
+                lightTheme = WorkbenchButton("sidebarLight", "☀ 浅色", delegate { SelectTheme(false); });
+                darkTheme = WorkbenchButton("sidebarDark", "☾ 深色", delegate { SelectTheme(true); });
+                foreach (var button in new[] { lightTheme, darkTheme })
+                {
+                    button.Tab = true;
+                    WorkbenchFont(button, 12, FontStyle.Regular);
+                    workbenchSidebar.Controls.Add(button);
+                }
+                HighlightTheme();
+                ModernTheme.Changed += HighlightTheme;
+                form.Disposed += delegate { ModernTheme.Changed -= HighlightTheme; };
                 workbenchSidebar.Controls.AddRange(new Control[] { workbenchBrandMark, workbenchBrand,
                     workbenchWatchGroup, workbenchSettingsGroup });
                 string[] keys = { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" };
@@ -348,7 +379,7 @@ internal static partial class LiveHub
                 if (row.Session != null)
                 {
                     qualityBox.SelectedIndex = row.Target.Quality == "smooth" ? 2 : row.Target.Quality == "high" ? 1 : 0;
-                    bufferBox.SelectedIndex = row.Target.BufferMode == "low" ? 1 : 0;
+                    bufferBox.SelectedIndex = BufferIndex(row.Target);
                     danmakuBox.SelectedIndex = row.Target.DanmakuMode == "on" ? 1 : row.Target.DanmakuMode == "off" ? 2 : 0;
                 }
                 Launch(row.Session == null ? "mpv" : row.Session.Player);
@@ -392,10 +423,14 @@ internal static partial class LiveHub
             sessionsLabel.Parent = page; reopen.Parent = page; sessionsList.Parent = page;
             workbenchSessionActions = new FlowLayoutPanel { Name = "workbenchSessionActions", WrapContents = true, AutoSize = false, Margin = Padding.Empty, Padding = Padding.Empty };
             stopSession.Name = "workbenchStopSession"; stopSession.Text = "停止此会话";
+            jumpLive.Name = "workbenchJumpLive"; jumpLive.Text = "追到直播";
+            jumpLive.Enabled = false;
+            jumpLive.Click += delegate { status.Text = RequestLiveJump(SelectedPlaybackSession()); };
+            enhanceTip.SetToolTip(jumpLive, "仅 mpv 中转直播，快捷键 Ctrl+L。只在当前连续缓存内快进。");
             resyncSession.Name = "workbenchResyncSession"; resyncSession.Text = "重新同步";
             avSyncMark.Name = "workbenchAvSyncMark"; avSyncMark.Text = "标记音画异常";
             enhanceTip.SetToolTip(avSyncMark, "记录选中会话的最新播放器采样和中继计数。");
-            foreach (Button action in new[] { reopen, resyncSession, stopSession, avSyncMark })
+            foreach (Button action in new[] { reopen, jumpLive, resyncSession, stopSession, avSyncMark })
             {
                 action.AutoSize = false;
                 action.Size = new Size(Px(action == reopen ? 190 : action == avSyncMark ? 140 : 110), Px(30));
@@ -415,7 +450,7 @@ internal static partial class LiveHub
             if (sessionsHeading != null) sessionsHeading.Role = ModernLabel.RoleKind.Normal;
             WorkbenchFont(sessionsLabel, 14, FontStyle.Bold);
             WorkbenchFont(reopen, 12, FontStyle.Regular);
-            workbenchSessionHint = WorkbenchLabel("workbenchSessionHint", "重新打开保留原选项；重新同步会先停止此会话再新开，可能短暂停顿或跳过内容。", true);
+            workbenchSessionHint = WorkbenchLabel("workbenchSessionHint", "追到直播只快进 mpv 中转缓存。重新同步会重开会话。本机积压不含平台延迟。", true);
             WorkbenchFont(workbenchSessionHint, 12, FontStyle.Regular);
             page.Controls.Add(workbenchSessionHint);
             // 只读：本程序显式传给 mpv 的同步参数 + 中继进程写下的时间线计数。
@@ -807,7 +842,7 @@ internal static partial class LiveHub
                     row.Title.Text = PlatformName(session.Target.Platform) + " " + session.Target.Room;
                     row.Meta.Text = (session.Player == "potplayer" ? "PotPlayer" : "mpv") + " · "
                         + (session.Target.Quality == "smooth" ? "流畅" : session.Target.Quality == "high" ? "高清" : "原画")
-                        + " · " + (session.Player == "potplayer" ? "播放器默认" : session.Target.BufferMode == "low" ? "延迟更低" : "播放更稳定");
+                        + " · " + (session.Player == "potplayer" ? "播放器默认" : BufferCaption(session.Target));
                     row.State.Text = "● " + session.DisplayState;
                     if (!session.Ended && session.DisplayState == "播放中") row.State.ForeColor = ModernTheme.Success;
                 }
@@ -948,8 +983,14 @@ internal static partial class LiveHub
                 // 侧栏也压扁一档：品牌区从 26→22，导航从 121→100 起排，底部提示贴底。
                 workbenchBrandMark.SetBounds(Px(12), Px(22), Px(30), Px(30));
                 workbenchBrand.SetBounds(Px(50), Px(24), Math.Max(Px(52), sidebarWidth - Px(58)), Px(26));
-                workbenchWatchGroup.SetBounds(Px(12), Px(76), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16));
-                int navY = Px(100), index = 0;
+                int themeWidth = (sidebarWidth - Px(16)) / 2;
+                bool compact = themeWidth < Px(58);
+                lightTheme.Text = compact ? "浅色" : "☀ 浅色";
+                darkTheme.Text = compact ? "深色" : "☾ 深色";
+                lightTheme.SetBounds(Px(6), Px(58), themeWidth, Px(28));
+                darkTheme.SetBounds(Px(10) + themeWidth, Px(58), themeWidth, Px(28));
+                workbenchWatchGroup.SetBounds(Px(12), Px(94), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16));
+                int navY = Px(116), index = 0;
                 foreach (string key in new[] { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" })
                 {
                     if (index == 4) { workbenchSettingsGroup.SetBounds(Px(12), navY + Px(10), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16)); navY += Px(29); }
@@ -1191,9 +1232,13 @@ internal static partial class LiveHub
             int y = Px(2);
             sessionsLabel.SetBounds(0, y, width, Px(26));
             y += Px(26) + Px(4);
-            // 四个按钮一行放不下时换行；最小窗口下最多三行，仍然可达。
-            int actionWidth = Px(190 + 110 + 110 + 140 + 32);
-            int actionRows = width >= actionWidth ? 1 : width >= Px(300) ? 2 : 3;
+            int actionRows = 1, used = 0;
+            foreach (Control button in workbenchSessionActions.Controls)
+            {
+                int cell = button.Width + button.Margin.Horizontal;
+                if (used > 0 && used + cell > width) { actionRows++; used = 0; }
+                used += cell;
+            }
             workbenchSessionActions.SetBounds(0, y, width, Px(34) * actionRows);
             y += workbenchSessionActions.Height + Px(4);
             y = LayoutHealthActions(y, width);

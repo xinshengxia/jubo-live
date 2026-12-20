@@ -386,10 +386,10 @@ internal static partial class LiveHub
         bufferLabel.SetBounds(224, 64, 86, 24);
         form.Controls.Add(bufferLabel);
         bufferBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        bufferBox.Items.AddRange(new object[] { "播放更稳定", "延迟更低" });
+        bufferBox.Items.AddRange(new object[] { "播放更稳定", "延迟更低", "跟紧直播" });
         bufferBox.SelectedIndex = 1;
         enhanceTip.SetToolTip(bufferLabel, "仅对 mpv 生效；PotPlayer 使用播放器自身的缓冲设置。");
-        enhanceTip.SetToolTip(bufferBox, "仅对 mpv 生效。默认延迟更低；网络不稳时可切换播放更稳定。");
+        enhanceTip.SetToolTip(bufferBox, "仅对 mpv 生效。跟紧直播仅在中转时生效，可能短暂加速至 1.05 倍。本次运行有效。");
         bufferBox.SetBounds(310, 60, 134, 28);
         form.Controls.Add(bufferBox);
         cancelLaunch.Text = "取消启动";
@@ -748,7 +748,7 @@ internal static partial class LiveHub
             if (previous == null) return;
             input.Text = previous.Target.Platform + ":" + previous.Target.Room;
             qualityBox.SelectedIndex = previous.Target.Quality == "smooth" ? 2 : previous.Target.Quality == "high" ? 1 : 0;
-            bufferBox.SelectedIndex = previous.Target.BufferMode == "low" ? 1 : 0;
+            bufferBox.SelectedIndex = BufferIndex(previous.Target);
             danmakuBox.SelectedIndex = previous.Target.DanmakuMode == "on" ? 1 : previous.Target.DanmakuMode == "off" ? 2 : 0;
             Launch(previous.Player);
         };
@@ -1452,7 +1452,7 @@ internal static partial class LiveHub
                     session.Player == "potplayer" ? "PotPlayer" : "mpv",
                     state,
                     SessionQualityLabel(session.Target),
-                    session.Player == "potplayer" ? "播放器默认" : session.Target.BufferMode == "low" ? "延迟更低" : "播放更稳定" };
+                    session.Player == "potplayer" ? "播放器默认" : BufferCaption(session.Target) };
                 rows.Add(row);
                 signatureText.Append(string.Join("|", row)).Append('\n');
             }
@@ -1497,7 +1497,7 @@ internal static partial class LiveHub
             target.Economical = player == "mpv" && enhanceBox.SelectedIndex == pqIds.Length;
             target.PotResume = player == "potplayer" && potResume != null && potResume.SelectedIndex == 1;
             target.Quality = qualityBox.SelectedIndex == 2 ? "smooth" : qualityBox.SelectedIndex == 1 ? "high" : "best";
-            target.BufferMode = bufferBox.SelectedIndex == 1 ? "low" : "stable";
+            target.BufferMode = bufferBox.SelectedIndex == 2 ? "follow" : bufferBox.SelectedIndex == 1 ? "low" : "stable";
             target.DanmakuMode = danmakuBox.SelectedIndex == 1 ? "on" : danmakuBox.SelectedIndex == 2 ? "off" : "auto";
             if (!PlayerFileLooksValid(CurrentToolPath(player)))
             {
@@ -1517,8 +1517,15 @@ internal static partial class LiveHub
             LaunchTarget(target, player);
         }
 
+        private string lastLaunchKey;
+        private long lastLaunchAt;
         private void LaunchTarget(Target target, string player)
         {
+            string key = player + ":" + target.Platform + ":" + target.Room;
+            long now = PlaybackMs();
+            if (target.RecoveryStarted == 0 && key == lastLaunchKey && now - lastLaunchAt < 650) return;
+            lastLaunchKey = key;
+            lastLaunchAt = now;
             previewToken++;
             CancellationTokenSource request = new CancellationTokenSource();
             request.CancelAfter(TimeSpan.FromSeconds(60));

@@ -98,7 +98,7 @@ internal static partial class LiveHub
     private static bool RelayRequestAllowed(string requestLine)
     {
         if (RelaySessionId == null) return true;   // 无令牌模式：旧命令行、离线测试直接调 Pump
-        Match match = Regex.Match(requestLine ?? "", @"^[A-Za-z]+\s+\S*[?&]t=([0-9a-fA-F]{32})(?:\s|$)");
+        Match match = Regex.Match(requestLine ?? "", @"^GET /live\.flv\?(?:player=potplayer&)?t=([0-9a-fA-F]{32}) HTTP/1\.[01]$");
         return match.Success
             && string.Equals(match.Groups[1].Value, RelaySessionId, StringComparison.OrdinalIgnoreCase);
     }

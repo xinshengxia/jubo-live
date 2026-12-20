@@ -65,6 +65,7 @@ internal static partial class LiveHub
             // A new launch during the stop worker can steal the pending resync:
             // serialize both entry points until the selected player has exited.
             openMpv.Enabled = openPot.Enabled = !closingSession && currentLaunch == null;
+            jumpLive.Enabled = !closingSession && CanJumpLive(session);
             stopSession.Enabled = !closingSession && session != null && !session.Ended;
             resyncSession.Enabled = !closingSession && currentLaunch == null && session != null && !session.Ended;
             // 重新打开保留原语义：会话结束后仍可用（就是「重开刚才的房间」）。
