@@ -706,9 +706,60 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         if (handler != null) handler(item);
     }
 
+    private int _refreshingSc;
+    private DateTime _lastScRefresh;
+
+    // F10 runs on the overlay thread. Never wait for the network there.
+    internal void RefreshActiveSuperChats()
+    {
+        string room = _realRoomId;
+        long id;
+        DateTime now = DateTime.UtcNow;
+        if (Stopping || !long.TryParse(room, out id) || id <= 0
+            || (now - _lastScRefresh).TotalSeconds < 2
+            || Interlocked.CompareExchange(ref _refreshingSc, 1, 0) != 0) return;
+        _lastScRefresh = now;
+        Task.Run(delegate
+        {
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create(
+                    "https://api.live.bilibili.com/av/v1/SuperChat/getMessageList?room_id=" + id.ToString(CultureInfo.InvariantCulture));
+                request.Timeout = request.ReadWriteTimeout = 5000;
+                request.UserAgent = Ua;
+                request.Referer = "https://live.bilibili.com/";
+                request.AllowAutoRedirect = false;
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                var result = Json(MetadataRequestBudget.ReadResponse(request, _stop.Token, MetadataRequestBudget.PageBytes));
+                if (!Stopping && room == _realRoomId) AcceptActiveSuperChats(result);
+            }
+            catch (Exception) { /* A failed snapshot must not clear live cards. */ }
+            finally { Interlocked.Exchange(ref _refreshingSc, 0); }
+        });
+    }
+
+    private void AcceptActiveSuperChats(Dictionary<string, object> result)
+    {
+        if (Int(result, "code", -1) != 0) return;
+        var rows = List(Val(Dict(Val(result, "data")), "list"));
+        if (rows == null) return;
+        var ordered = new List<Dictionary<string, object>>();
+        for (int i = 0; i < Math.Min(rows.Count, 200); i++)
+        {
+            var row = Dict(rows[i]);
+            if (row != null) ordered.Add(row);
+        }
+        ordered.Sort((a, b) => Long(a, "start_time", 0).CompareTo(Long(b, "start_time", 0)));
+        foreach (var row in ordered) EmitSuperChat(row, true);
+    }
+
     private void HandleSuperChat(Dictionary<string, object> root)
     {
-        Dictionary<string, object> data = Dict(Val(root, "data"));
+        EmitSuperChat(Dict(Val(root, "data")), false);
+    }
+
+    private void EmitSuperChat(Dictionary<string, object> data, bool restored)
+    {
         if (data == null) return;
         SuperChatItem item = new SuperChatItem();
         item.Id = Long(data, "id", 0);
@@ -741,15 +792,20 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         item.BackgroundPriceColor = HexColor(Str(data, "background_price_color"), item.BackgroundPriceColor);
         item.MessageFontColor = HexColor(Str(data, "message_font_color"), item.MessageFontColor);
 
-        // 展示时长以服务端为准（实测 ¥2→5s、¥30→60s）；end_time 缺失就用 ArrivedAt+time 兜底
+        // Snapshot time is already the remaining interval. Use the absolute
+        // deadline so neither network latency nor repeated F10 can extend it.
         DateTime now = DateTime.UtcNow;
-        if (item.EndTime > item.StartTime && item.StartTime > 0)
+        long unix = ToUnixSeconds(now);
+        item.Restored = restored;
+        if (item.StartTime > 0 && item.EndTime > item.StartTime && item.EndTime - item.StartTime <= 3600)
         {
-            long elapsed = ToUnixSeconds(now) - item.StartTime;
-            if (elapsed < 0) elapsed = 0;
-            item.ExpiresAt = now.AddSeconds(Math.Max(3, item.DurationSec - elapsed));
+            if (item.EndTime <= unix || (restored && item.StartTime > unix)) return;
+            item.DurationSec = (int)(item.EndTime - item.StartTime);
+            item.ExpiresAt = now.AddSeconds(Math.Min(item.DurationSec, item.EndTime - unix));
         }
-        else item.ExpiresAt = now.AddSeconds(Math.Max(3, item.DurationSec));
+        else if (restored) return;
+        else item.ExpiresAt = now.AddSeconds(Math.Max(1, Math.Min(3600, item.DurationSec)));
+        if (restored && (item.Id <= 0 || string.IsNullOrWhiteSpace(item.Message))) return;
 
         SuperChatHandler handler = SuperChatReceived;
         if (handler != null) handler(item);

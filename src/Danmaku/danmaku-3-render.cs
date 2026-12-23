@@ -1029,6 +1029,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         set
         {
             _shortcutScMode = value;
+            _scScroll = 0;
             _scHits.Clear(); _scScrollable = _scBarDragging = false;
             foreach (var item in _superChats) item.CachedHeight = 0f;
             _layoutDirty = true;
@@ -1452,12 +1453,25 @@ internal sealed partial class DanmakuRenderer : IDisposable
     /// 覆盖层是常驻进程，完全不封顶的话挂一整天会越攒越多 —— 每张还缓存位图。
     internal const int SuperChatHardCap = 200;
 
+    // Keep a bounded record of seen and dismissed IDs across F10 toggles.
+    private readonly Queue<long> _scHistory = new Queue<long>();
+    private readonly HashSet<long> _scSeen = new HashSet<long>();
+    private void RememberSc(long id)
+    {
+        if (id == 0 || !_scSeen.Add(id)) return;
+        _scHistory.Enqueue(id);
+        if (_scHistory.Count > 1024) _scSeen.Remove(_scHistory.Dequeue());
+    }
+
     public void AddSuperChat(SuperChatItem item)
     {
-        // 同一条 SC 重复到达（重连补发）只留一条
-        for (int i = 0; i < _superChats.Count; i++)
-            if (item.Id != 0 && _superChats[i].Id == item.Id) _superChats.RemoveAt(i);
-        _superChats.Add(item);
+        if (_scSeen.Contains(item.Id) || (item.Restored && (_superChats.Count >= SuperChatHardCap
+            || item.ExpiresAt <= Now))) return;
+        if (item.Id != 0 && _superChats.Exists(sc => sc.Id == item.Id)) return;
+        RememberSc(item.Id);
+        int index = item.Restored ? _superChats.FindIndex(sc => sc.StartTime > item.StartTime) : -1;
+        if (index < 0) _superChats.Add(item);
+        else _superChats.Insert(index, item);
         // ⚠️ 2026-09-28 语义变更：`ScMaxStack` 现在表示**滚动阈值**（超过几张就启用滚动），
         //    **不再是淘汰上限**。设计意图（用户确认）：
         //      ≤ N 张 → 正常堆叠，全都看得见；
@@ -1471,11 +1485,12 @@ internal sealed partial class DanmakuRenderer : IDisposable
 
     public void RemoveSuperChat(long id)
     {
+        RememberSc(id);
         for (int i = _superChats.Count - 1; i >= 0; i--)
             if (_superChats[i].Id == id) _superChats.RemoveAt(i);
     }
 
-    public void ClearSuperChats() { _superChats.Clear(); }
+    public void ClearSuperChats() { _superChats.Clear(); _scSeen.Clear(); _scHistory.Clear(); }
 
     // ---------------------------------------------------------------- 推进
     public void Advance(DateTime now, float dt)

@@ -110,6 +110,10 @@ internal static partial class LiveHub
         {
             openAlConfig = RequireMpvOpenAlConfiguration();
             RequireMpvOpenAl(plan.FileName);
+            string stats = Path.Combine(PlayerStyleDirectory(), "mpv", "scripts", "stats.lua");
+            if (File.Exists(stats) && arguments.IndexOf("load-stats-overlay", StringComparison.OrdinalIgnoreCase) < 0
+                && arguments.IndexOf("stats.lua", StringComparison.OrdinalIgnoreCase) < 0)
+                arguments = "--load-stats-overlay=no " + QuoteWindowsArg("--script=" + stats.Replace('\\', '/')) + " " + arguments;
             if (style.CustomMpvStyle)
             {
                 string directory = Path.Combine(PlayerStyleDirectory(), "mpv");

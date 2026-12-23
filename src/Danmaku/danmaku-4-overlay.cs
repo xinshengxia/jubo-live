@@ -1686,7 +1686,6 @@ internal sealed class DanmakuOverlayForm : Form
     private void ToggleOverlay()
     {
         _userHidden = !_userHidden;
-        if (_userHidden) _renderer.ClearSuperChats();
         ShowShortcutFeedback(_userHidden ? "覆盖层已隐藏" : "覆盖层已显示");
     }
 
@@ -1717,10 +1716,15 @@ internal sealed class DanmakuOverlayForm : Form
         ShowShortcutFeedback(_renderer.DanmakuVisible ? "弹幕已显示" : "弹幕已隐藏（F9 恢复）");
     }
 
+    internal Action RefreshSuperChats;
     private string _resumeScMode = "full";
     private void ToggleSuperChat()
     {
-        if (_renderer.EffectiveScMode == "off") _renderer.ShortcutScMode = _resumeScMode;
+        if (_renderer.EffectiveScMode == "off")
+        {
+            _renderer.ShortcutScMode = _resumeScMode;
+            if (RefreshSuperChats != null) RefreshSuperChats();
+        }
         else
         {
             _resumeScMode = _renderer.EffectiveScMode;
@@ -2174,6 +2178,8 @@ internal static class DanmakuHost
         IDanmakuClient client = DanmakuClientFactory.Create(platform, room);
         PlatformHealth.SetRoom(platform, room);
         client.DanmakuReceived += delegate (DanmakuItem item) { PlatformHealth.Record(platform, "danmaku", "ready"); form.PostDanmaku(item); };
+        BiliDanmakuClient bili = client as BiliDanmakuClient;
+        if (bili != null) form.RefreshSuperChats = bili.RefreshActiveSuperChats;
         client.SuperChatReceived += delegate (SuperChatItem item) { form.PostSuperChat(item); };
         client.SuperChatDeleted += delegate (long id) { form.PostSuperChatDelete(id); };
         ILiveEventSource eventSource = client as ILiveEventSource;

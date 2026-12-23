@@ -8,6 +8,7 @@
 
 | 版本说明 | 日期 | 官方页面 |
 | --- | --- | --- |
+| [1.2.22](release-notes-1.2.22.md) | 2026-12-23 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v1.2.22) |
 | [1.2.21](release-notes-1.2.21.md) | 2026-12-20 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v1.2.21) |
 | [1.2.20](release-notes-1.2.20.md) | 2026-12-18 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v1.2.20) |
 | [1.2.19](release-notes-1.2.19.md) | 2026-12-17 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v1.2.19) |

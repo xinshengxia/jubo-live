@@ -410,6 +410,7 @@ internal sealed class SuperChatItem
     public int DurationSec;        // 服务端给的展示秒数（time）
     public long StartTime;
     public long EndTime;
+    public bool Restored;
     public string Message;
     public string MessageTrans;
     public string UserName;

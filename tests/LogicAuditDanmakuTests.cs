@@ -9,6 +9,7 @@ internal static partial class HardeningTests
 {
     private static void RegisterLogicAuditDanmakuCases()
     {
+        TestRunner.Add("弹幕-逻辑回归", "F10 隐藏期间保留有效 SC 并补查漏收", TestScResume);
         TestRunner.Add("弹幕-逻辑回归", "B站 SC 数组撤回与非法项隔离", TestLogicAuditScDelete);
         TestRunner.Add("弹幕-逻辑回归", "运行中调节延迟保持消息顺序", TestLogicAuditDelayChanges);
     }
@@ -17,10 +18,53 @@ internal static partial class HardeningTests
     {
         internal object Renderer;
         internal readonly List<long> Deleted = new List<long>();
+        public void Receive(object item)
+        {
+            Renderer.GetType().GetMethod("AddSuperChat").Invoke(Renderer, new object[] { item });
+        }
         public void Delete(long id)
         {
             Deleted.Add(id);
             Renderer.GetType().GetMethod("RemoveSuperChat").Invoke(Renderer, new object[] { id });
+        }
+    }
+
+    private static void TestScResume()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            Type type = DanmakuType("BiliDanmakuClient");
+            object client = Activator.CreateInstance(type, new object[] { "123", null });
+            var sink = new LogicAuditScSink { Renderer = scene.Renderer };
+            EventInfo received = type.GetEvent("SuperChatReceived");
+            received.AddEventHandler(client, Delegate.CreateDelegate(received.EventHandlerType, sink,
+                typeof(LogicAuditScSink).GetMethod("Receive")));
+            scene.Sc(1);
+            scene.Call("set_ShortcutScMode", "off");
+            scene.Sc(2); scene.Sc(3); scene.Sc(4); scene.Draw();
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            DateTime expiry = (DateTime)DanmakuScene.Get(cards[1], "ExpiresAt");
+            DanmakuScene.Set(cards[2], "ExpiresAt", DateTime.UtcNow.AddSeconds(-1));
+            scene.Step(0); sink.Delete(4); sink.Delete(5);
+            Check(((System.Drawing.RectangleF)DanmakuScene.Get(scene.Renderer, "_scReserved")).IsEmpty, "隐藏时没有卡片占位");
+            scene.Call("set_ShortcutScMode", "full");
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var rows = new List<object>();
+            foreach (int id in new int[] { 1, 2, 3, 4, 5, 6, 7 })
+                rows.Add(new Dictionary<string, object> { { "id", id }, { "time", 40 }, { "message", "synthetic" },
+                    { "start_time", now - 20 }, { "end_time", id == 7 ? now - 1 : now + 40 } });
+            var body = new Dictionary<string, object> { { "code", 0 }, { "data", new Dictionary<string, object> { { "list", rows } } } };
+            MethodInfo refresh = type.GetMethod("AcceptActiveSuperChats", ReviewInstance);
+            refresh.Invoke(client, new object[] { body });
+            refresh.Invoke(client, new object[] { body });
+            scene.Draw();
+            Check(cards.Count == 3 && (long)DanmakuScene.Get(cards[2], "Id") == 6
+                && (DateTime)DanmakuScene.Get(cards[1], "ExpiresAt") == expiry
+                && (int)DanmakuScene.Get(cards[2], "DurationSec") == 60
+                && !((System.Drawing.RectangleF)DanmakuScene.Get(scene.Renderer, "_scReserved")).IsEmpty,
+                "补回有效 SC，既有卡片不续期，过期、撤回、关闭的卡片不恢复");
+            scene.Call("Advance", DateTime.UtcNow.AddSeconds(41), 0f);
+            Check(cards.Count == 2, "补回的留言按原截止时间过期");
         }
     }
 
