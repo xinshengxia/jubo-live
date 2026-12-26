@@ -17,7 +17,9 @@ if($Version -notmatch $pattern -or $previous -notmatch $pattern -or
 
 function Read-AppVersion([string]$path) {
     $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($path)
-    if($meta.OriginalFilename -ne $originalName -or !$meta.FileVersion){throw 'Unknown program'}
+    # The development entry can alternate between a local build and a renamed release.
+    $localBuild=$devLayout -and $meta.OriginalFilename -eq $exeName
+    if((!$localBuild -and $meta.OriginalFilename -ne $originalName) -or !$meta.FileVersion){throw 'Unknown program'}
     return ([version]$meta.FileVersion).ToString(3)
 }
 function Assert-Digest([string]$path,[string]$expected) {

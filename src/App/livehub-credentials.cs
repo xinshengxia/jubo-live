@@ -98,8 +98,8 @@ internal static partial class LiveHub
                 tip.Text = saved
                     ? "登录成功，Cookie 已保存到 " + file
                         + (CookieAcl == AclOutcome.Applied ? "" : "\r\n⚠ " + DescribeAcl(CookieAcl, CookieAclNote))
-                    : "登录成功但保存 Cookie 失败";
-                if (saved && CookieAcl == AclOutcome.Applied) dialog.Close();
+                    : "扫码已确认，登录信息未完整保存，请重试";
+                if (ShouldCloseBiliQr(file, CookieAcl)) dialog.Close();
                 return;
             }
             else if (code == 86038)
@@ -225,6 +225,19 @@ internal static partial class LiveHub
     internal static AclOutcome CookieAcl = AclOutcome.Failed;
     internal static string CookieAclNote = "";
 
+    private static bool ShouldCloseBiliQr(string savedFile, AclOutcome acl)
+    {
+        return !string.IsNullOrEmpty(savedFile) && acl == AclOutcome.Applied;
+    }
+
+    private static bool UsableBiliCookieValue(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(value.Trim('"'))) return false;
+        foreach (char ch in value)
+            if (char.IsControl(ch) || ch == ';' || ch == '\u2028' || ch == '\u2029') return false;
+        return true;
+    }
+
     private static string SaveCookieFile(CookieContainer jar, string redirectUrl)
     {
         try
@@ -232,13 +245,13 @@ internal static partial class LiveHub
             var values = new Dictionary<string, string>();
             var secureFlags = new Dictionary<string, bool>();
             foreach (Cookie cookie in jar.GetCookies(new Uri("https://www.bilibili.com/")))
-                if (cookie.Name != null && cookie.Value != null)
+                if (cookie.Name != null && UsableBiliCookieValue(cookie.Value))
                 {
                     values[cookie.Name] = cookie.Value;
                     secureFlags[cookie.Name] = cookie.Secure;
                 }
             foreach (Cookie cookie in jar.GetCookies(new Uri("https://passport.bilibili.com/")))
-                if (cookie.Name != null && cookie.Value != null)
+                if (cookie.Name != null && UsableBiliCookieValue(cookie.Value))
                 {
                     values[cookie.Name] = cookie.Value;
                     secureFlags[cookie.Name] = cookie.Secure;
@@ -246,21 +259,22 @@ internal static partial class LiveHub
             // poll 返回的 data.url 里也带着 Cookie（B站常见做法）
             Uri redirectUri;
             if (redirectUrl != null
+                && redirectUrl.IndexOfAny(new[] { '\r', '\n', '\t', '\0' }) < 0
                 && Uri.TryCreate(redirectUrl, UriKind.Absolute, out redirectUri)
-                && redirectUri.Scheme == Uri.UriSchemeHttps
+                && redirectUri.Scheme == Uri.UriSchemeHttps && redirectUri.IsDefaultPort && redirectUri.UserInfo.Length == 0
                 && (redirectUri.Host.Equals("bilibili.com", StringComparison.OrdinalIgnoreCase)
                     || redirectUri.Host.EndsWith(".bilibili.com", StringComparison.OrdinalIgnoreCase)))
             {
-                int q = redirectUrl.IndexOf('?');
-                if (q > 0)
+                // Use the query only. A fragment is not part of the callback parameters.
+                if (redirectUri.Query.Length > 1)
                 {
-                    foreach (string pair in redirectUrl.Substring(q + 1).Split('&'))
+                    foreach (string pair in redirectUri.Query.Substring(1).Split('&'))
                     {
                         int eq = pair.IndexOf('=');
                         if (eq <= 0) continue;
                         string name = Uri.UnescapeDataString(pair.Substring(0, eq));
                         string value = Uri.UnescapeDataString(pair.Substring(eq + 1));
-                        if (name.Length > 0 && value.Length > 0 && !values.ContainsKey(name))
+                        if (name.Length > 0 && UsableBiliCookieValue(value) && !values.ContainsKey(name))
                         {
                             values[name] = value;
                             if (!secureFlags.ContainsKey(name)) secureFlags[name] = true;
@@ -289,8 +303,7 @@ internal static partial class LiveHub
                 string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine, out aclNote);
             CookieAclNote = aclNote;
 
-            // 结构化旁文件（<cookie 文件>.json）：裸 Netscape 文件只有 name/value，
-            // domain/path/secure/httpOnly/expires 全丢了。旁文件给 DanmakuClient 那条路按域选 cookie 用。
+            // 同步结构化旁文件，原生播放和弹幕按主文件的作用域读取。
             var records = new List<CookieRecord>();
             foreach (string name in keep)
             {
