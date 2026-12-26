@@ -26,7 +26,7 @@ internal static partial class LiveHub
         internal readonly Control View;
         private readonly bool ownsForm;
         internal readonly ComboBox Platform = new ModernComboBox();
-        internal readonly ModernInput Input = new ModernInput(false);
+        internal readonly ModernInput Input = new ModernInput(false, new RoomInputTextBox());
         internal readonly Button Search = new ModernButton(), Cancel = new ModernButton(), Deep = new ModernButton(), ContinueAi = new ModernButton();
         internal readonly Button Add = new ModernButton(), SourcesButton = new ModernButton(), Web = new ModernButton(), Config = new ModernButton();
         internal readonly Button Resolve = new ModernButton(), OpenRoom = new ModernButton(), Refresh = new ModernButton(), OpenProfile = new ModernButton(), Clues = new ModernButton();

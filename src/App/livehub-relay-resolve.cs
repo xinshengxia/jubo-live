@@ -38,12 +38,27 @@ internal static partial class LiveHub
     internal const double RelayUrlReuseSeconds = 20;
     internal const double DouyuRelayUrlReuseSeconds = 0;
     private static readonly object relayResolveGate = new object();
-    private static readonly Dictionary<string, DateTime> RelayBiliRouteFailures = new Dictionary<string, DateTime>();
+    private static readonly Dictionary<string, long> RelayBiliRouteFailures = new Dictionary<string, long>();
     private static string RelayUrlCachedKey;
     private static string RelayUrlCachedUrl;
-    private static DateTime RelayUrlCachedAt;
+    private static long RelayUrlCachedAt;
     private static string RelayReplayUnavailableKey;
-    private static DateTime RelayReplayUnavailableAt;
+    private static string RelayReplayUnavailableState;
+    private static long RelayReplayUnavailableUntil;
+
+    // Called under relayResolveGate. Reconnecting clients share the remaining
+    // interval, without starting another full wait from the time of their GET.
+    private static int RelayReplayRemainingMs(string key)
+    {
+        if (RelayReplayUnavailableKey != key) return 0;
+        return (int)Math.Max(0, RelayReplayUnavailableUntil - PlaybackMs());
+    }
+
+    // The media URL and route cooldown both use the relay's monotonic clock.
+    private static bool RelayAddressFresh(long cachedAt, long now, double seconds)
+    {
+        return now >= cachedAt && now - cachedAt < seconds * 1000;
+    }
 
     /// 复用窗口由平台适配器给（斗鱼是 0：它的直链只够喂一条连接，复用等于第二条连接收 31KB 就 EOF）。
     private static double RelayUrlReuseWindow(string platform)
@@ -61,14 +76,13 @@ internal static partial class LiveHub
         {
             lock (relayResolveGate)
             {
-                if (RelayReplayUnavailableKey == cacheKey
-                    && (DateTime.UtcNow - RelayReplayUnavailableAt).TotalSeconds < RelayRetrySeconds)
+                if (RelayReplayRemainingMs(cacheKey) > 0)
                 {
                     offline = false;
                     return null;
                 }
                 if (window > 0 && RelayUrlCachedUrl != null && RelayUrlCachedKey == cacheKey
-                    && (DateTime.UtcNow - RelayUrlCachedAt).TotalSeconds < window)
+                    && RelayAddressFresh(RelayUrlCachedAt, PlaybackMs(), window))
                 {
                     offline = false;
                     return RelayUrlCachedUrl;
@@ -83,14 +97,18 @@ internal static partial class LiveHub
             RelayLog("上游地址未通过安全校验（回环/私网/本地域名），已拒绝本次解析");
             return null;
         }
-        if (resolved != null && RelayUrlReuseWindow(platform) > 0)
+        if (resolved != null)
         {
             lock (relayResolveGate)
             {
                 RelayReplayUnavailableKey = null;
-                RelayUrlCachedKey = cacheKey;
-                RelayUrlCachedUrl = resolved;
-                RelayUrlCachedAt = DateTime.UtcNow;
+                RelayReplayUnavailableState = null;
+                if (window > 0)
+                {
+                    RelayUrlCachedKey = cacheKey;
+                    RelayUrlCachedUrl = resolved;
+                    RelayUrlCachedAt = PlaybackMs();
+                }
             }
         }
         return resolved;
@@ -119,7 +137,7 @@ internal static partial class LiveHub
             string flv = candidates.Count == 0 ? null : candidates[0].Url;
             lock (relayResolveGate)
             {
-                DateTime now = DateTime.UtcNow;
+                long now = PlaybackMs();
                 var expired = new List<string>();
                 foreach (var failure in RelayBiliRouteFailures)
                     if (failure.Value <= now) expired.Add(failure.Key);
@@ -185,11 +203,11 @@ internal static partial class LiveHub
             string reason = failureReason ?? roomNote ?? "未解析到可用直链";
             // 状态文件只写人话原因，不写 URL / 响应正文 / 标头；Pump 据此延长重试间隔并让 mpv 显示 OSD。
             reason = reason.Replace("\r", " ").Replace("\n", " ").Replace("|", "/");
-            PublishRelayState(platform, room, "REPLAY-UNAVAILABLE|" + reason);
             lock (relayResolveGate)
             {
                 RelayReplayUnavailableKey = platform + ":" + room + ":" + RelayQuality;
-                RelayReplayUnavailableAt = DateTime.UtcNow;
+                RelayReplayUnavailableState = "REPLAY-UNAVAILABLE|" + reason;
+                RelayReplayUnavailableUntil = PlaybackMs() + RelayRetrySeconds * 1000L;
             }
         }
         return url;

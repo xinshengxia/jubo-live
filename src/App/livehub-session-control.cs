@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -21,12 +23,37 @@ internal static partial class LiveHub
         return Path.GetFullPath(file);
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool QueryFullProcessImageNameW(Microsoft.Win32.SafeHandles.SafeProcessHandle process,
+        int flags, StringBuilder imageName, ref int length);
+
+    // The process handle is available before the loader has populated MainModule.
+    private static string PlayerProcessImagePath(Process process)
+    {
+        int length = 32768;
+        var imageName = new StringBuilder(length);
+        if (!QueryFullProcessImageNameW(process.SafeHandle, 0, imageName, ref length))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return Path.GetFullPath(imageName.ToString());
+    }
+
+    // A player can outlive its original stream. Recheck the session-specific, PID-bound
+    // phase immediately before an action as well as during the normal UI refresh.
+    private static bool PlaybackDetached(PlaybackSession session, bool refresh = false)
+    {
+        if (session == null || session.Player != "mpv") return false;
+        if (session.PlaybackPhase == "detached") return true;
+        if (!refresh || session.PlayerProcessId <= 0 || session.Target == null || string.IsNullOrEmpty(session.Target.SessionId)) return false;
+        return MpvDetached(SessionRoomStatePath(session.Target), session.PlayerProcessId);
+    }
+
     // Operates only on a Process captured by this launcher's own launch path.
     // Start time and executable identity prevent PID reuse from targeting another app.
     private static bool StopOwnedPlayback(PlaybackSession session, out string error)
     {
         error = null;
         if (session == null || session.Process == null) { error = "没有可停止的本程序会话。"; return false; }
+        if (PlaybackDetached(session, true)) { error = "mpv 已切换媒体，未关闭播放器。"; return false; }
         try
         {
             Process process = session.Process;
@@ -35,13 +62,14 @@ internal static partial class LiveHub
                 || string.IsNullOrEmpty(session.PlayerExecutable)
                 || process.Id != session.PlayerProcessId
                 || process.StartTime.ToUniversalTime() != session.PlayerStartedUtc
-                || !string.Equals(Path.GetFullPath(process.MainModule.FileName), session.PlayerExecutable, StringComparison.OrdinalIgnoreCase))
+                || !string.Equals(PlayerProcessImagePath(process), session.PlayerExecutable, StringComparison.OrdinalIgnoreCase))
             { error = "会话进程身份无法确认，未关闭任何程序。"; return false; }
             process.CloseMainWindow();
             if (!process.WaitForExit(2000))
             {
                 if (process.StartTime.ToUniversalTime() != session.PlayerStartedUtc)
                 { error = "会话进程已经变化，停止操作已取消。"; return false; }
+                if (PlaybackDetached(session, true)) { error = "mpv 已切换媒体，停止操作已取消。"; return false; }
                 process.Kill();
                 if (!process.WaitForExit(3000)) { error = "播放器尚未退出，请从播放器窗口关闭后重试。"; return false; }
             }
@@ -64,12 +92,13 @@ internal static partial class LiveHub
             PlaybackSession session = SelectedPlaybackSession();
             // A new launch during the stop worker can steal the pending resync:
             // serialize both entry points until the selected player has exited.
-            openMpv.Enabled = openPot.Enabled = !closingSession && currentLaunch == null;
+            openMpv.Enabled = openPot.Enabled = CanStartPlayback;
             jumpLive.Enabled = !closingSession && CanJumpLive(session);
-            stopSession.Enabled = !closingSession && session != null && !session.Ended;
-            resyncSession.Enabled = !closingSession && currentLaunch == null && session != null && !session.Ended;
+            bool attached = session != null && !session.Ended && !PlaybackDetached(session);
+            stopSession.Enabled = !closingSession && attached;
+            resyncSession.Enabled = CanStartPlayback && attached;
             // 重新打开保留原语义：会话结束后仍可用（就是「重开刚才的房间」）。
-            reopen.Enabled = !closingSession && currentLaunch == null && session != null;
+            reopen.Enabled = CanStartPlayback && session != null;
             RefreshHealthActions(session);
             UpdateSessionSyncDiagnostics();
         }
@@ -79,6 +108,12 @@ internal static partial class LiveHub
             PlaybackSession session = SelectedPlaybackSession();
             if (session == null || closingSession || (resync && currentLaunch != null)) return;
             if (resync && (session.Ended || pickingPlaybackTool)) return;
+            if (PlaybackDetached(session, true))
+            {
+                RefreshSessions();
+                status.Text = "mpv 已切换媒体，原直播操作已取消。";
+                return;
+            }
             Target replacement = resync ? ReplacementTarget(session.Target, PlaybackMs()) : null;
             closingSession = true;
             session.UserStopped = true;

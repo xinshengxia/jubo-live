@@ -246,10 +246,10 @@ if (!(Select-Player (Get-Item -LiteralPath $dest))) { exit 22 }";
 
         private async Task<bool> SelectPlayerProgram(string tool, bool firstPlay = false, bool download = false)
         {
-            if (pickingPlaybackTool) return false;
-            pickingPlaybackTool = true;
+            if (pickingPlaybackTool || form.IsDisposed || form.Disposing) return false;
             try
             {
+                SetPickingPlaybackTool(true);
                 if (firstPlay && tool == "mpv")
                 {
                     var choice = MessageBox.Show(form,
@@ -260,7 +260,7 @@ if (!(Select-Player (Get-Item -LiteralPath $dest))) { exit 22 }";
                 }
                 return await PickAndSavePlayer(tool, download);
             }
-            finally { pickingPlaybackTool = false; }
+            finally { SetPickingPlaybackTool(false); }
         }
 
         private async Task<bool> PickAndSavePlayer(string tool, bool download)

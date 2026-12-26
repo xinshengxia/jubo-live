@@ -167,17 +167,19 @@ internal static partial class LiveHub
         {
             if (workbenchSessionSync == null) return;
             PlaybackSession session = SelectedPlaybackSession();
-            if (avSyncMark != null) avSyncMark.Enabled = !closingSession && session != null && !session.Ended;
-            if (session == null)
+            bool detached = PlaybackDetached(session);
+            if (avSyncMark != null) avSyncMark.Enabled = !closingSession && session != null && !session.Ended && !detached;
+            string text;
+            if (session == null) text = "选择会话后显示：mpv 同步参数（video-sync/framedrop/autosync/audio-delay/缓存档）与中继时间线计数。";
+            else if (detached) text = session.Ended ? "mpv 已切换过媒体，窗口已退出。" : "mpv 已切换媒体。可重新打开原房间，当前窗口不受影响。";
+            else
             {
-                workbenchSessionSync.Text = "选择会话后显示：mpv 同步参数（video-sync/framedrop/autosync/audio-delay/缓存档）与中继时间线计数。";
-                return;
+                string sync = PlaybackSyncSummary(session.Player, session.Target);
+                string relay = RelayDiagSummary(ReadRelayDiagText(session.Target));
+                text = PlayerMetricsSummary(session) + "\r\n同步基线：" + sync + "\r\n中继：" + relay;
+                string details = HealthDetails(session);
+                if (details.Length > 0) text = details + "\r\n" + text;
             }
-            string sync = PlaybackSyncSummary(session.Player, session.Target);
-            string relay = RelayDiagSummary(ReadRelayDiagText(session.Target));
-            string text = PlayerMetricsSummary(session) + "\r\n同步基线：" + sync + "\r\n中继：" + relay;
-            string details = HealthDetails(session);
-            if (details.Length > 0) text = details + "\r\n" + text;
             if (workbenchSessionSync.Text != text)
             {
                 workbenchSessionSync.Text = text;
@@ -188,6 +190,7 @@ internal static partial class LiveHub
         private void MarkSelectedAvSyncIssue()
         {
             PlaybackSession session = SelectedPlaybackSession();
+            if (PlaybackDetached(session, true)) { RefreshSessions(); return; }
             string message;
             bool okay = TryMarkAvSyncIssue(session, out message);
             status.ForeColor = okay ? ModernTheme.Success : ModernTheme.Danger;

@@ -1099,6 +1099,8 @@ internal static partial class HardeningTests
         RegisterWorkbenchSettingsCases();
         RegisterWorkbenchContinuationCases();
         RegisterLoginBrowserCases();
+        RegisterLauncherFlowCases();
+        RegisterStreamResolutionCases();
         RegisterLookupCases();
         RegisterDpiCases();
         RegisterUiPolishCases();

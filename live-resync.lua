@@ -40,14 +40,14 @@ local function install_recovery(resolve_source)
         end
     end
 
-    local function cancel()
+    local function cancel(closing)
         if stopped then return end
         generation = generation + 1
         busy, stopped, failed = false, true, false
         due, next_path = nil, nil
         if recovery_timer then recovery_timer:kill() end
         if enabled and detach_edge then detach_edge() end
-        report("detached")
+        if not closing then report("detached") end
         if enabled and mp.remove_key_binding then
             mp.remove_key_binding("reload")
             mp.remove_key_binding("reload_legacy")
@@ -61,12 +61,13 @@ local function install_recovery(resolve_source)
         if not file then return "" end
         local value = file:read(512) or ""
         file:close()
-        return value:gsub("^\239\187\191", ""):match("^%s*([A-Z_-]+)") or ""
+        value = value:gsub("^\239\187\191", "")
+        return value:match("^%s*([A-Z_-]+)%s*$") or value:match("^%s*([A-Z_-]+)|") or ""
     end
 
-    local function blocked()
+    local function blocked(relay)
         local room = hint(options.live_title_state_file)
-        local relay = hint(options.live_title_relay_file)
+        relay = relay or hint(options.live_title_relay_file)
         return room == "OFFLINE" or relay == "OFFLINE" or relay == "REPLAY-UNAVAILABLE"
             or relay == "VERIFICATION"
     end
@@ -148,7 +149,7 @@ local function install_recovery(resolve_source)
     mp.register_event("end-file", function(event)
         if stopped then return end
         if event.reason == "quit" then
-            cancel()
+            cancel(true)
         elseif event.reason == "stop" and not next_path then
             cancel()
         elseif event.reason == "error" or event.reason == "eof" then
@@ -156,26 +157,32 @@ local function install_recovery(resolve_source)
             report("busy")
         end
     end)
-    mp.register_event("shutdown", cancel)
+    mp.register_event("shutdown", function() cancel(true) end)
     mp.add_key_binding("Ctrl+r", "reload", function() reload(true) end)
     mp.add_key_binding("Ctrl+j", "reload_legacy", function() reload(true) end)
     if not enabled then return end
 
     recovery_timer = mp.add_periodic_timer(1, function()
         if stopped then return end
-        if hint(options.live_title_relay_file) == "OFFLINE-ENDED" then
-            cancel()
+        local relay = hint(options.live_title_relay_file)
+        if relay == "OFFLINE-ENDED" then
+            cancel(true)
             mp.commandv("quit")
             return
         end
         local now = mp.get_time()
         local paused = mp.get_property_native("pause")
         if not played then
-            -- Count only active startup time, preserving the budget used before a pause.
-            if not paused then startup_elapsed = startup_elapsed + (now - startup_tick) end
+            -- The relay can hold its initial HTTP request open until the room
+            -- returns. A stale hint after end-file must not hide a dead stream.
+            local waiting = (relay == "REPLAY-UNAVAILABLE" or relay == "OFFLINE")
+                and not failed and origin and mp.get_property("path") == origin
+                and not mp.get_property_native("idle-active") and not mp.get_property_native("eof-reached")
+            local active = not paused and not waiting
+            if active then startup_elapsed = startup_elapsed + (now - startup_tick) end
             startup_tick = now
-            if not paused and (startup_elapsed >= startup_limit or (failed and attempts >= 4)) then
-                cancel()
+            if active and (startup_elapsed >= startup_limit or (failed and attempts >= 4)) then
+                cancel(true)
                 mp.commandv("quit", "2")
                 return
             end
@@ -193,7 +200,7 @@ local function install_recovery(resolve_source)
             -- A fixed numeric clock is not a missing one. A buffering player
             -- can still advance on its own; never reload on a single read.
             local active = mp.get_property("path")
-            if not pos and armed and now >= next_probe and (not active or active == origin) and not blocked() then
+            if not pos and armed and now >= next_probe and (not active or active == origin) and not blocked(relay) then
                 missing_since = missing_since or now
                 if now - missing_since >= 20 then
                     missing_since, next_probe = nil, now + 60
@@ -214,7 +221,7 @@ local function install_recovery(resolve_source)
             return
         end
         previous_pos, stable, missing_since = nil, 0, nil
-        if blocked() then due = nil; return end
+        if blocked(relay) then due = nil; return end
         due = due or (now + delays[math.min(attempts + 1, #delays)])
         if now >= due then reload(false) end
     end)
@@ -233,6 +240,7 @@ local function install_edge()
     local managed = state and state ~= "" and pid and (mode == "follow" or mode == "manual")
     local automatic, held, started = mode == "follow", false, nil
     local generation, seek_until, cool_until = 0, 0, 0
+    local pending_seek = false
     local owned_speed, since, began, last_tick, last_pos
     local stamp, clock, observed, last_pts, gap
     local buffer, last_starved
@@ -263,6 +271,7 @@ local function install_edge()
     local function reset()
         release(mp.get_time())
         restore_buffer()
+        seek_until, pending_seek = 0, false
         stamp, clock, observed, last_pts, gap = nil, nil, nil, nil, nil
         last_tick, last_pos, started, last_starved = nil, nil, nil, nil
     end
@@ -271,7 +280,8 @@ local function install_edge()
             or mp.get_property_native("paused-for-cache")
     end
     local function jump()
-        if detached then return end
+        -- Keyboard and launcher requests can arrive before mpv reports seeking.
+        if detached or mp.get_time() < seek_until then return end
         if (managed and (not started or not session_ready())) or blocked() then
             mp.osd_message("请先恢复正常播放，再追到直播", 2)
             return
@@ -296,12 +306,13 @@ local function install_edge()
         else
             local now = mp.get_time()
             release(now)
-            seek_until = now + 1
+            seek_until, pending_seek = now + 1, true
             if mp.commandv("seek", target, "absolute", "exact") then
                 held = false
                 cool_until = math.max(cool_until, now + 5)
                 mp.osd_message("已快进到直播缓存末端附近", 2)
             else
+                seek_until, pending_seek = 0, false
                 mp.osd_message("无法快进，可按 Ctrl+R 刷新", 3)
             end
         end
@@ -381,7 +392,11 @@ local function install_edge()
     mp.register_event("end-file", reset)
     mp.register_event("shutdown", reset)
     mp.register_event("seek", function()
-        if started and mp.get_time() > seek_until then user_hold() end
+        -- Only the first matching event belongs to our own command. A user
+        -- dragging the playhead immediately afterwards still takes control.
+        local our_seek = pending_seek and mp.get_time() <= seek_until
+        pending_seek = false
+        if started and not our_seek then user_hold() end
     end)
     mp.observe_property("pause", "bool", function(_, paused)
         if started and paused then user_hold() end

@@ -29,7 +29,8 @@ local function fixture(in_session, fail_first)
         add_key_binding=function(_,key,fn) bindings[key]=fn end,
         remove_key_binding=function(key) bindings[key]=nil end,
         add_periodic_timer=function(_,fn) ticks[#ticks+1]=fn;return {kill=function() end} end,
-        commandv=function(command,path)
+        commandv=function(command,path,value)
+            if command == "script-message" and value=="detached" then state.detached=true end
             if command == "quit" then state.quit_requested = (state.quit_requested or 0) + 1; return end
             if command ~= "loadfile" then return end
             loads[#loads+1]=state.now
@@ -47,8 +48,11 @@ local function fixture(in_session, fail_first)
     package.loaded.mp=fake
     dofile(options.recovery_source)
     callbacks["start-file"]()
-    if fail_first then props.path=nil;callbacks["end-file"]({reason="error"})
+    if fail_first=="pending" then props["time-pos"]=nil
+    elseif fail_first then props.path=nil;callbacks["end-file"]({reason="error"})
     else callbacks["file-loaded"]();callbacks["playback-restart"]() end
+    function state:ready() props["time-pos"]=0;callbacks["file-loaded"]();callbacks["playback-restart"]() end
+    function state:fail() props.path=nil;callbacks["end-file"]({reason="error"}) end
     function state:tick(seconds)
         for _=1,seconds do
             self.now=self.now+1
@@ -72,6 +76,7 @@ local ok,err=pcall(function()
     s:tick(4);assert(#s.loads==1 and s.props.path, "recover from failure before first file-loaded")
     s=fixture(true,true);s.remaining_errors=20;s:tick(55)
     assert(#s.loads==4 and s.quit_requested==1 and s.props.idle=="no","startup failure has bounded retries")
+    assert(not s.detached,"startup failure is not a playlist change")
     s=fixture(true,true);s.props.pause=true;s:tick(80)
     assert(#s.loads==0 and not s.quit_requested,"pause suspends startup retries")
     s.props.pause=false;s:tick(4)
@@ -80,6 +85,24 @@ local ok,err=pcall(function()
     s.props.pause=true;s:tick(80);s.props.pause=false;s:tick(19)
     assert(not s.quit_requested,"startup must retain the remaining active time")
     s:tick(1);assert(s.quit_requested==1,"pause must not reset the startup budget")
+    for _,hint in ipairs({"REPLAY-UNAVAILABLE|synthetic","OFFLINE"}) do
+        s=fixture(true,"pending");s:tick(30);write(relay_file,hint);s:tick(120)
+        assert(not s.quit_requested and #s.loads==0,"do not close an open relay while waiting for "..hint)
+        write(relay_file,"ONLINE");s:tick(19)
+        assert(not s.quit_requested,"waiting must not spend the remaining startup budget")
+        s:ready();s:tick(80)
+        assert(not s.quit_requested and #s.loads==0,"media should start on the original connection")
+        s=fixture(true,"pending");s:tick(30);write(relay_file,hint);s:tick(120)
+        s:fail();s:tick(19);assert(not s.quit_requested,"retain time spent before a relay wait")
+        s:tick(1);assert(s.quit_requested==1,"a stale relay hint must not keep a dead connection open")
+    end
+    s=fixture(true,"pending");write(room_file,"OFFLINE");s:tick(50)
+    assert(s.quit_requested==1,"a room hint alone is not a relay wait")
+    s=fixture(true,"pending");write(relay_file,"OFFLINE123");s:tick(50)
+    assert(s.quit_requested==1,"invalid relay hints must not suspend startup")
+    s=fixture(true,"pending");write(relay_file,"OFFLINE");s:tick(80)
+    s.props.pause=true;write(relay_file,"OFFLINE-ENDED");s:tick(1)
+    assert(s.quit_requested==1 and not s.detached,"terminal offline wins over waiting and pause")
     s=fixture(true);write(relay_file,"OFFLINE-ENDED");s:tick(100)
     assert(#s.loads==0 and s.quit_requested==1 and s.props.idle=="no","confirmed terminal ends the owned playback")
     s=fixture(false);s:eof();s:tick(100);assert(#s.loads==0 and s.props.idle=="no","normal mpv file must not auto-reload")
@@ -87,6 +110,7 @@ local ok,err=pcall(function()
     s=fixture(true);s.props.path="pending-file";s:manual()
     assert(#s.loads==0,"ignore a queued refresh before the new start-file")
     s:change();s:manual();s:legacy()
+    assert(s.detached,"a real playlist change must release ownership")
     assert(not s.bindings.reload and not s.bindings.reload_legacy,"release both session shortcuts")
     assert(#s.loads==0 and s.props.path=="next-local-file","detached refresh must leave the new playlist alone")
     s=fixture(true);s:eof();s.props.pause=true;s:tick(60);assert(#s.loads==0,"respect explicit pause")
@@ -123,6 +147,7 @@ local ok,err=pcall(function()
     for _,action in ipairs({"stop","change","quit"}) do
         s=fixture(true);s:eof();s:tick(1);s[action](s);s:eof();s:tick(80)
         assert(#s.loads==0 and s.props.idle=="no","cancel after "..action)
+        assert(action~="quit" or not s.detached,"closing mpv is not a playlist change")
     end
 end)
 package.loaded.mp=real

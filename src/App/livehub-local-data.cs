@@ -323,8 +323,16 @@ internal static class LocalData
             Action render = delegate
             {
                 var text = new StringBuilder("Cookie / 登录状态（绿色仅表示最近 10 分钟内获得平台明确确认）\r\n\r\n");
+                bool canCheck = false;
                 for (int i = 0; i < LoginHealth.Platforms.Length; i++)
-                    text.Append(LoginHealth.Details(LoginHealth.Platforms[(platforms.SelectedIndex + i) % 4])).AppendLine();
+                {
+                    string key = LoginHealth.Platforms[(platforms.SelectedIndex + i) % LoginHealth.Platforms.Length];
+                    LoginHealth.Result result = LoginHealth.Get(key);
+                    text.Append(LoginHealth.Describe(key, result)).AppendLine();
+                    if (i == 0) LoginHealth.ShowCheckState(check, result, "检测当前平台");
+                    canCheck |= LoginHealth.ManualDelay(result, DateTime.UtcNow.Ticks) == 0;
+                }
+                checkAll.Enabled = canCheck;
                 text.AppendLine("超时、拦截、网页验证或格式变化不会直接判为 Cookie 失效。会话 Cookie 无本地到期时间，须在线确认。")
                     .AppendLine("自动检查：启动后、有新凭据时，以及检测记录超过 10 分钟后；手动重试间隔至少 10 秒。")
                     .AppendLine().Append(PlatformHealth.Describe()).AppendLine()
@@ -335,7 +343,6 @@ internal static class LocalData
                     .AppendLine("播放器路径改在主界面「播放器路径」那一行（点「选择程序…」，选一次就记住）。");
                 if (info.Text != text.ToString())
                 { int selection = info.SelectionStart; info.Text = text.ToString(); info.Select(Math.Min(selection, info.TextLength), 0); }
-                check.Enabled = LoginHealth.Get(LoginHealth.Platforms[platforms.SelectedIndex]).State != "checking";
             };
             // 播放器路径已经搬到主界面，这里不再放按钮（避免两处入口说法不一致）
 

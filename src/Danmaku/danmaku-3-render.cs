@@ -1497,11 +1497,22 @@ internal sealed partial class DanmakuRenderer : IDisposable
         if (_scHistory.Count > 1024) _scSeen.Remove(_scHistory.Dequeue());
     }
 
+    internal bool TryShowScPreview(SuperChatItem item)
+    {
+        _superChats.RemoveAll(sc => sc.IsPreview);
+        if (_superChats.Count >= SuperChatHardCap) return false;
+        item.IsPreview = true;
+        item.DisplayDurationSec = item.DurationSec;
+        item.ExpiresAt = Now.AddSeconds(item.DisplayDurationSec);
+        _superChats.Add(item);
+        _scScroll = 0;
+        return true;
+    }
+
     public void AddSuperChat(SuperChatItem item)
     {
         DateTime now = Now;
-        if (_scSeen.Contains(item.Id) || item.ExpiresAt <= now
-            || (item.Restored && _superChats.Count >= SuperChatHardCap)) return;
+        if (_scSeen.Contains(item.Id) || item.ExpiresAt <= now) return;
         if (item.Id != 0 && _superChats.Exists(sc => sc.Id == item.Id)) return;
         if (item.DisplayDurationSec <= 0)
         {
@@ -1512,6 +1523,11 @@ internal sealed partial class DanmakuRenderer : IDisposable
             item.DisplayDurationSec = Math.Max(0.5, Math.Min(3600, duration * scale / 100.0));
             item.ExpiresAt = item.ExpiresAt.AddSeconds(item.DisplayDurationSec - duration);
             if (item.ExpiresAt <= now) return;
+        }
+        if (_superChats.Count >= SuperChatHardCap)
+        {
+            _superChats.RemoveAll(sc => sc.IsPreview);
+            if (item.Restored && _superChats.Count >= SuperChatHardCap) return;
         }
         RememberSc(item.Id);
         int index = item.Restored ? _superChats.FindIndex(sc => sc.StartTime > item.StartTime) : -1;
@@ -1770,6 +1786,13 @@ internal sealed partial class DanmakuRenderer : IDisposable
         if (_scScroll < 0f) _scScroll = 0f;
     }
 
+    internal bool TryScrollScAt(int x, int y, int delta)
+    {
+        if (!_scScrollable || (HitTestSc(x, y) == null && !HitTestScBar(x, y))) return false;
+        ScrollSuperChats(delta);
+        return true;
+    }
+
     /// SC 可视区的**上边**（纯函数，便于离线测试四个角）。
     ///
     /// · 顶部两个角（tl/tr）：固定从上边距 12 开始往下排；
@@ -1814,12 +1837,20 @@ internal sealed partial class DanmakuRenderer : IDisposable
         item.CachedImageRevision = revision;
     }
 
+    // 保留两侧边距和一行卡片的高度。只限制本帧缩放，窗口变大后恢复用户设定。
+    private float ScDisplayScale()
+    {
+        float requested = _config.ScScalePercent / 100f * _uiScale;
+        float fit = Math.Min(_width / (270f + 20f), (_height - 12f) / (36f + 10f));
+        return Math.Max(0.05f, Math.Min(requested, fit));
+    }
+
     // 与 DrawSuperChats 共用测量缓存和四角/滚动阈值规则。只保留实际可见卡片区域，
     // 关闭点击不影响避让；折叠、移角、删除和到期会在下一次调度/绘制前更新。
     private RectangleF MeasureScReservation()
     {
         if (EffectiveScMode == "off" || _superChats.Count == 0 || _width == 0) return RectangleF.Empty;
-        float scale = _config.ScScalePercent / 100f * _uiScale;
+        float scale = ScDisplayScale();
         float width = 270f * scale, margin = 10f * scale;
         bool left = _config.ScCorner == "tl" || _config.ScCorner == "bl";
         bool bottom = _config.ScCorner == "br" || _config.ScCorner == "bl";
@@ -1836,7 +1867,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
             if (k < _config.ScMaxStack) cap = total;
         }
         float viewHeight = ScViewHeightFor(_superChats.Count, _config.ScMaxStack,
-            Math.Max(40f, _height - 12f - margin), cap);
+            Math.Max(1f, _height - 12f - margin), cap);
         float viewTop = ScViewTop(bottom, _height, margin, viewHeight);
         float scroll = Math.Max(0f, Math.Min(_scScroll, Math.Max(0f, total - viewHeight)));
         float cursor = ScContentTop(bottom, viewTop, viewHeight, total) - scroll;
@@ -1847,7 +1878,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
             float barX = left ? x - 10f * scale : x + width + 2f * scale;
             result = RectangleF.Union(result, new RectangleF(barX, viewTop, 8f * scale, viewHeight));
         }
-        return result;
+        return RectangleF.Intersect(result, new RectangleF(0, 0, _width, _height));
     }
 
     private void DrawSuperChats(Graphics g)
@@ -1858,7 +1889,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         // SC 的真实尺寸与配色规则照搬 B站 全屏 SC 挂件（components/ScList/index.less + index.tsx）：
         //   卡片宽 270px、字号 12px、圆角 6px；顶部区 background_color + background_bottom_color 描边、
         //   正文区 background_bottom_color + message_font_color 文字；卡片**下方**另有一条 4px 圆角进度条。
-        float scale = _config.ScScalePercent / 100f * _uiScale;
+        float scale = ScDisplayScale();
         float width = 270f * scale;
         float margin = 10f * scale;                      // .sc 的 margin-right
         bool left = _config.ScCorner == "tl" || _config.ScCorner == "bl";
@@ -1879,14 +1910,14 @@ internal sealed partial class DanmakuRenderer : IDisposable
         Graphics measure = MeasureGraphics();
         int count = _superChats.Count;
         float gap = 4f * scale;
-        float[] heights = new float[count];
-        float total = 0f;
+        int threshold = _config.ScMaxStack;
+        float total = 0f, capHeight = 0f;
         for (int k = 0; k < count; k++)
         {
             SuperChatItem item = _superChats[count - 1 - k];
             EnsureScLayout(item, x, width, scale, measure);
-            heights[k] = item.CachedHeight;
-            total += heights[k] + gap;
+            total += item.CachedHeight + gap;
+            if (k < threshold) capHeight = total;
         }
 
         // 可视区：上留 12、下留 margin。
@@ -1896,16 +1927,12 @@ internal sealed partial class DanmakuRenderer : IDisposable
         //      viewHeight = _height - margin - viewTop                                // ≈ 整屏
         //    也就是**左下/右下与左上/右上的垂直位置完全一样** —— 四个角实际只有「左/右」生效，
         //    用户设置的「左下」「右下」看不出区别。这是这一版要修的。
-        float viewHeight = Math.Max(40f, _height - 12f - margin);
+        float viewHeight = Math.Max(1f, _height - 12f - margin);
 
         // ★ 滚动阈值（ScMaxStack）：**超过 N 张就启用滚动** —— 一张都不丢，
         //   只是把可视高度收到「前 N 张」那么多，剩下的用滚轮翻。
         //   这是用户确认的设计：「同时超过 6 条的时候启用滚动」。
         //   注意判据是**张数**，不是「有没有放不下」：张数超了就收，即使此刻屏幕还够高。
-        int threshold = _config.ScMaxStack;
-        float capHeight = 0f;
-        if (threshold > 0 && count > threshold)
-            for (int k = 0; k < threshold && k < count; k++) capHeight += heights[k] + gap;
         viewHeight = ScViewHeightFor(count, threshold, viewHeight, capHeight);
 
         // 顶部两个角：可视区从画面顶部往下算；底部两个角：**贴在画面下边**
@@ -1927,10 +1954,10 @@ internal sealed partial class DanmakuRenderer : IDisposable
         RectangleF viewport = new RectangleF(x, viewTop, width, viewHeight);
         for (int k = 0; k < count; k++)
         {
-            float h = heights[k];
+            SuperChatItem item = _superChats[count - 1 - k];
+            float h = item.CachedHeight;
             if (cursor + h >= viewTop && cursor <= viewTop + viewHeight)   // 只画看得见的
             {
-                SuperChatItem item = _superChats[count - 1 - k];
                 float pad = 4f + 2f * scale;
                 IncludePaint(x - pad, cursor - pad, width + 2 * pad, h + 2 * pad);
                 if (EffectiveScMode == "compact") DrawScCompact(g, item, x, cursor, width, scale);
@@ -1965,7 +1992,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         if (maxScroll > 0.5f)
         {
             float trackY = viewTop, trackH = viewHeight;
-            float thumbH = Math.Max(24f * scale, trackH * (viewHeight / total));
+            float thumbH = Math.Max(Math.Min(24f * scale, trackH * 0.8f), trackH * (viewHeight / total));
             float thumbY = trackY + (trackH - thumbH) * (_scScroll / maxScroll);
             float barW = 8f * scale;
             float barX = left ? x - (barW + 2f * scale) : x + width + 2f * scale;
@@ -2044,7 +2071,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     internal static float ScViewHeightFor(int count, int threshold, float naturalViewHeight, float capHeight)
     {
         if (threshold > 0 && count > threshold && capHeight > 0f && capHeight < naturalViewHeight)
-            return Math.Max(40f, capHeight);
+            return Math.Min(naturalViewHeight, Math.Max(40f, capHeight));
         return naturalViewHeight;
     }
 

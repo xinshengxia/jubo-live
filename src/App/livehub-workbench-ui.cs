@@ -373,7 +373,7 @@ internal static partial class LiveHub
             WorkbenchFont(row.State, 11, FontStyle.Regular);
             row.Reopen = WorkbenchAntdButton("workbenchHomeReopen" + suffix, "重新打开", delegate
             {
-                if (row.Target == null || currentLaunch != null) return;
+                if (row.Target == null || !CanStartPlayback) return;
                 RefreshWorkbenchAvatar(row.Target);
                 input.Text = row.Target.Platform + ":" + row.Target.Room;
                 if (row.Session != null)
@@ -403,10 +403,11 @@ internal static partial class LiveHub
             recentPlatformStrip = new WorkbenchFillStrip { Name = "recentPlatformStrip", Visible = false };
             page.Controls.Add(recentPlatformStrip);
             recentLabel.Parent = page;
+            recentLabel.TextAlign = ContentAlignment.MiddleLeft;
             ModernLabel recentHeading = recentLabel as ModernLabel;
             if (recentHeading != null) recentHeading.Role = ModernLabel.RoleKind.Normal;
             WorkbenchFont(recentLabel, 14, FontStyle.Bold);
-            workbenchRecentHint = WorkbenchLabel("workbenchRecentHint", "每条记录可选择播放器；双击默认用 mpv 打开。", true);
+            workbenchRecentHint = WorkbenchLabel("workbenchRecentHint", "双击用 mpv，Shift+回车用 PotPlayer。", true);
             WorkbenchFont(workbenchRecentHint, 12, FontStyle.Regular);
             recentOpenMpv = WorkbenchButton("recentOpenMpv", "用 mpv 打开选中房间", delegate { LaunchWorkbenchRoom(recentBrowser.SelectedRoomKey, "mpv"); });
             recentOpenPot = WorkbenchButton("recentOpenPot", "用 PotPlayer 打开选中房间", delegate { LaunchWorkbenchRoom(recentBrowser.SelectedRoomKey, "potplayer"); });
@@ -550,12 +551,8 @@ internal static partial class LiveHub
             box.SelectedIndex = enabled ? 1 : 0;
             box.SelectedIndexChanged += delegate
             {
-                if (syncingWorkbench) return;
-                var config = DanmakuHost.LoadOrCreateConfig();
-                set(config, box.SelectedIndex == 1);
-                bool saved = config.Save(DanmakuHost.ConfigPath());
-                if (!saved) RefreshWorkbenchSavedPreferences();
-                status.Text = saved ? "播放设置已保存，下次播放时生效。" : "播放设置保存失败。";
+                if (syncingWorkbench || box.SelectedIndex < 0) return;
+                SaveWorkbenchPreference("播放设置", "播放设置已保存，下次播放时生效。", config => set(config, box.SelectedIndex == 1));
             };
             return box;
         }
@@ -695,6 +692,7 @@ internal static partial class LiveHub
 
         private void LaunchWorkbenchRoom(string key, string player)
         {
+            if (!CanStartPlayback) return;
             Target target = Parse(key, platform);
             if (target == null || target.Platform != platform) return;
             RefreshWorkbenchAvatar(target);
@@ -740,50 +738,85 @@ internal static partial class LiveHub
             });
         }
 
+        private bool FooterCancelsLaunch { get { return currentLaunch != null && workbenchPage != "favorites"; } }
+
         private void CancelWorkbenchLaunch()
         {
-            if (mpvDownload != null)
+            if (FooterCancelsLaunch)
             {
-                mpvDownload.Cancel();
-                status.Text = "正在停止下载…";
-                SyncWorkbenchActions();
-                return;
+                currentLaunch.Cancel(); cancelLaunch.Enabled = false; status.Text = "正在取消启动…";
             }
-            if (currentLaunch == null)
+            else if (mpvDownload != null)
             {
-                if (potStylePreparation != null) { potStylePreparation.Cancel(); SyncWorkbenchActions(); }
-                return;
+                CancelMpvSetupDownload(); return;
             }
-            currentLaunch.Cancel(); cancelLaunch.Enabled = false; status.Text = "正在取消启动…"; SyncWorkbenchActions();
+            else if (potStylePreparation != null) potStylePreparation.Cancel();
+            SyncWorkbenchActions();
+        }
+
+        private void CancelMpvSetupDownload()
+        {
+            mpvDownload.Cancel();
+            if (currentLaunch == null) status.Text = "正在停止下载…";
+            SyncWorkbenchActions();
         }
 
         private async void RunMpvSetup()
         {
-            if (mpvDownload != null) { mpvDownload.Cancel(); return; }
+            if (mpvDownload != null) { CancelMpvSetupDownload(); return; }
             await SelectPlayerProgram("mpv", false, true);
+        }
+
+        private bool CanStartPlayback { get { return currentLaunch == null && !closingSession && !pickingPlaybackTool; } }
+
+        private void SetPickingPlaybackTool(bool active)
+        {
+            pickingPlaybackTool = active;
+            if (form.IsDisposed || form.Disposing || !workbenchReady) return;
+            UpdateSessionActions();
+            SyncWorkbenchActions();
         }
 
         private void SyncWorkbenchActions()
         {
             if (!workbenchReady) return;
-            bool launching = currentLaunch != null;
-            bool cancellingStyle = !launching && potStylePreparation != null;
-            bool showCancel = mpvDownload != null || cancellingStyle || (launching && workbenchPage != "favorites");
+            bool canLaunch = CanStartPlayback;
+            bool showCancel = FooterCancelsLaunch || mpvDownload != null || potStylePreparation != null;
             bool visibilityChanged = workbenchStatusCancelVisible != showCancel;
             workbenchStatusCancelVisible = showCancel;
             if (visibilityChanged) RefreshHealthActions(SelectedPlaybackSession());
-            workbenchStatusCancel.Text = mpvDownload != null ? "取消下载" : cancellingStyle ? "取消外观准备" : "取消启动";
+            workbenchStatusCancel.Text = FooterCancelsLaunch ? "取消启动" : mpvDownload != null ? "取消下载"
+                : potStylePreparation != null ? "取消外观准备" : "取消启动";
             sidebarMpv.Text = mpvDownload != null ? "取消下载" : "更新 mpv";
             getMpv.Text = mpvDownload != null ? "取消下载" : "安装或更新 mpv";
+            sidebarMpv.Enabled = getMpv.Enabled = mpvDownload != null ? !mpvDownload.IsCancellationRequested : !pickingPlaybackTool;
+            pickPlayer.Enabled = playerBox.Enabled = !pickingPlaybackTool;
             workbenchStatusCancel.Visible = showCancel;
-            workbenchStatusCancel.Enabled = mpvDownload != null ? !mpvDownload.IsCancellationRequested : launching ? cancelLaunch.Enabled : cancellingStyle && !potStylePreparation.IsCancellationRequested;
-            recentOpenMpv.Enabled = recentOpenPot.Enabled = !launching && recentBrowser.SelectedRoomKey != null;
-            favoritesBrowser.Enabled = recentBrowser.Enabled = !launching;
+            workbenchStatusCancel.Enabled = FooterCancelsLaunch ? cancelLaunch.Enabled : mpvDownload != null
+                ? !mpvDownload.IsCancellationRequested : potStylePreparation != null && !potStylePreparation.IsCancellationRequested;
+            recentOpenMpv.Enabled = recentOpenPot.Enabled = canLaunch && recentBrowser.SelectedRoomKey != null;
+            favoritesBrowser.Enabled = recentBrowser.Enabled = canLaunch;
             addFav.Enabled = importFav.Enabled = exportFav.Enabled = !favoritesTransferBusy;
             delFav.Enabled = !favoritesTransferBusy && favoritesBrowser.SelectedRoomKey != null;
-            foreach (HomeSessionRow row in workbenchHomeRows) row.Reopen.Enabled = !launching && row.Target != null;
+            foreach (HomeSessionRow row in workbenchHomeRows) row.Reopen.Enabled = canLaunch && row.Target != null;
             foreach (KeyValuePair<string, ModernButton> pair in recentPlatformButtons) pair.Value.Selected = pair.Key == platform;
             if (visibilityChanged) LayoutWorkbench(true);
+        }
+
+        private void SaveWorkbenchPreference(string name, string success, Action<DanmakuConfig> change)
+        {
+            bool saved = false;
+            try
+            {
+                var config = DanmakuHost.LoadOrCreateConfig();
+                change(config);
+                saved = config.Save(DanmakuHost.ConfigPath());
+            }
+            catch (Exception ex) { Diagnostics.Report("保存" + name, ex); }
+            if (!saved) RefreshWorkbenchSavedPreferences();
+            if (saved && currentLaunch != null) return;
+            status.ForeColor = saved ? ModernTheme.Success : ModernTheme.Danger;
+            status.Text = saved ? success : name + "保存失败，请检查配置文件是否被占用。";
         }
 
         private void RefreshWorkbenchSavedPreferences()
@@ -799,7 +832,7 @@ internal static partial class LiveHub
                 monitorRoom.SelectedIndex = config.MonitorPlaybackRoom ? 1 : 0;
                 biliRelay.SelectedIndex = config.RelayBiliFlv ? 1 : 0;
                 int enhance = Math.Max(0, Array.IndexOf(pqIds, config.MpvQuality));
-                // Source handlers save these preferences, but only when the value changes.
+                // Reflect external edits without triggering another save.
                 if (scBox.SelectedIndex != sc) scBox.SelectedIndex = sc;
                 if (enhanceBox.SelectedIndex != pqIds.Length && enhanceBox.SelectedIndex != enhance) enhanceBox.SelectedIndex = enhance;
             }
@@ -863,7 +896,7 @@ internal static partial class LiveHub
                     row.State.Text = "最近 · " + HistoryTimestamp(entry.Value);
                 }
                 row.Avatar.SetAvatar(row.Target == null ? null : workbenchAvatars.ImageBytes(WorkbenchAvatarService.Key(row.Target)));
-                row.Reopen.Enabled = row.Target != null && currentLaunch == null;
+                row.Reopen.Enabled = row.Target != null && CanStartPlayback;
             }
             if (!workbenchLayoutBusy && previousHomeRowCount != Math.Max(1, count)) LayoutWorkbenchFavorites();
             previousHomeRowCount = Math.Max(1, count);
@@ -991,10 +1024,13 @@ internal static partial class LiveHub
                 int sidebarWidth = workbenchSidebar.ClientSize.Width;
                 int sidebarTop = workbenchSidebar.AutoScrollPosition.Y;
                 // 侧栏也压扁一档：品牌区从 26→22，导航从 121→100 起排，底部提示贴底。
-                workbenchBrandMark.SetBounds(Px(12), sidebarTop + Px(22), Px(30), Px(30));
-                workbenchBrand.SetBounds(Px(50), sidebarTop + Px(24), Math.Max(Px(52), sidebarWidth - Px(58)), Px(26));
                 int themeWidth = (sidebarWidth - Px(16)) / 2;
                 bool compact = themeWidth < Px(58);
+                int brandWidth = TextRenderer.MeasureText(workbenchBrand.Text, workbenchBrand.Font).Width;
+                int brandLeft = Math.Max(Px(24), Math.Min(Px(50), sidebarWidth - brandWidth - Px(4)));
+                int markSize = Math.Min(Px(30), brandLeft - Px(8));
+                workbenchBrandMark.SetBounds((brandLeft - markSize) / 2, sidebarTop + Px(37) - markSize / 2, markSize, markSize);
+                workbenchBrand.SetBounds(brandLeft, sidebarTop + Px(24), sidebarWidth - brandLeft - Px(4), Px(26));
                 lightTheme.Text = compact ? "浅色" : "☀ 浅色";
                 darkTheme.Text = compact ? "深色" : "☾ 深色";
                 lightTheme.SetBounds(Px(6), sidebarTop + Px(58), themeWidth, Px(28));
@@ -1222,8 +1258,7 @@ internal static partial class LiveHub
                 recentOpenPot.SetBounds(actionWidth + Px(10), y, actionWidth, Px(32));
                 y += Px(32) + Px(8);
             }
-            // 标题行与说明并排，省掉一整行；窄窗自动省略后半句（AutoEllipsis）。
-            int labelWidth = Math.Min(Px(430), Math.Max(Px(160), width / 2));
+            int labelWidth = Math.Min(Px(150), width / 2);
             recentLabel.SetBounds(0, y, labelWidth, Px(24));
             workbenchRecentHint.SetBounds(labelWidth + Px(12), y, Math.Max(Px(80), width - labelWidth - Px(12)), Px(24));
             y += Px(24) + Px(8);

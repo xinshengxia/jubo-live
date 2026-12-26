@@ -428,8 +428,13 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
             {
                 if (!ResolveRoom()) { Sleep(10000); continue; }
                 Connect();
-                attempt = 0;
-                ReadLoop();
+                // 后续空闲时限允许连续两个心跳周期和 15 秒网络抖动。
+                ReadLoop(12000, (2 * HeartbeatSeconds + 15) * 1000, delegate
+                {
+                    attempt = 0;
+                    PlatformHealth.Record("douyu", "danmaku", "ready");
+                    Status("斗鱼弹幕服务器已连接，等待新消息");
+                });
             }
             catch (Exception ex)
             {
@@ -570,10 +575,6 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         Send("type@=loginreq/roomid@=" + _realRoomId + "/");
         Thread.Sleep(300);
         Send("type@=joingroup/gid@=-9999/rid@=" + _realRoomId + "/");
-        Thread.Sleep(300);
-        PlatformHealth.Record("douyu", "danmaku", "ready");
-        Status("斗鱼弹幕服务器已连接，等待新消息");
-
         StartHeartbeat(stream, HeartbeatSeconds * 1000);
     }
 
@@ -661,34 +662,58 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         buffer[offset + 3] = (byte)((value >> 24) & 0xFF);
     }
 
-    private void ReadLoop()
+    private void ReadLoop(int loginTimeoutMs, int idleTimeoutMs, Action ready)
     {
+        NetworkStream stream = _stream;
+        if (stream == null) return;
+        bool signedIn = false;
+        int deadline = unchecked(Environment.TickCount + loginTimeoutMs);
         byte[] header = new byte[12];
         while (!_stopping)
         {
-            if (!ReadExact(header, 12)) break;
+            if (!ReadExact(stream, header, deadline, signedIn)) break;
             int length = BitConverter.ToInt32(header, 0);
             // sanity check：脏数据/长度异常直接断开，别在里面死循环
-            if (length < 9 || length > 300000) throw new Exception("帧长度异常：" + length);
+            if (length < 9 || length > 300000 || length != BitConverter.ToInt32(header, 4))
+                throw new InvalidDataException("斗鱼弹幕帧长度异常");
             ushort type = BitConverter.ToUInt16(header, 8);
-            int bodyLength = length - 8;
-            byte[] buffer = new byte[bodyLength];
-            if (!ReadExact(buffer, bodyLength)) break;
+            byte[] buffer = new byte[length - 8];
+            if (!ReadExact(stream, buffer, deadline, signedIn)) break;
+            if (type != TypeServerToClient || _stopping) continue;
             string body = Encoding.UTF8.GetString(buffer).TrimEnd('\0');
-            if (type == TypeServerToClient) Dispatch(body);
+            string kind = Dispatch(body);
+            if (!signedIn && (kind == "loginres" || kind == "chatmsg" || kind == "comm_chatmsg"))
+            {
+                signedIn = true;
+                ready();
+            }
+            if (signedIn && !string.IsNullOrEmpty(kind))
+                deadline = unchecked(Environment.TickCount + idleTimeoutMs);
         }
     }
 
-    private bool ReadExact(byte[] buffer, int count)
+    // 半开的 TCP 连接仍可能写入心跳。只有收到完整协议帧才能延长读取时限。
+    private static bool ReadExact(NetworkStream stream, byte[] buffer, int deadline, bool signedIn)
     {
-        NetworkStream stream = _stream;
-        if (stream == null) return false;
         int offset = 0;
-        while (offset < count)
+        string timeout = signedIn ? "斗鱼弹幕长时间没有有效回应" : "斗鱼弹幕登录回执超时";
+        while (offset < buffer.Length)
         {
+            int remaining = unchecked(deadline - Environment.TickCount);
+            if (remaining <= 0) throw new TimeoutException(timeout);
             int read;
-            try { read = stream.Read(buffer, offset, count - offset); }
-            catch (IOException) { return false; }
+            try
+            {
+                stream.ReadTimeout = remaining;
+                read = stream.Read(buffer, offset, buffer.Length - offset);
+            }
+            catch (IOException ex)
+            {
+                SocketException socket = ex.InnerException as SocketException;
+                if (socket != null && socket.SocketErrorCode == SocketError.TimedOut)
+                    throw new TimeoutException(timeout, ex);
+                throw;
+            }
             catch (ObjectDisposedException) { return false; }
             if (read <= 0) return false;
             offset += read;
@@ -698,19 +723,20 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
 
     // ------------------------------------------------------------------ 消息分发
 
-    private void Dispatch(string body)
+    private string Dispatch(string body)
     {
         string type = SttGet(body, "type");
 
         // ⚠️ 服务端会主动下发 pingreq（官方文档里没有这个类型），必须回 mrkl，否则可能收不到推送
-        if (type == "pingreq") { try { Send("type@=mrkl/"); } catch (Exception) { } return; }
+        if (type == "pingreq") { try { Send("type@=mrkl/"); } catch (Exception) { } }
 
         // ⚠️ comm_chatmsg 的 type **不在第一个字段**（顺序是 btype/chatmsg/…/type），
         //    所以不能靠 StartsWith 预筛；而且它内嵌的 chatmsg 里还有一个 type@=chatmsg，
         //    **必须先判 comm_chatmsg 再判 chatmsg**，否则一条 SC 会被当普通弹幕渲染两遍。
-        if (type == "comm_chatmsg") { HandleCommChat(body); return; }
-        if (type == "chatmsg") { HandleChat(body); return; }
+        else if (type == "comm_chatmsg") HandleCommChat(body);
+        else if (type == "chatmsg") HandleChat(body);
         // uenter（进房）实测占 71%，默认直接丢；dgb/spbc/其他一律忽略
+        return type;
     }
 
     private void HandleChat(string body)
@@ -754,7 +780,11 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         if (btype != "voiceDanmu") return;              // fantasyIsland / pandora 等一律不是 SC
 
         string nested = SttGet(body, "chatmsg");
-        string inner = nested == null ? body : nested;  // 嵌套串解一层后仍是 STT，直接在上面取字段
+        Func<string, string> field = delegate(string key)
+        {
+            string value = string.IsNullOrEmpty(nested) ? null : SttGet(nested, key);
+            return string.IsNullOrEmpty(value) ? SttGet(body, key) : value;
+        };
 
         SuperChatHandler handler = SuperChatReceived;
         if (handler == null) return;
@@ -768,12 +798,12 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         if (item.DurationSec <= 0) item.DurationSec = 60;
         item.DurationSec = Math.Min(item.DurationSec, 3600);
 
-        item.Message = SttGet(inner, "txt");
-        item.UserName = SttGet(inner, "nn");
-        item.UserLevel = IntOf(SttGet(inner, "level"));
-        item.MedalName = SttGet(inner, "bnn");
-        item.MedalLevel = IntOf(SttGet(inner, "bl"));
-        string face = SttGet(inner, "ic");
+        item.Message = field("txt");
+        item.UserName = field("nn");
+        item.UserLevel = IntOf(field("level"));
+        item.MedalName = field("bnn");
+        item.MedalLevel = IntOf(field("bl"));
+        string face = field("ic");
         if (!string.IsNullOrEmpty(face)) item.Face = "https://apic.douyucdn.cn/upload/" + face + "_small.jpg";
 
         // 斗鱼**不给 SC 配色**（B站 是服务端下发 6 种颜色），按价格分档本地配。
@@ -783,8 +813,8 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         long now = LongOf(SttGet(body, "now"));
         item.StartTime = now > 0 ? now : ToUnixMs(DateTime.UtcNow);
         item.EndTime = item.StartTime + item.DurationSec * 1000L;
-        item.Id = LongOf(SttGet(body, "vrid"));
-        if (item.Id == 0) item.Id = item.StartTime ^ (long)item.Price << 8 ^ (item.UserName ?? "").GetHashCode();
+        // 匿名卡片靠渲染实例区分。同秒、同昵称和同价不能代替平台消息编号。
+        item.Id = Math.Max(0L, LongOf(SttGet(body, "vrid")));
         item.ExpiresAt = DateTime.UtcNow.AddSeconds(item.DurationSec);
         handler(item);
 

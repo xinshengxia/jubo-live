@@ -33,6 +33,7 @@ local function trial(mode)
     function mp.commandv(name,where,how,accuracy)
         if name=="seek" then
             assert(how=="absolute" and accuracy=="exact")
+            if env.reject_seek then return nil end
             table.insert(env.seeks,where)
             env.emit("seek")
         else assert(name=="script-message",name) end
@@ -144,4 +145,18 @@ e.jump();e.advance(.5);assert(#e.seeks==1 and e.seeks[1]==13)
 e.p["demuxer-cache-state"]={["seekable-ranges"]={{start=0,["end"]=12.5},{start=19,["end"]=30}}}
 e.keys.jump_live();assert(#e.seeks==1)
 e.set("pause",true);e.keys.jump_live();assert(e.p.pause and #e.seeks==1)
+for _,mode in ipairs({"manual","follow"}) do
+    e=trial(mode)
+    e.keys.jump_live();e.keys.jump_live();e.jump();e.advance(.5)
+    assert(#e.seeks==1,"coalesce keyboard and launcher jumps during the same seek")
+    e.advance(.5);e.keys.jump_live()
+    assert(#e.seeks==2,"a later deliberate jump is still allowed")
+    e=trial(mode);e.reject_seek=true;e.keys.jump_live()
+    e.reject_seek=false;e.keys.jump_live()
+    assert(#e.seeks==1,"a rejected seek allows immediate retry")
+end
+e=trial("follow");e.keys.jump_live();e.advance(16,6)
+assert(e.p.speed==1.05,"our seek alone does not disable following")
+e=trial("follow");e.keys.jump_live();e.emit("seek");e.advance(16,6)
+assert(e.p.speed==1,"a separate manual seek immediately after a jump must suspend following")
 os.time,io.open,os.remove=real_time,real_open,real_remove

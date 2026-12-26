@@ -27,6 +27,7 @@ internal static partial class LiveHub
         }
 
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>();
+        private const int MaxPending = 3;
         private readonly HashSet<string> pending = new HashSet<string>();
         private readonly object gate = new object();
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
@@ -120,7 +121,7 @@ internal static partial class LiveHub
             var scheduled = new List<Target>();
             lock (gate)
             {
-                if (pending.Count >= 3) return;
+                if (pending.Count >= MaxPending) return;
                 var seen = new HashSet<string>();
                 foreach (Target target in targets)
                 {
@@ -136,7 +137,7 @@ internal static partial class LiveHub
                         if (DateTime.UtcNow < entry.Retry) continue;
                     }
                     pending.Add(key); scheduled.Add(target);
-                    if (pending.Count >= 3) break;
+                    if (pending.Count >= MaxPending) break;
                 }
             }
             foreach (Target target in scheduled) Queue(target, owner, ready, false);
@@ -152,7 +153,7 @@ internal static partial class LiveHub
             string key = Key(target);
             lock (gate)
             {
-                if (pending.Contains(key)) return;
+                if (pending.Count >= MaxPending || pending.Contains(key)) return;
                 Entry entry;
                 if (entries.TryGetValue(key, out entry) && (DateTime.UtcNow - entry.Checked).TotalSeconds < 10) return;
                 pending.Add(key);
@@ -363,19 +364,20 @@ internal static partial class LiveHub
 
         private void PumpWorkbenchAvatars()
         {
-            if (!workbenchReady || !Application.MessageLoop) return;
+            if (!workbenchReady || !Application.MessageLoop || !form.Visible || form.WindowState == FormWindowState.Minimized) return;
+            WorkbenchRoomBrowser browser = workbenchPage == "favorites" ? favoritesBrowser
+                : workbenchPage == "recent" ? recentBrowser : null;
+            if (browser == null) return;
+            // Scanning the full list after each download continually re-queues evicted
+            // rooms when there are more favorites than cached entries.
             var targets = new List<Target>();
-            foreach (var favorite in currentFavorites)
+            foreach (string key in browser.VisibleRoomKeys())
             {
-                Target target = Parse(favorite.Value, "bili");
-                if (target != null) targets.Add(target);
+                Target target;
+                if (badgeCandidates.TryGetValue(key, out target)) targets.Add(target);
             }
-            foreach (HistoryEntry entry in currentHistory)
-            {
-                Target target = Parse(platform + ":" + entry.Room, platform);
-                if (target != null) targets.Add(target);
-            }
-            foreach (HomeSessionRow row in workbenchHomeRows) if (row.Active && row.Target != null) targets.Add(row.Target);
+            if (browser == favoritesBrowser)
+                foreach (HomeSessionRow row in workbenchHomeRows) if (row.Active && row.Target != null) targets.Add(row.Target);
             workbenchAvatars.Pump(targets, form, ApplyWorkbenchAvatar);
         }
 

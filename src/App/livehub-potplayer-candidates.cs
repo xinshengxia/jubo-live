@@ -103,7 +103,7 @@ internal static partial class LiveHub
                 if (state == PotStartupState.Ready) return false;
                 if (samples.ShouldSwitch(window, state, clock.ElapsedMilliseconds))
                 {
-                    if (process.HasExited || !string.Equals(Path.GetFullPath(process.MainModule.FileName), expectedPath,
+                    if (process.HasExited || !string.Equals(PlayerProcessImagePath(process), expectedPath,
                         StringComparison.OrdinalIgnoreCase)) return false;
                     cancel.ThrowIfCancellationRequested();
                     process.Refresh();

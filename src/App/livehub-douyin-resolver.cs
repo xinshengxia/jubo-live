@@ -54,7 +54,7 @@ internal static partial class LiveHub
         {
             RelayUrlCachedKey = "douyin:" + room + ":" + RelayQuality;
             RelayUrlCachedUrl = first;
-            RelayUrlCachedAt = DateTime.UtcNow;
+            RelayUrlCachedAt = PlaybackMs();
         }
         RelayLog("douyin_initial=native");
     }

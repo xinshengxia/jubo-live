@@ -271,16 +271,17 @@ internal static partial class LiveHub
             var unsupported = new List<KeyValuePair<int, Dictionary<string, string>>>();
             var latest = ReadFavoriteRows(true, unsupported);
             var snapshot = favorites as FavoriteSnapshot;
-            var original = new Dictionary<string, string>();
-            if (snapshot != null) foreach (var entry in snapshot.Original) original[FavoriteRoomKey(entry.Value)] = entry.Key;
-            var desired = new Dictionary<string, string>();
-            foreach (var entry in favorites) desired[FavoriteRoomKey(entry.Value)] = entry.Key;
+            // Legacy files may have multiple names for the same room. Any of the
+            // original names is unchanged unless the user explicitly edited it.
+            var original = snapshot == null ? null : snapshot.Original.ToLookup(entry => FavoriteRoomKey(entry.Value), entry => entry.Key);
+            var desired = new HashSet<string>();
             var replacements = new Dictionary<string, KeyValuePair<string, string>>();
             var additions = new List<KeyValuePair<string, string>>();
             foreach (var entry in favorites)
             {
-                string key = FavoriteRoomKey(entry.Value), oldName;
-                if (original.TryGetValue(key, out oldName) && oldName == entry.Key && !snapshot.ChangedRooms.Contains(key)) continue;
+                string key = FavoriteRoomKey(entry.Value);
+                desired.Add(key);
+                if (snapshot != null && !snapshot.ChangedRooms.Contains(key) && original[key].Contains(entry.Key)) continue;
                 if (replacements.ContainsKey(key)) continue;
                 replacements.Add(key, entry);
                 additions.Add(entry);
@@ -298,7 +299,7 @@ internal static partial class LiveHub
                 {
                     if (applied.Add(key)) merged.Add(replacement);
                 }
-                else if (!original.ContainsKey(key) || desired.ContainsKey(key)) merged.Add(entry);
+                else if (original == null || !original.Contains(key) || desired.Contains(key)) merged.Add(entry);
             }
             foreach (var entry in additions)
                 if (!applied.Contains(FavoriteRoomKey(entry.Value))) merged.Add(entry);
@@ -384,12 +385,12 @@ internal static partial class LiveHub
                         {
                             if (entry == null) continue;
                             Target target = Parse(entry.Room, pair.Key);
-                            if (target == null || target.Platform != pair.Key || !rooms.Add(target.Room)) continue;
+                            if (target == null || target.Platform != pair.Key) continue;
                             entry.Room = target.Room;
                             entries.Add(entry);
-                            if (entries.Count >= 15) break;
                         }
-                        clean[pair.Key] = entries.OrderBy(entry => entry, Comparer<HistoryEntry>.Create(CompareHistory)).ToList();
+                        clean[pair.Key] = entries.OrderBy(entry => entry, Comparer<HistoryEntry>.Create(CompareHistory))
+                            .Where(entry => rooms.Add(entry.Room)).Take(15).ToList();
                     }
                     return clean;
                 }

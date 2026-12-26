@@ -46,7 +46,8 @@ internal static partial class LiveHub
     private static void FollowDefaultAudioDevice(Process player, Target target)
     {
         int pid = player.Id;
-        string marker = SessionRoomStatePath(target) + ".audio-route";
+        string statePath = SessionRoomStatePath(target);
+        string marker = statePath + ".audio-route";
         try
         {
             var worker = new Thread(delegate()
@@ -57,7 +58,7 @@ internal static partial class LiveHub
                     enumerator = (IAudioDeviceEnumerator)new AudioDeviceEnumerator();
                     string previous = DefaultPlaybackEndpoint(enumerator);
                     int sequence = 0;
-                    while (!player.WaitForExit(500))
+                    while (!player.WaitForExit(500) && !MpvDetached(statePath, pid))
                     {
                         string current = DefaultPlaybackEndpoint(enumerator);
                         if (current == previous) continue;

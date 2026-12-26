@@ -34,7 +34,7 @@ internal static partial class LiveHub
                     keys.IsBackground = true;
                     keys.SetApartmentState(ApartmentState.STA);
                     keys.Start();
-                    RunOwnedRoomWatcher(platform, room, sessionId, player, startTicks);
+                    RunOwnedRoomWatcher(platform, room, sessionId, player, startTicks, false);
                 }
                 else WatchPotPlayerKeys(player, relayState);
             }

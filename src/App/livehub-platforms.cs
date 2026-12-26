@@ -320,8 +320,8 @@ internal static partial class LiveHub
             {
                 string json = HttpGetText("https://www.douyu.com/betard/" + room, "https://www.douyu.com/");
                 var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-                var data = Field2(root, "room");
-                if (data == null) { note = "房间不存在或已失效"; return RoomStateKind.Unknown; }
+                var data = DouyuRoomData(root);
+                if (data == null) { note = "平台未确认房间状态"; return RoomStateKind.Unknown; }
                 string status = Field(data, "show_status");
                 int value;
                 if (status == null || !int.TryParse(status, out value)) { note = "接口没给出开播状态"; return RoomStateKind.Unknown; }

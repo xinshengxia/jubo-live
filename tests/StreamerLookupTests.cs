@@ -137,6 +137,84 @@ internal static partial class HardeningTests
         object noRoom = LookupCandidate("douyin", null, null); LookupSet(noRoom, "sec_uid", "MS4wLjfixture");
         Check(LookupCall(LookupType("LookupData"), "FavoriteKey", noRoom) == null, "缺少数字网页房间不可加入收藏");
     }
+    private static void TestLookupRoomCopy()
+    {
+        object service = LookupNew("LookupService"), verifier = LookupNew("LookupVerifier");
+        Action<string> progress = delegate { };
+        LookupDelegate(service, "PlatformSearch", delegate { throw new Exception("房间链接不能发起昵称搜索"); });
+        LookupDelegate(service, "Share", delegate { throw new Exception("歧义短链不能发起网络请求"); });
+        Func<string, object> pasted = delegate(string text) {
+            object result = LookupCall(service, "Search", "all", text, false, false, CancellationToken.None, progress);
+            Check((string)LookupGet(result, "status") == "direct", "文案先生成待核验房间");
+            return ((IList)LookupGet(result, "candidates"))[0];
+        };
+        Check((string)LookupGet(pasted("@主播 http://live.bilibili.com/7777，点开看"), "room_url") == "https://live.bilibili.com/7777",
+            "用户输入 HTTP 只提取房间，转换为 HTTPS");
+        Check((string)LookupGet(pasted("分享 https://www.douyin.com/7777"), "room_url") == "https://live.douyin.com/7777",
+            "抖音数字分享链接使用直播域名");
+        int calls = 0; string owner = "999", room = "456";
+        LookupDelegate(verifier, "Transport", delegate(object[] args) {
+            calls++;
+            string url = (string)args[0];
+            if (url == "https://www.huya.com/fixture_1")
+                return LookupReply(200, "var TT_PROFILE_INFO={\"profileRoom\":" + room + ",\"lp\":" + owner + ",\"nick\":\"合成主播\"};", null);
+            if (url == "https://www.douyu.com/betard/fixture_1")
+                return LookupReply(200, "{\"error\":0,\"room\":{\"room_id\":" + room + ",\"owner_uid\":" + owner + ",\"owner_name\":\"合成主播\"}}", null);
+            throw new Exception("未预期的房间核验请求");
+        });
+        foreach (string host in new[] { "m.huya.com", "www.douyu.com" })
+        {
+            owner = "999"; room = "456";
+            object candidate = pasted("@主播 https://" + host + "/fixture_1（直播）");
+            Check(LookupGet(candidate, "room_id") == null && !(bool)LookupGet(candidate, "user_confirmed"),
+                "别名不冒充数字房间");
+            object verified = LookupCall(verifier, "Verify", candidate, CancellationToken.None);
+            Check((string)LookupGet(verified, "verification") == "verified" && (string)LookupGet(verified, "room_id") == "456"
+                && (string)LookupGet(verified, "account_id") == "999", "官方别名页确认数字房间与房主");
+            owner = "888";
+            object moved = LookupCall(verifier, "VerifyFresh", verified, CancellationToken.None);
+            Check((string)LookupGet(moved, "verification") == "mismatch", "别名改属其他主播后重新解析必须拒绝");
+            owner = "0";
+            object invalid = LookupCall(verifier, "VerifyFresh", candidate, CancellationToken.None);
+            Check((string)LookupGet(invalid, "verification") != "verified", "占位账号不得视为已核验");
+            owner = "999"; room = "0";
+            invalid = LookupCall(verifier, "VerifyFresh", candidate, CancellationToken.None);
+            Check((string)LookupGet(invalid, "verification") != "verified", "占位房间不得视为已核验");
+        }
+        Check(calls == 8, "每次核验每个别名只请求一次官方关联");
+        bool rejected = false;
+        try { pasted("分享 https://v.douyin.com/One/ 和 https://v.douyin.com/Two/"); }
+        catch (TargetInvocationException ex) { rejected = ex.InnerException.GetType().Name == "LookupFailure"; }
+        Check(rejected, "两个短链接有歧义，不能擅自选一个");
+    }
+
+    private static void TestLookupRefreshOrdering()
+    {
+        Action<string> progress = delegate { };
+        object service = LookupNew("LookupService");
+        int requests = 0;
+        LookupDelegate(service, "PlatformSearch", delegate {
+            if (++requests == 1)
+            {
+                LookupCall(service, "Refresh", "huya", "fixture", CancellationToken.None, progress);
+                return LookupResult(LookupCandidate("huya", "123", "111"));
+            }
+            return LookupResult(LookupCandidate("huya", "123", "222"));
+        });
+        LookupCall(service, "Search", "huya", "fixture", false, false, CancellationToken.None, progress);
+        object result = LookupCall(service, "Search", "huya", "fixture", false, false, CancellationToken.None, progress);
+        object first = ((IList)LookupGet(result, "candidates"))[0];
+        Check(requests == 2 && (bool)LookupGet(result, "cached") && (string)LookupGet(first, "room_id") == "222",
+            "较早搜索最后返回，不能覆盖用户刷新取得的新候选");
+        requests = 0;
+        LookupDelegate(service, "PlatformSearch", delegate {
+            if (++requests == 1) LookupCall(service, "ClearCache");
+            return LookupResult(LookupCandidate("huya", "123", "333"));
+        });
+        LookupCall(service, "Search", "huya", "clear", false, false, CancellationToken.None, progress);
+        result = LookupCall(service, "Search", "huya", "clear", false, false, CancellationToken.None, progress);
+        Check(requests == 2 && !(bool)LookupGet(result, "cached"), "清空候选缓存后在途响应不能重新填回旧结果");
+    }
     private static void TestLookupOrder()
     {
         object service = LookupNew("LookupService"); var calls = new List<string>();
@@ -163,8 +241,29 @@ internal static partial class HardeningTests
         Check(((IList)LookupGet(result, "candidates")).Count == 2 && (string)LookupGet(((IList)LookupGet(result, "candidates"))[0], "room_id") == "456", "AI名字线索不能抹掉现有平台稳定身份与房间号");
         calls.Clear(); result = LookupCall(service, "Search", "bili", "https://live.bilibili.com/7777", false, false, CancellationToken.None, progress);
         Check(calls.Count == 0 && (string)LookupGet(result, "status") == "direct", "确定直播链接跳过AI走解析与后续核验");
+        foreach (string scope in new[] { "all", "douyin" })
+        {
+            result = LookupCall(service, "Search", scope, "@主播 正在直播！\r\nhttps://live.bilibili.com/7777?from=copy，点击观看", false, false, CancellationToken.None, progress);
+            object pasted = ((IList)LookupGet(result, "candidates"))[0];
+            Check(calls.Count == 0 && (string)LookupGet(result, "status") == "direct"
+                && (string)LookupGet(pasted, "platform") == "bili" && (string)LookupGet(pasted, "room_id") == "7777"
+                && !(bool)LookupGet(pasted, "user_confirmed") && !((string)LookupGet(pasted, "room_url")).Contains("from=copy"),
+                "整段分享文案只生成未核验的官方房间，不提交昵称检索或传播跟踪参数");
+        }
+        foreach (string unsafeText in new[] {
+            "分享 https://other.invalid/?next=https://live.douyin.com/7777",
+            "分享 https://live.douyin.com:444/7777",
+            "分享 https://a@live.douyin.com/7777",
+            "分享 https://live.douyin.com/7777 和 https://live.bilibili.com/7777",
+            "https://live.douyin.com/7777?foo=1 https://v.douyin.com/Fixture/" })
+        {
+            bool rejected = false;
+            try { LookupCall(service, "Search", "all", unsafeText, false, false, CancellationToken.None, progress); }
+            catch (TargetInvocationException ex) { rejected = ex.InnerException.GetType().Name == "LookupFailure"; }
+            Check(rejected && calls.Count == 0, "歧义和无效链接只给输入提示，不发检索请求");
+        }
         LookupDelegate(service, "Share", delegate(object[] args) { calls.Add("share"); throw LookupError("blocked"); });
-        result = LookupCall(service, "Search", "douyin", "分享 https://v.douyin.com/Fixture/", false, false, CancellationToken.None, progress);
+        result = LookupCall(service, "Search", "douyin", "@主播 分享 https://v.douyin.com/Fixture/", false, false, CancellationToken.None, progress);
         Check(calls.Count == 1 && calls[0] == "share" && (string)LookupGet(result, "status") == "share-blocked", "分享文案优先HTTP解析，受阻不自动请求AI");
         foreach (string code in new[] { "timeout", "unconfigured", "format", "sources", "network", "empty" })
         {
@@ -567,6 +666,8 @@ internal static partial class HardeningTests
         TestRunner.Add("主播查询", "原生搜索协议与凭据边界", TestLookupContract);
         TestRunner.Add("主播查询", "SSE引用、结构化候选及ID精度", TestLookupSources);
         TestRunner.Add("主播查询", "平台优先、手动AI、缓存与取消代次", TestLookupOrder);
+        TestRunner.Add("主播查询", "候选缓存刷新和清除阻止旧响应覆盖", TestLookupRefreshOrdering);
+        TestRunner.Add("主播查询", "分享文案数字房间和官方别名核验", TestLookupRoomCopy);
         TestRunner.Add("主播查询", "四平台房间归属与逐跳核验", TestLookupIdentity);
         TestRunner.Add("主播查询", "收藏确认、备份与去重", TestLookupFavorites);
         TestRunner.Add("主播查询", "真实控件事件、取消及旧响应隔离", TestLookupUiRaces);

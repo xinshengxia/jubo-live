@@ -175,6 +175,7 @@ internal static partial class LiveHub
         long stamp;
         var fields = LatestMpvSlot(statePath, pid, now, out stamp);
         if (fields == null) return "mpv 暂无新采样";
+        if (fields[0] == "v3" && fields[9] == "detached") return "mpv 已切换媒体";
         string time = DateTimeOffset.FromUnixTimeSeconds(stamp).LocalDateTime.ToString("HH:mm:ss", MetricCulture);
         return "A-V " + MetricNumber(fields[3], true) + " ms  ·  丢帧 解码 " + MetricCount(fields[4])
             + " / 输出 " + MetricCount(fields[5]) + "  ·  缓存 " + MetricNumber(fields[6], false) + " s  ·  采样 " + time;
@@ -206,7 +207,7 @@ internal static partial class LiveHub
                         || !long.TryParse(fields[2], NumberStyles.None, MetricCulture, out sequence) || sequence <= latest
                         || (fields[4] != "0" && fields[4] != "1")) continue;
                     if (fields[3] != "waiting" && fields[3] != "loading" && fields[3] != "playing"
-                        && fields[3] != "retrying" && fields[3] != "ended") continue;
+                        && fields[3] != "retrying" && fields[3] != "ended" && fields[3] != "detached") continue;
                     latest = sequence;
                     phase = fields[3];
                     played = fields[4] == "1";
@@ -217,6 +218,14 @@ internal static partial class LiveHub
             catch (UnauthorizedAccessException ex) { Diagnostics.Report("读取播放器状态", ex); }
         }
         return phase;
+    }
+
+    private static bool MpvDetached(string statePath, int pid)
+    {
+        if (pid <= 0 || string.IsNullOrEmpty(statePath)) return false;
+        bool played;
+        int quality;
+        return ReadPlaybackPhase(statePath, pid, out played, out quality) == "detached";
     }
 
     private static string CachedPotPlaybackStatus(PlaybackSession session, bool fresh)

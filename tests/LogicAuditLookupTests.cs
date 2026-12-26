@@ -8,6 +8,7 @@ internal static partial class HardeningTests
     private static void RegisterLogicAuditLookupCases()
     {
         TestRunner.Add("主播查询", "抖音重新解析更新场次且保留账号归属校验", TestLogicAuditLookupRefresh);
+        TestRunner.Add("主播查询", "核验缓存不可跨账号或接受冲突链接", TestLookupIdentityCache);
     }
 
     private static string LogicAuditDouyinSessionPage(string session, string sec)
@@ -20,6 +21,30 @@ internal static partial class HardeningTests
     {
         return "{\"status_code\":0,\"data\":{\"room\":{\"id_str\":\"" + session
             + "\",\"status\":2,\"owner\":{\"sec_uid\":\"MS4wLjfixture\",\"id_str\":\"999\",\"web_rid\":\"456\",\"nickname\":\"Synthetic streamer\"}}}}";
+    }
+
+    private static void TestLookupIdentityCache()
+    {
+        int calls = 0;
+        object verifier = LookupNew("LookupVerifier");
+        LookupDelegate(verifier, "Transport", delegate {
+            calls++;
+            return LookupReply(200, LogicAuditDouyinReflow("111111111"), null);
+        });
+        Func<string, string, string> verify = delegate(string account, string url) {
+            object row = LookupCandidate("douyin", account, "456");
+            LookupSet(row, "sec_uid", "MS4wLjfixture");
+            LookupSet(row, "session_room_id", "111111111");
+            LookupSet(row, "room_url", url);
+            return (string)LookupGet(LookupCall(verifier, "Verify", row, CancellationToken.None), "verification");
+        };
+        string valid = "https://live.douyin.com/456";
+        Check(verify("999", valid) == "verified" && verify("999", valid) == "verified" && calls == 1,
+            "身份和房间相同可以复用近期核验");
+        Check(verify("123", valid) == "mismatch" && calls == 2,
+            "相同 sec_uid 关联不同账号不能从旧缓存继承核验");
+        Check(verify("999", "https://live.douyin.com/777") == "blocked" && calls == 2,
+            "矛盾房间网址在使用缓存或平台前拒绝");
     }
 
     private static void TestLogicAuditLookupRefresh()
@@ -57,6 +82,11 @@ internal static partial class HardeningTests
         object mismatch = LookupCall(verifier, "VerifyFresh", fresh, CancellationToken.None);
         Check((string)LookupGet(mismatch, "verification") == "mismatch" && requests.Count == 1,
             "刷新遇到直播页改属其他账号立即拒绝，不沿用旧身份或查询reflow");
+
+        requests.Clear();
+        object reselected = LookupCall(verifier, "Verify", candidate, CancellationToken.None);
+        Check((string)LookupGet(reselected, "verification") != "verified" && requests.Count > 0,
+            "刷新发现归属不符，重选最初的房间不能复用旧的核验成功记录");
 
         currentOwner = "MS4wLjfixture"; blockedReflow = true; requests.Clear();
         object blocked = LookupCall(verifier, "VerifyFresh", fresh, CancellationToken.None);

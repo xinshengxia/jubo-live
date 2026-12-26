@@ -146,7 +146,8 @@ internal static partial class LiveHub
         }
         internal static string VerifiedRoomKey(LookupCandidate value)
         {
-            if (value == null || value.verification != "verified" || !Digits(value.room_id) || !Platforms.Known(value.platform)) return null;
+            if (value == null || value.verification != "verified" || !Digits(value.room_id)
+                || value.room_id.Trim('0').Length == 0 || !Platforms.Known(value.platform)) return null;
             return value.platform == "bili" ? value.room_id : value.platform + ":" + value.room_id;
         }
         internal static Target Direct(string platform, string text)
@@ -157,8 +158,29 @@ internal static partial class LiveHub
             if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || !LookupUrls.Room(uri, out platform)) return null;
             return Parse(uri.GetLeftPart(UriPartial.Path), platform);
         }
+        // Only for pasted user input. Verification still requires a stand-alone official URL.
+        internal static Target PastedRoom(string text)
+        {
+            Target room = null;
+            foreach (Match match in SharedRoomLinks.Matches(text))
+            {
+                string link = match.Value.TrimEnd(',', ';', '.', '!', '?');
+                Uri uri;
+                if (!Uri.TryCreate(link, UriKind.Absolute, out uri) || !uri.IsDefaultPort || uri.UserInfo.Length != 0
+                    || (uri.Scheme != "https" && uri.Scheme != "http")) continue;
+                Target next = SharedRoomTarget(uri);
+                if (next == null || (Regex.IsMatch(next.Room, @"^[0-9]+$") && !Digits(next.Room))) continue;
+                if (room != null && (room.Platform != next.Platform || room.Room != next.Room))
+                    throw new LookupFailure("input", "文案包含多个直播间，请只粘贴要查找的链接。");
+                room = next;
+            }
+            if (room != null && Share(text) != null)
+                throw new LookupFailure("input", "文案包含多个链接，请只粘贴要查找的链接。");
+            return room;
+        }
         internal static string Share(string text)
         {
+            string selected = null;
             // Parse the whole URL, not a short-link substring inside another URL.
             foreach (Match match in SharedRoomLinks.Matches(text ?? ""))
             {
@@ -168,9 +190,14 @@ internal static partial class LiveHub
                 if (Uri.TryCreate(url, UriKind.Absolute, out uri) && uri.IsDefaultPort && uri.UserInfo.Length == 0
                     && (uri.Host == "v.douyin.com" || uri.Host == "v.iesdouyin.com")
                     && Regex.IsMatch(uri.AbsolutePath, @"^/[A-Za-z0-9_-]{1,128}/?$"))
-                    return "https://" + uri.Host + uri.AbsolutePath;
+                {
+                    string key = "https://" + uri.Host + uri.AbsolutePath;
+                    if (selected != null && selected != key)
+                        throw new LookupFailure("input", "文案包含多个分享链接，请只粘贴要查找的链接。");
+                    selected = key;
+                }
             }
-            return null;
+            return selected;
         }
         internal static string DouyinHandleInput(string text)
         {
@@ -191,6 +218,48 @@ internal static partial class LiveHub
         internal bool Current(int value) { return value == Interlocked.CompareExchange(ref generation, 0, 0); }
     }
 
+    // Issuing a fresh request replaces the previous writer for that key.
+    // The slow request may finish, but it cannot restore a cleared entry.
+    private sealed class LookupCache<T> where T : class
+    {
+        internal sealed class Slot
+        {
+            internal DateTime Created = DateTime.UtcNow;
+            internal T Value;
+        }
+        private readonly Dictionary<string, Slot> entries = new Dictionary<string, Slot>();
+        private readonly TimeSpan lifetime;
+        internal LookupCache(TimeSpan lifetime) { this.lifetime = lifetime; }
+        internal void Clear() { lock (entries) entries.Clear(); }
+        internal T Begin(string key, bool refresh, out Slot slot)
+        {
+            lock (entries)
+            {
+                if (!refresh && entries.TryGetValue(key, out slot) && slot.Value != null
+                    && DateTime.UtcNow - slot.Created < lifetime) return slot.Value;
+                if (entries.Count >= 64 && !entries.ContainsKey(key))
+                {
+                    string oldest = null;
+                    foreach (var pair in entries)
+                        if (oldest == null || pair.Value.Created < entries[oldest].Created) oldest = pair.Key;
+                    entries.Remove(oldest);
+                }
+                entries[key] = slot = new Slot();
+                return null;
+            }
+        }
+        internal void Complete(string key, Slot slot, T value)
+        {
+            lock (entries)
+            {
+                Slot current;
+                if (!entries.TryGetValue(key, out current) || current != slot) return;
+                slot.Created = DateTime.UtcNow;
+                slot.Value = value;
+            }
+        }
+    }
+
     internal sealed partial class LookupService
     {
         internal Func<string, string, bool, CancellationToken, Action<string>, LookupResult> Ai;
@@ -198,7 +267,7 @@ internal static partial class LiveHub
         internal Func<string, string, int, CancellationToken, LookupResult> PlatformPageSearch = LookupVerifier.SearchPlatformPage;
         internal Func<string, string, List<LookupCandidate>, CancellationToken, Action<string>, LookupResult> Optimize;
         internal Func<string, CancellationToken, LookupCandidate> Share;
-        private readonly Dictionary<string, Tuple<DateTime, string>> cache = new Dictionary<string, Tuple<DateTime, string>>();
+        private readonly LookupCache<string> cache = new LookupCache<string>(TimeSpan.FromMinutes(10));
         internal LookupService()
         {
             Ai = DeepSeekLookup.Search; Optimize = DeepSeekLookup.Optimize; PlatformSearch = LookupVerifier.SearchPlatform; Share = LookupVerifier.ResolveShare;
@@ -215,7 +284,9 @@ internal static partial class LiveHub
         {
             token.ThrowIfCancellationRequested(); platform = LookupData.Platform(platform); text = (text ?? "").Trim();
             if (!LookupDiscovery.KnownScope(platform) || text.Length == 0 || text.Length > 600) throw new LookupFailure("input", "请输入 1—600 字的昵称、描述或分享文案。");
-            if (platform == "all" && !forceAi)
+            Target pasted = !forceAi && text.Contains("://") ? LookupData.PastedRoom(text) : null;
+            string share = forceAi || pasted != null ? null : LookupData.Share(text);
+            if (platform == "all" && !forceAi && pasted == null && share == null)
             {
                 if (Regex.IsMatch(text, @"^抖音号\s*[：:]")) return SearchCore("douyin", text, deep, false, token, progress, refresh);
                 Target link = LookupData.Direct("bili", text);
@@ -223,7 +294,6 @@ internal static partial class LiveHub
                     return SearchCore(link.Platform, text, deep, false, token, progress, refresh);
                 if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]+$"))
                     throw new LookupFailure("input", "仅有数字时请先选择平台，或粘贴完整直播链接。");
-                if (LookupData.Share(text) != null) return SearchCore("douyin", text, deep, false, token, progress, refresh);
                 if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^uid:[0-9]+$")) return SearchCore("bili", text, deep, false, token, progress, refresh);
                 foreach (string actual in LookupDiscovery.PlatformKeys)
                 {
@@ -231,10 +301,11 @@ internal static partial class LiveHub
                     if (LookupUrls.Candidate(profileInput)) return SearchCore(actual, text, deep, false, token, progress, refresh);
                 }
                 if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^MS4wLj[A-Za-z0-9_-]{1,180}$")) return SearchCore("douyin", text, deep, false, token, progress, refresh);
+                if (text.Contains("://")) throw new LookupFailure("input", "无法识别链接，请粘贴官方直播间或账号主页链接。");
                 return SearchAll(text, token, progress, refresh);
             }
-            string accountKeyword = platform == "douyin" ? LookupData.DouyinHandleInput(text) : null;
-            if (!forceAi && accountKeyword == null)
+            string accountKeyword = pasted == null && share == null && platform == "douyin" ? LookupData.DouyinHandleInput(text) : null;
+            if (pasted == null && share == null && !forceAi && accountKeyword == null)
             {
                 Match uid = Regex.Match(text, @"^uid:([0-9]{1,24})$");
                 var profile = new LookupCandidate { platform = platform, source = "direct_profile", provider = "platform", display_name = "指定账号" };
@@ -247,16 +318,20 @@ internal static partial class LiveHub
                     var profileResult = new LookupResult { status = "direct", note = "已识别官方账号；请选中核验直播间归属。" }; profileResult.candidates.Add(profile); return profileResult;
                 }
             }
-            Target direct = forceAi || accountKeyword != null ? null : LookupData.Direct(platform, text);
+            Target direct = forceAi || accountKeyword != null ? null : pasted ?? LookupData.Direct(platform, text);
             if (direct != null)
             {
                 var result = new LookupResult { status = "direct", note = "输入已识别为确定房间；选中后核验平台信息。" };
                 var candidate = new LookupCandidate { platform = direct.Platform, room_id = direct.Room, room_url = direct.Url,
                     display_name = "房间 " + direct.Room, direct_input = true, source = "direct_input", provider = "platform" };
+                if (!LookupData.Digits(direct.Room))
+                {
+                    candidate.room_id = candidate.room_url = null;
+                    candidate.profile_url = direct.Url;
+                }
                 candidate.sources.Add(new LookupSource { url = direct.Url, title = "用户输入的直播间", retrieved_at = DateTime.UtcNow.ToString("o") });
                 result.candidates.Add(candidate); return result;
             }
-            string share = forceAi ? null : LookupData.Share(text);
             if (share != null)
             {
                 progress("正在解析抖音分享链接…");
@@ -264,17 +339,15 @@ internal static partial class LiveHub
                 catch (OperationCanceledException) { throw; }
                 catch (LookupFailure ex) { return new LookupResult { status = "share-blocked", error_code = ex.Code, note = ex.Message + " " + LookupDiscovery.Recovery(ex.Code, false) }; }
             }
+            if (!forceAi && text.Contains("://")) throw new LookupFailure("input", "无法识别链接，请粘贴官方直播间或账号主页链接。");
             string key = platform + "\n" + text + "\n" + (forceAi ? "ai" : "platform") + "\n" + deep;
             if (platform == "douyin" && !forceAi) key += "\n" + DouyinUserSearch.CacheStamp();
-            if (refresh) lock (cache) cache.Remove(key);
-            if (!forceAi && !refresh) lock (cache)
+            LookupCache<string>.Slot slot = null;
+            string hit = forceAi ? null : cache.Begin(key, refresh, out slot);
+            if (hit != null)
             {
-                Tuple<DateTime, string> item;
-                if (cache.TryGetValue(key, out item) && (DateTime.UtcNow - item.Item1).TotalMinutes < 10)
-                {
-                    LookupResult cached = new JavaScriptSerializer().Deserialize<LookupResult>(item.Item2);
-                    cached.cached = true; cached.note = "显示搜索缓存（" + LookupDiscovery.LocalTime(cached.searched_at) + "）；点击刷新结果可重新检索，房间仍需核验。"; return cached;
-                }
+                LookupResult cached = new JavaScriptSerializer().Deserialize<LookupResult>(hit);
+                cached.cached = true; cached.note = "显示搜索缓存（" + LookupDiscovery.LocalTime(cached.searched_at) + "），点击刷新结果可重新检索，房间仍需核验。"; return cached;
             }
             progress(forceAi ? "正在使用 DeepSeek 联网研究（可取消）…" : "正在查询平台与公开索引…");
             LookupResult found;
@@ -290,10 +363,11 @@ internal static partial class LiveHub
                         : "本次没有返回可用候选；可修改线索，或手动选择 AI 重新搜索。";
                     return found;
                 }
-                if (!forceAi) lock (cache)
+                if (!forceAi)
                 {
-                    if (cache.Count >= 64) cache.Clear();
-                    cache[key] = Tuple.Create(DateTime.UtcNow, new JavaScriptSerializer().Serialize(found));
+                    string snapshot = new JavaScriptSerializer().Serialize(found);
+                    token.ThrowIfCancellationRequested();
+                    cache.Complete(key, slot, snapshot);
                 }
                 return found;
             }
@@ -347,7 +421,7 @@ internal static partial class LiveHub
             result.candidates = merged; result.note = added == 0 && result.reviews.Count == 0 ? "本次 AI 未提供可采用的新线索，原平台候选已保留；可选择核验。"
                 : "已保留平台账号，按有来源的匹配判断排序；冲突和歧义见候选详情，请重新选择核验。"; return result;
         }
-        internal void ClearCache() { lock (cache) cache.Clear(); }
+        internal void ClearCache() { cache.Clear(); }
     }
 
     // Only the UI's selected, verified snapshot may reach this write boundary.

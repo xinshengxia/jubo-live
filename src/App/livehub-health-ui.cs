@@ -27,7 +27,7 @@ internal static partial class LiveHub
 
     private static string HealthDetails(PlaybackSession session)
     {
-        if (session.Ended || !session.Target.Relayed) return "";
+        if (session.Ended || PlaybackDetached(session) || !session.Target.Relayed) return "";
         var health = session.Health;
         var r = health.Last;
         if (r == null) return health.Status;
@@ -79,7 +79,7 @@ internal static partial class LiveHub
 
         private static long CurrentAlert(PlaybackSession session)
         {
-            if (session == null || session.Ended || session.UserStopped || session.LiveState == RoomStateKind.Offline
+            if (session == null || session.Ended || session.UserStopped || PlaybackDetached(session) || session.LiveState == RoomStateKind.Offline
                 || session.PlaybackPhase == "retrying") return 0;
             return session.Health.Alert(PlaybackMs());
         }
@@ -163,7 +163,7 @@ internal static partial class LiveHub
         {
             foreach (PlaybackSession session in sessions)
             {
-                if (session.Ended || session.UserStopped || !session.Target.Relayed || session.SamplingHealth) continue;
+                if (session.Ended || session.UserStopped || PlaybackDetached(session) || !session.Target.Relayed || session.SamplingHealth) continue;
                 session.SamplingHealth = true;
                 long began = PlaybackMs();
                 ThreadPool.QueueUserWorkItem(delegate
@@ -174,7 +174,7 @@ internal static partial class LiveHub
                         form.BeginInvoke((MethodInvoker)delegate
                         {
                             session.SamplingHealth = false;
-                            if (session.Ended || session.UserStopped || !sessions.Contains(session)) return;
+                            if (session.Ended || session.UserStopped || PlaybackDetached(session) || !sessions.Contains(session)) return;
                             long now = PlaybackMs();
                             if (now - began >= 2000 || session.LiveState == RoomStateKind.Offline ||
                                 session.PlaybackPhase == "retrying") reading = null;

@@ -8,14 +8,23 @@ local source = "https://live.bilibili.com/" .. room
 local candidates, position, attempted_key, use_backup = {}, 1, nil, false
 
 local function resolve(mode, callback)
-    mp.command_native_async({
+    -- A rejected command may still have a queued completion. Resume each
+    -- deferred on_load hook exactly once, including on a launch error.
+    local finished = false
+    local function finish(rows)
+        if finished then return end
+        finished = true
+        callback(type(rows) == "table" and rows or {})
+    end
+    local dispatched, id, err = pcall(mp.command_native_async, {
         name = "subprocess", playback_only = true, capture_stdout = true,
         args = {resolver, mode, room, os.getenv("JUBO_BILI_QUALITY") or "best",
                 os.getenv("JUBO_BILI_COOKIE_FILE") or ""}
     }, function(ok, result)
         local rows = ok and result and result.status == 0 and utils.parse_json(result.stdout or "")
-        callback(type(rows) == "table" and rows or {})
+        finish(rows)
     end)
+    if not dispatched or (id == nil and err) then finish({}) end
 end
 
 local function apply(candidate)
@@ -27,6 +36,14 @@ local function apply(candidate)
     mp.set_property("file-local-options/referrer", "https://live.bilibili.com/")
     mp.commandv("script-message", "livehub-playback-quality", tostring(candidate.Quality or 0))
     return true
+end
+
+local function apply_route()
+    while position <= #candidates do
+        if apply(candidates[position]) then return true end
+        position = position + 1
+    end
+    return false
 end
 
 local function backup(hook)
@@ -44,9 +61,9 @@ mp.add_hook("on_load", 1, function(hook)
     attempted_key, use_backup = nil, false
     resolve("--bili-native-candidates", function(rows)
         candidates = rows
-        if #rows == 0 then backup(hook); return end
-        if position > #rows then backup(hook); return end
-        apply(rows[position])
+        -- The refreshed CDN list can have fewer entries than the last one.
+        if position > #rows then position = 1 end
+        if not apply_route() then backup(hook); return end
         hook:cont()
     end)
 end)
@@ -56,7 +73,7 @@ end)
 mp.add_hook("on_load_fail", 1, function(hook)
     if mp.get_property("path") ~= source or use_backup or not attempted_key then return end
     position = position + 1
-    if apply(candidates[position]) then return end
+    if apply_route() then return end
     hook:defer()
     backup(hook)
 end)

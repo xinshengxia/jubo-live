@@ -188,13 +188,13 @@ internal static partial class LiveHub
         {
             object favorites;
             object history;
-            bool structured = map.TryGetValue("favorites", out favorites) || map.TryGetValue("history", out history);
+            // Legacy map aliases may literally be "favorites" or "history".
+            bool structured = (map.TryGetValue("favorites", out favorites) && !(favorites is string))
+                || (map.TryGetValue("history", out history) && !(history is string));
             if (structured)
             {
-                object favoritesValue = null;
-                map.TryGetValue("favorites", out favoritesValue);
-                if (favoritesValue == null) return valid;
-                IList items = favoritesValue as IList;
+                if (favorites == null) return valid;
+                IList items = favorites as IList;
                 if (items == null) throw new InvalidDataException("收藏文件里的 favorites 不是列表。");
                 rawCount = items.Count;
                 for (int i = 0; i < items.Count; i++)

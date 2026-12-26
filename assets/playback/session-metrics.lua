@@ -7,10 +7,8 @@ local pid = mp.get_property_number("pid")
 if not pid then return end
 local loaded, generation = false, 0
 local retrying, detached = false, false
-mp.register_script_message("livehub-retry-state", function(value)
-    retrying = value == "busy"
-    detached = detached or value == "detached"
-end)
+local route_timer, sample_timer
+local pending_phase = false
 local phase, sequence, played, quality, confirmed_quality = nil, 0, false, 0, 0
 mp.register_script_message("livehub-playback-quality", function(value) quality = tonumber(value) or 0 end)
 
@@ -18,12 +16,19 @@ local function playback_phase(value)
     local actual = value == "playing" and quality or confirmed_quality
     if phase == value and confirmed_quality == actual then return end
     phase, confirmed_quality = value, actual
-    sequence = sequence + 1
+    pending_phase = true
     if value == "playing" then played = true end
-    local f = io.open(state .. ".playback" .. (sequence % 2), "wb")
+end
+-- Retry a failed phase write on the next sample. Until the close succeeds,
+-- keep the previous complete slot intact, including after a media switch.
+local function flush_phase()
+    if not pending_phase then return end
+    local next_sequence = sequence + 1
+    local f = io.open(state .. ".playback" .. (next_sequence % 2), "wb")
     if not f then return end
-    f:write(string.format("v2 %d %d %s %d %d\n", pid, sequence, phase, played and 1 or 0, confirmed_quality))
-    f:close()
+    local written = f:write(string.format("v2 %d %d %s %d %d\n", pid, next_sequence, phase, played and 1 or 0, confirmed_quality))
+    local closed = f:close()
+    if written and closed then sequence, pending_phase = next_sequence, false end
 end
 local function number(property, scale, format, signed)
     local value = mp.get_property_number(property)
@@ -31,6 +36,8 @@ local function number(property, scale, format, signed)
     return string.format(format, value * scale)
 end
 local function sample()
+    flush_phase()
+    if detached and not pending_phase and sample_timer then sample_timer:kill() end
     local now = os.time()
     local values = {"-", "-", "-", "-"}
     if loaded and not mp.get_property_native("idle-active") then
@@ -50,17 +57,30 @@ local function sample()
         elseif mp.get_property_native("paused-for-cache") then mode = "buffering" end
         f:write(string.format("v3 %d %d %s %s %s %s %d\n", now, pid, table.concat(values, " "),
             loaded and phase == "playing" and "playing" or "waiting",
-            number("time-pos", 1000, "%.0f"), mode, generation))
+            detached and "-" or number("time-pos", 1000, "%.0f"), mode, generation))
         f:close()
     end
 end
+mp.register_script_message("livehub-retry-state", function(value)
+    if detached then return end
+    retrying = value == "busy"
+    if value == "detached" then
+        detached, loaded = true, false
+        if route_timer then route_timer:kill() end
+        playback_phase("detached")
+        sample()
+    end
+end)
 playback_phase("waiting")
+flush_phase()
 mp.register_event("start-file", function()
+    if detached then return end
     quality, loaded, generation = 0, false, generation + 1
     playback_phase("loading")
     sample()
 end)
 mp.register_event("file-loaded", function()
+    if detached then return end
     loaded = true
     sample()
 end)
@@ -75,15 +95,17 @@ mp.register_event("playback-restart", function()
     end
 end)
 mp.register_event("end-file", function(event)
+    if detached then return end
     loaded = false
     if event.reason == "error" or event.reason == "eof" then playback_phase("retrying")
     else playback_phase("ended") end
     sample()
 end)
-mp.add_periodic_timer(1, sample)
+sample_timer = mp.add_periodic_timer(1, sample)
 -- The launcher only writes this file when the Windows playback endpoint changes.
 local route_sequence = 0
 local function follow_default_audio_device()
+    if detached then return end
     local f = io.open(state .. ".audio-route", "rb")
     if not f then return end
     local owner, sequence = (f:read(64) or ""):match("^(%d+) (%d+)\n$")
@@ -101,7 +123,7 @@ local function follow_default_audio_device()
         mp.set_property("audio-device", "auto")
     end
 end
-mp.add_periodic_timer(0.5, follow_default_audio_device)
+route_timer = mp.add_periodic_timer(0.5, follow_default_audio_device)
 mp.register_event("shutdown", function()
     os.remove(state .. ".metrics0")
     os.remove(state .. ".metrics1")

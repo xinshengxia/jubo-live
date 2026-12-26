@@ -70,8 +70,8 @@
       "source": "repo:live-title.lua",
       "version": "repository",
       "versionEvidence": "本次发布 commit 中的 live-title.lua；已通过控制条标题/时钟回归",
-      "sha256": "9b729cc8a49f6a085f57fd611b5e6607eb8ee0ffe1b707b5ffded68d60ae0070",
-      "size": 13736,
+      "sha256": "8f0e2a055340ceac05912734524aa0f51dd014bae49f9a7fc9dafadf9c815364",
+      "size": 13945,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "mpv 窗口标题脚本；便携布局下启动器从 exe 旁边的 lua\\ 找它（livehub-paths.cs 的 Portable 分支）"
     },
@@ -81,8 +81,8 @@
       "source": "repo:live-resync.lua",
       "version": "unknown（脚本文件没有版本号）",
       "versionEvidence": "受跟踪脚本与固定 SHA-256 一致，复制到显式加载目录",
-      "sha256": "2059c13ac2440565c29616fbe25dba12a754018426c1fa8f3cbb0432e3136568",
-      "size": 18919,
+      "sha256": "6496a9e1da6a27b918f1f440cd5af8253171f28eb86856a7fc7c55f762e815c4",
+      "size": 19971,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "重连/重新同步脚本；来源为当前干净源码检出"
     },
@@ -165,8 +165,8 @@
       ],
       "note": "Windows x86_64 mpv runtime with byte-identical copies of the launcher playback scripts.",
       "fileCount": 4,
-      "bytes": 123307919,
-      "treeSha256": "724dc3779cfc47e874bedb2538253bd22bf313f03edb2e46069cdf486b1e2f64",
+      "bytes": 123309180,
+      "treeSha256": "cf2ae5d1fb57e4d2c0c242fa68225de2bc514481fd9cc1f1f984b7defe4e4d5c",
       "files": [
         {
           "path": "mpv.com",
@@ -180,13 +180,13 @@
         },
         {
           "path": "portable_config/scripts/live-resync.lua",
-          "sha256": "2059c13ac2440565c29616fbe25dba12a754018426c1fa8f3cbb0432e3136568",
-          "size": 18919
+          "sha256": "6496a9e1da6a27b918f1f440cd5af8253171f28eb86856a7fc7c55f762e815c4",
+          "size": 19971
         },
         {
           "path": "portable_config/scripts/live-title.lua",
-          "sha256": "9b729cc8a49f6a085f57fd611b5e6607eb8ee0ffe1b707b5ffded68d60ae0070",
-          "size": 13736
+          "sha256": "8f0e2a055340ceac05912734524aa0f51dd014bae49f9a7fc9dafadf9c815364",
+          "size": 13945
         }
       ]
     },

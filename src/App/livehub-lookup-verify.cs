@@ -61,10 +61,23 @@ internal static partial class LiveHub
                     if (candidate.sec_uid != null && candidate.sec_uid != m.Groups[1].Value) return false;
                     candidate.sec_uid = m.Groups[1].Value;
                 }
-                else if (!(candidate.platform == "huya" && HuyaAlias(candidate.profile_url))) return false;
+                else if (!(candidate.platform == "huya" && HuyaAlias(candidate.profile_url))
+                    && DirectAlias(candidate) == null) return false;
             }
             return candidate.room_id != null || candidate.account_id != null || candidate.sec_uid != null
                 || candidate.profile_url != null || !string.IsNullOrWhiteSpace(candidate.display_name);
+        }
+        // This exception is limited to an official link explicitly pasted by the user.
+        internal static string DirectAlias(LookupCandidate candidate)
+        {
+            if (!candidate.direct_input || (candidate.platform != "douyu" && candidate.platform != "huya")
+                || candidate.profile_url == null || candidate.sources == null
+                || !candidate.sources.Exists(delegate(LookupSource s) { return s.url == candidate.profile_url; })) return null;
+            string root = Platforms.Get(candidate.platform).BaseUrl;
+            if (!candidate.profile_url.StartsWith(root, StringComparison.Ordinal)) return null;
+            string alias = candidate.profile_url.Substring(root.Length);
+            return Regex.IsMatch(alias, @"\A[A-Za-z0-9_-]{1,64}\z") && !LookupData.Digits(alias)
+                && !IsNonRoomPath(candidate.platform, alias, false) ? alias : null;
         }
         internal static bool HuyaAlias(string value)
         {
@@ -110,9 +123,9 @@ internal static partial class LiveHub
     {
         // Per-instance synthetic transport; production never falls back to a fake response.
         internal Func<string, CancellationToken, LookupHttpReply> Transport;
-        private readonly Dictionary<string, Tuple<DateTime, LookupCandidate>> mappings = new Dictionary<string, Tuple<DateTime, LookupCandidate>>();
+        private readonly LookupCache<LookupCandidate> mappings = new LookupCache<LookupCandidate>(TimeSpan.FromSeconds(60));
         internal LookupVerifier() { Transport = Http; }
-        internal void ClearCache() { lock (mappings) mappings.Clear(); }
+        internal void ClearCache() { mappings.Clear(); }
         internal LookupHttpReply Get(string url, CancellationToken token)
         {
             var seen = new HashSet<string>();
@@ -203,22 +216,34 @@ internal static partial class LiveHub
         }
         internal LookupCandidate VerifyFresh(LookupCandidate input, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
+            // A single room can have several keys before and after enrichment.
+            // Invalidate those aliases even if this check reports a mismatch.
+            mappings.Clear();
             var fresh = LookupData.Copy(input);
             // A Douyin session identifies one broadcast, while sec_uid identifies the account.
             // An explicit refresh must rediscover the current session and bypass prior mappings.
             if (fresh.platform == "douyin") fresh.session_room_id = null;
+            // Resolve the original alias again, keeping the previously verified
+            // owner so a reassigned link cannot silently switch accounts.
+            if (LookupUrls.DirectAlias(fresh) != null) fresh.room_id = fresh.room_url = null;
             return VerifyCore(fresh, token, true);
         }
         private LookupCandidate VerifyCore(LookupCandidate input, CancellationToken token, bool refresh)
         {
             var result = LookupData.Copy(input); result.verification = "unverified"; result.user_confirmed = false;
             result.account_verified = false; result.live_status = "unknown"; result.resolution_path = null; result.failure_code = null;
-            string key = result.platform + ":" + (result.sec_uid ?? result.account_id) + ":" + result.room_id + ":" + result.session_room_id + ":" + result.direct_input + ":" + RoomEvidence(result)
-                + ":" + result.profile_url + ":" + result.account_handle + ":" + HuyaAliasEvidence(result);
-            Tuple<DateTime, LookupCandidate> known;
-            lock (mappings) if (!refresh && mappings.TryGetValue(key, out known) && (DateTime.UtcNow - known.Item1).TotalSeconds < 60)
+            token.ThrowIfCancellationRequested();
+            bool valid = LookupUrls.Candidate(result);
+            string key = valid ? new JavaScriptSerializer().Serialize(new object[] {
+                result.platform, result.sec_uid, result.account_id, result.room_id, result.session_room_id,
+                result.direct_input, result.room_url, result.profile_url, result.account_handle,
+                RoomEvidence(result), HuyaAliasEvidence(result), LookupUrls.DirectAlias(result) }) : null;
+            LookupCache<LookupCandidate>.Slot slot = null;
+            LookupCandidate known = valid ? mappings.Begin(key, refresh, out slot) : null;
+            if (known != null)
             {
-                LookupCandidate cached = LookupData.Copy(known.Item2);
+                LookupCandidate cached = LookupData.Copy(known);
                 foreach (LookupSource source in result.sources) if (!cached.sources.Exists(delegate(LookupSource s) { return s.url == source.url; })) cached.sources.Add(source);
                 cached.relevance = result.relevance; cached.relevance_note = result.relevance_note; cached.relevance_sources = result.relevance_sources;
                 cached.match_reasons = result.match_reasons; cached.lookup_terms = result.lookup_terms; cached.platform_update = result.platform_update; cached.update_sources = result.update_sources;
@@ -229,7 +254,7 @@ internal static partial class LiveHub
                 deadline.CancelAfter(5000);
                 try
                 {
-                    if (!LookupUrls.Candidate(result)) throw new LookupFailure("url", "候选链接或编号不合法。");
+                    if (!valid) throw new LookupFailure("url", "候选链接或编号不合法。");
                     if (result.room_id == null && result.account_id != null && (result.platform == "huya" || result.platform == "douyu") && result.profile_url == null)
                         ResolveAccountRoom(result, deadline.Token);
                     if (result.platform == "bili") Bili(result, deadline.Token);
@@ -237,10 +262,10 @@ internal static partial class LiveHub
                     else if (result.platform == "douyu") Douyu(result, deadline.Token);
                     else Douyin(result, deadline.Token);
                     deadline.Token.ThrowIfCancellationRequested();
-                    if (!LookupData.Digits(result.room_id)) throw new LookupFailure("no-room", "平台未提供可用数字房间号。");
+                    if (!LookupData.Digits(result.room_id) || result.room_id.Trim('0').Length == 0) throw new LookupFailure("no-room", "平台未提供可用数字房间号。");
                     result.room_url = Platforms.Get(result.platform).BaseUrl + result.room_id;
                     result.account_verified = true; result.verification = "verified"; result.verified_at = DateTime.UtcNow.ToString("o"); result.verification_note = "平台已核对账号与数字房间归属；请确认这是要找的主播。";
-                    lock (mappings) { if (mappings.Count >= 64) mappings.Clear(); mappings[key] = Tuple.Create(DateTime.UtcNow, LookupData.Copy(result)); }
+                    mappings.Complete(key, slot, LookupData.Copy(result));
                 }
                 catch (OperationCanceledException)
                 {
@@ -271,7 +296,7 @@ internal static partial class LiveHub
         }
         private static void Owner(LookupCandidate candidate, string actual)
         {
-            if (!LookupData.Digits(actual)) throw new LookupFailure("blocked", "平台没有返回稳定账号标识，无法核验房间归属。");
+            if (!LookupData.Digits(actual) || actual.Trim('0').Length == 0) throw new LookupFailure("blocked", "平台没有返回稳定账号标识，无法核验房间归属。");
             if (candidate.account_id != null && candidate.account_id != actual) throw new LookupFailure("mismatch", "房间所属账号与所选候选不同，不能加入收藏。");
             if (!candidate.direct_input && candidate.account_id == null && candidate.sec_uid == null && !RoomEvidence(candidate))
                 throw new LookupFailure("blocked", "候选缺少可关联的稳定账号标识，不能仅凭昵称或房间号确认归属。");
@@ -351,7 +376,7 @@ internal static partial class LiveHub
         }
         private void Huya(LookupCandidate candidate, CancellationToken token)
         {
-            bool alias = !LookupData.Digits(candidate.room_id) && HuyaAliasEvidence(candidate);
+            bool alias = !LookupData.Digits(candidate.room_id) && (HuyaAliasEvidence(candidate) || LookupUrls.DirectAlias(candidate) != null);
             if (!LookupData.Digits(candidate.room_id) && !alias) throw new LookupFailure("no-room", "虎牙候选没有可核验的数字房间号或有来源的官方别名链接。");
             string html = Get(alias ? candidate.profile_url : "https://www.huya.com/" + candidate.room_id, token).Body;
             var profile = Assigned(html, "TT_PROFILE_INFO"); var room = Assigned(html, "TT_ROOM_DATA");
@@ -373,11 +398,16 @@ internal static partial class LiveHub
         }
         private void Douyu(LookupCandidate candidate, CancellationToken token)
         {
-            if (!LookupData.Digits(candidate.room_id)) throw new LookupFailure("no-room", "斗鱼候选没有可核验的数字房间号。");
-            var root = LookupData.Json(Get("https://www.douyu.com/betard/" + candidate.room_id, token).Body); var room = LookupData.Obj(root, "room");
+            string alias = candidate.room_id == null ? LookupUrls.DirectAlias(candidate) : null;
+            if (alias == null && !LookupData.Digits(candidate.room_id)) throw new LookupFailure("no-room", "斗鱼候选没有可核验的数字房间号。");
+            var root = LookupData.Json(Get("https://www.douyu.com/betard/" + (alias ?? candidate.room_id), token).Body);
+            if (root == null || (root.ContainsKey("error") && LookupData.Text(root, "error") != "0"))
+                throw new LookupFailure("blocked", "斗鱼未确认房间归属。");
+            var room = LookupData.Obj(root, "room");
             string roomId = LookupData.Text(room, "room_id");
-            if (roomId == null) throw new LookupFailure("blocked", "斗鱼没有返回账号与房间关联信息。");
-            if (roomId != candidate.room_id) throw new LookupFailure("mismatch", "斗鱼返回了不同房间。");
+            if (!LookupData.Digits(roomId) || roomId.Trim('0').Length == 0) throw new LookupFailure("blocked", "斗鱼没有返回账号与房间关联信息。");
+            if (alias != null) candidate.room_id = roomId;
+            else if (roomId != candidate.room_id) throw new LookupFailure("mismatch", "斗鱼返回了不同房间。");
             Owner(candidate, LookupData.Text(room, "owner_uid")); candidate.display_name = LookupData.Text(room, "owner_name") ?? candidate.display_name; Metadata(candidate, room);
             int live, loop;
             int.TryParse(LookupData.Text(room, "videoLoop"), out loop);

@@ -7,6 +7,23 @@ using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
+    // Match the login check and danmaku client. A structured mirror can
+    // outlive a replaced or removed Netscape file and belong to another user.
+    private static List<CookieRecord> BiliPlaybackCookies(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                string text = PlatformCredentialStorage.ReadText(path);
+                if (text.Length <= 2 * 1024 * 1024)
+                    return CredentialCookies.FilterByPlatform(CredentialCookies.ParseNetscape(text), "bili");
+            }
+        }
+        catch (Exception error) { System.Diagnostics.Debug.WriteLine(error.GetType().Name); }
+        return new List<CookieRecord>();
+    }
+
     // Bilibili's room_init and getRoomPlayInfo endpoints, also used by jubo-live-rust.
     private static Dictionary<string, object> BiliPlaybackJson(string endpoint, List<CookieRecord> cookies)
     {
@@ -104,21 +121,34 @@ internal static partial class LiveHub
         return candidates.Count == 0 ? null : candidates[0].Url;
     }
 
-    internal static List<BiliStreamCandidate> TryBiliPlaybackCandidates(string room, string quality, string cookieFile, bool flvOnly = false)
+    // getRoomPlayInfo 已经包含所有传输格式。仅在允许直连的启动阶段回退，
+    // 中转重连仍只接收 FLV，不能把分片播放列表交给 FLV 解析器。
+    private static List<BiliStreamCandidate> BiliPlaybackRoutes(Dictionary<string, object> play, bool flvOnly,
+        int qn, bool allowHlsFallback)
+    {
+        var candidates = BiliCandidatesForQuality(play, flvOnly, qn);
+        if (flvOnly && allowHlsFallback && candidates.Count == 0)
+            return BiliCandidatesForQuality(play, false, qn);
+        return candidates;
+    }
+
+    internal static List<BiliStreamCandidate> TryBiliPlaybackCandidates(string room, string quality, string cookieFile,
+        bool flvOnly = false, bool allowHlsFallback = false)
     {
         var unavailable = new List<BiliStreamCandidate>();
         if (!Regex.IsMatch(room ?? "", @"\A[0-9]{1,20}\z")) return unavailable;
         try
         {
-            var cookies = CredentialCookies.FilterByPlatform(CredentialCookies.Load(cookieFile), "bili");
+            var cookies = BiliPlaybackCookies(cookieFile);
             var init = BiliPlaybackJson("room/v1/Room/room_init?id=" + room, cookies);
             var data = NestedDict(init, "data");
             string canonical = Field(data, "room_id"), state = Field(data, "live_status");
             if (Field(init, "code") != "0" || (state != "1" && state != "2") || !Regex.IsMatch(canonical ?? "", @"\A[0-9]{1,20}\z")) return unavailable;
             int qn = quality == "smooth" ? 250 : quality == "high" ? 400 : 10000;
-            List<BiliStreamCandidate> candidates = BiliCandidatesForQuality(
+            List<BiliStreamCandidate> candidates = BiliPlaybackRoutes(
                 BiliPlaybackJson("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + canonical
-                + "&protocol=0,1&format=0,1,2&codec=0,1&platform=web&ptype=8&qn=" + qn, cookies), flvOnly, qn);
+                + "&protocol=0,1&format=0,1,2&codec=0,1&platform=web&ptype=8&qn=" + qn, cookies),
+                flvOnly, qn, allowHlsFallback);
             foreach (var candidate in candidates) candidate.CanonicalRoom = canonical;
             return candidates;
         }

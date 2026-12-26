@@ -306,12 +306,21 @@ internal static class CredentialCookies
     /// <summary>读结构化旁文件；没有 / 坏了就返回空列表（调用方不发送 cookie）。</summary>
     internal static List<CookieRecord> Load(string cookieFilePath)
     {
-        var records = new List<CookieRecord>();
         string path = SidecarPath(cookieFilePath);
-        if (path == null || !File.Exists(path)) return records;
+        if (path == null || !File.Exists(path)) return new List<CookieRecord>();
+        try { return ParseStored(PlatformCredentialStorage.ReadText(path)); }
+        catch (Exception ex)
+        {
+            Diagnostics.Report("cookie-sidecar-load", ex);
+            return new List<CookieRecord>();
+        }
+    }
+
+    internal static List<CookieRecord> ParseStored(string json)
+    {
+        var records = new List<CookieRecord>();
         try
         {
-            string json = PlatformCredentialStorage.ReadText(path);
             var serializer = new JavaScriptSerializer();
             serializer.MaxJsonLength = 8 * 1024 * 1024;
             var root = serializer.Deserialize<Dictionary<string, object>>(json);

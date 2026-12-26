@@ -694,6 +694,8 @@ internal static partial class HardeningTests
                 string executable = (string)Call("PlayerProcessExecutable", process);
                 Check(string.Equals(Path.GetFullPath(self), executable, StringComparison.OrdinalIgnoreCase),
                     "会话停止：记录本程序拉起的可执行文件");
+                Check(string.Equals((string)Call("PlayerProcessImagePath", process), executable, StringComparison.OrdinalIgnoreCase),
+                    "会话停止：刚启动时即可从进程句柄核实路径");
                 Type sessionType = hub.GetNestedType("PlaybackSession", BindingFlags.NonPublic);
                 if (sessionType == null) throw new Exception("找不到会话类型 PlaybackSession");
                 object session = Activator.CreateInstance(sessionType, true);
@@ -719,9 +721,13 @@ internal static partial class HardeningTests
                 Check(!process.HasExited, "会话停止：PID 不匹配时进程仍存活");
                 sessionType.GetField("PlayerProcessId").SetValue(session, process.Id);
                 sessionType.GetField("PlayerStartedUtc").SetValue(session, process.StartTime.ToUniversalTime());
-                Check((bool)Call("StopOwnedPlayback", new object[] { session, null }),
-                    "会话停止：身份匹配时关闭本程序自有进程");
+                object[] stop = { session, null };
+                Check((bool)Call("StopOwnedPlayback", stop),
+                    "会话停止：身份匹配时关闭本程序自有进程" + (stop[1] == null ? "" : "，" + stop[1]));
                 Check(process.WaitForExit(5000), "会话停止：目标进程已退出");
+                sessionType.GetField("Ended").SetValue(session, false);
+                Check((bool)Call("StopOwnedPlayback", stop) && (bool)LookupGet(session, "Ended"),
+                    "会话停止：进程已提前退出时直接确认结束");
             }
             finally
             {

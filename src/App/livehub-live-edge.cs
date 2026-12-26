@@ -22,12 +22,13 @@ internal static partial class LiveHub
 
     private static bool CanJumpLive(PlaybackSession session)
     {
-        return session != null && !session.Ended && session.Player == "mpv" && session.Target != null
+        return session != null && !session.Ended && session.Player == "mpv" && !PlaybackDetached(session) && session.Target != null
             && session.Target.Relayed && !string.IsNullOrEmpty(session.Target.SessionId);
     }
 
     private static string RequestLiveJump(PlaybackSession session)
     {
+        if (PlaybackDetached(session, true)) return "mpv 已切换媒体，无法追到原直播。";
         if (!CanJumpLive(session)) return "请选择正在播放的 mpv 中转直播。";
         var current = ReadHealthSample(session);
         if (current == null || current.Generation <= 0 || current.Mode != "running")

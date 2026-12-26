@@ -6,11 +6,13 @@ local source = "https://live.bilibili.com/1"
 local properties = {path=source}
 local hooks, events = {}, {}
 local resolution, backup_calls = "native", 0
+local late_callback
 local candidates = {
     {Url="https://first.invalid/synthetic", Quality=400},
     {Url="https://second.invalid/synthetic", Quality=400},
     {Url="https://third.invalid/synthetic", Quality=250}
 }
+local fresh = {Url="https://fresh.invalid/synthetic",Quality=400}
 local fake = {
     add_hook=function(name, _, callback) hooks[name]=callback end,
     register_event=function(name, callback) events[name]=callback end,
@@ -20,7 +22,14 @@ local fake = {
     command_native_async=function(command, callback)
         local mode=command.args[2]
         local rows
-        if mode=="--bili-native-candidates" then rows=resolution=="native" and candidates or {}
+        if mode=="--bili-native-candidates" then
+            if resolution=="dispatch-failed" then
+                late_callback=callback
+                return nil,"synthetic launch failure"
+            end
+            if resolution=="short" then rows={fresh}
+            elseif resolution=="mixed" then rows={{Url="invalid"},fresh}
+            else rows=resolution=="native" and candidates or {} end
         else
             assert(mode=="--bili-backup-candidate")
             backup_calls=backup_calls+1
@@ -56,6 +65,20 @@ local ok, err = pcall(function()
     resolution="failed"
     hook("on_load")
     assert(properties["stream-open-filename"]=="https://backup.invalid/synthetic" and backup_calls==2, "resolver failure uses backup")
+    resolution="native";hook("on_load");hook("on_load_fail")
+    events["end-file"]({reason="error"})
+    resolution="short";hook("on_load")
+    assert(properties["stream-open-filename"]==fresh.Url and backup_calls==2,
+        "a shorter refreshed list must still try its first signed address")
+    properties["stream-open-filename"]=nil
+    resolution="mixed";hook("on_load")
+    assert(properties["stream-open-filename"]==fresh.Url and backup_calls==2,
+        "skip a malformed entry without dropping an available route")
+    resolution="dispatch-failed";hook("on_load")
+    assert(backup_calls==3,"a failed native dispatch must resume the hook through the fallback")
+    late_callback(true,{status=0,stdout=utils.format_json({fresh})})
+    assert(properties["stream-open-filename"]=="https://backup.invalid/synthetic" and backup_calls==3,
+        "a late completion may not replace the fallback or continue the hook twice")
 end)
 mp, os.getenv=original_mp, original_getenv
 if not ok then real.msg.error(tostring(err)) end

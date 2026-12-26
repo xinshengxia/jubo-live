@@ -23,6 +23,7 @@ internal static partial class LiveHub
     {
         private readonly object gate = new object();
         private long video, bytes, videoAt = -1, sentAt = -1, pendingAt = -1, last, longest, timeouts;
+        private bool pendingVideo;
         private string state = "connecting";
         internal bool Confirmed;
         internal long Id;
@@ -34,6 +35,7 @@ internal static partial class LiveHub
             lock (gate)
             {
                 pendingAt = now;
+                pendingVideo = hasVideo;
                 if (hasVideo) { video++; videoAt = now; }
             }
         }
@@ -53,7 +55,8 @@ internal static partial class LiveHub
                 }
                 sentAt = now;
                 bytes += length;
-                if (video != 0) state = "streaming";
+                // 重连后元数据先到，上一段视频的累计计数不能证明画面已恢复。
+                if (pendingVideo) state = "streaming";
             }
         }
 
@@ -153,6 +156,9 @@ internal static partial class LiveHub
         private int revision;
         private SafeWaitHandle player;
         private bool watchUnavailable;
+        private readonly string statePath;
+        private int watchedPid;
+        private long nextMediaCheck;
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, int pid);
@@ -167,6 +173,8 @@ internal static partial class LiveHub
         internal RelayChannel(string sessionId)
         {
             if (string.IsNullOrEmpty(sessionId)) return;
+            if (!string.IsNullOrEmpty(RuntimeDir))
+                statePath = SessionRoomStatePath(new Target { SessionId = sessionId });
             try
             {
                 mapping = MemoryMappedFile.CreateNew(Name(sessionId), TotalCapacity);
@@ -228,10 +236,17 @@ internal static partial class LiveHub
                 }
                 if (created != expected) { candidate.Dispose(); return true; }
                 player = candidate;
+                watchedPid = pid;
             }
             uint state = WaitForSingleObject(player, 0);
             if (state == 0) return true;
-            if (state == 258) return false; // WAIT_TIMEOUT
+            if (state == 258) // WAIT_TIMEOUT: a live window may have switched files.
+            {
+                long now = PlaybackMs();
+                if (now < nextMediaCheck) return false;
+                nextMediaCheck = now + 1000;
+                return MpvDetached(statePath, watchedPid);
+            }
             player.Dispose();
             player = null;
             watchUnavailable = true;

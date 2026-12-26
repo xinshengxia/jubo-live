@@ -205,16 +205,15 @@ internal static partial class LiveHub
             accountsTitle.TextAlign = ContentAlignment.MiddleLeft;
             accountsTitle.Margin = new Padding(0, 0, DpiLayout.S(owner, 8), 0);
             toolbar.Controls.Add(accountsTitle);
-            toolbar.Controls.Add(Button("检测全部平台", "workbenchCheckAllCookies", delegate
-            {
-                foreach (string platform in LoginHealth.Platforms) LoginHealth.RequestCheck(platform, true);
-            }));
+            ModernButton checkAll = Button("检测全部平台", "workbenchCheckAllCookies", null);
+            toolbar.Controls.Add(checkAll);
             Add(body, toolbar);
             Dictionary<string, ModernLabel> summaries = new Dictionary<string, ModernLabel>();
             Dictionary<string, ModernLabel> reasons = new Dictionary<string, ModernLabel>();
             Dictionary<string, AButton> checks = new Dictionary<string, AButton>();
             Action refresh = delegate
             {
+                bool canCheck = false;
                 foreach (string p in LoginHealth.Platforms)
                 {
                     LoginHealth.Result result = LoginHealth.Get(p);
@@ -222,8 +221,15 @@ internal static partial class LiveHub
                         + "\r\n最近检测：" + LoginHealth.TimeText(result.CheckedUtc);
                     summaries[p].ForeColor = LoginHealth.ColorFor(result);
                     reasons[p].Text = result.Reason ?? "";
-                    checks[p].Enabled = result.State != "checking";
+                    LoginHealth.ShowCheckState(checks[p], result, "检测 Cookie");
+                    canCheck |= checks[p].Enabled;
                 }
+                checkAll.Enabled = canCheck;
+            };
+            checkAll.Click += delegate
+            {
+                foreach (string platform in LoginHealth.Platforms) LoginHealth.RequestCheck(platform, true);
+                refresh();
             };
             TableLayoutPanel grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -329,10 +335,16 @@ internal static partial class LiveHub
                 Form dialog = Dialog(PlatformName(platform) + " · Cookie 登录状态", 620, 340);
                 TableLayoutPanel stack = Stack(); stack.Dock = DockStyle.Fill; dialog.Controls.Add(stack);
                 ModernLabel text = Label("", false); text.Name = "workbenchCookieDetails";
-                Action refresh = delegate { text.Text = LoginHealth.Details(platform); };
+                ModernButton check = Button("检测 Cookie", "checkCookie", null);
+                Action refresh = delegate {
+                    LoginHealth.Result result = LoginHealth.Get(platform);
+                    text.Text = LoginHealth.Describe(platform, result);
+                    LoginHealth.ShowCheckState(check, result, "检测 Cookie");
+                };
                 Add(stack, text);
                 FlowLayoutPanel actions = Flow();
-                actions.Controls.Add(Button("检测 Cookie", "checkCookie", delegate { LoginHealth.RequestCheck(platform, true); refresh(); }));
+                check.Click += delegate { LoginHealth.RequestCheck(platform, true); refresh(); };
+                actions.Controls.Add(check);
                 actions.Controls.Add(Button("重新登录", "loginAgain", delegate {
                     if (Login(dialog, platform)) dialog.Close();
                     else refresh();

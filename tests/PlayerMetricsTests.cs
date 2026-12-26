@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 
 internal static partial class HardeningTests
 {
@@ -19,10 +21,53 @@ internal static partial class HardeningTests
             File.WriteAllText(path + ".playback0", "v2 42 3 retrying 1 400\n");
             Check((string)Call("ReadPlaybackPhase", args) == "retrying" && (bool)args[2],
                 "退出前快速切入重试仍保留起播确认");
+            File.WriteAllText(path + ".playback1", "v2 42 4 detached 1 400\n");
+            Check((string)Call("ReadPlaybackPhase", args) == "detached" && (bool)args[2] && (int)args[3] == 400,
+                "切换媒体保留本场已确认状态和清晰度");
+            File.WriteAllText(path + ".playback0", "v2 42 5 detached 0 0\n");
+            Check((string)Call("ReadPlaybackPhase", args) == "detached" && !(bool)args[2],
+                "首帧前切换媒体不能确认原直播起播");
+            Check((bool)Call("MpvDetached", path, 42) && !(bool)Call("MpvDetached", path, 43)
+                && !(bool)Call("MpvDetached", path + "-other", 42) && !(bool)Call("MpvDetached", null, 42),
+                "仅当播放器与会话同时匹配才停止原直播的附属进程");
             args[1] = 43;
             Check(Call("ReadPlaybackPhase", args) == null && !(bool)args[2], "拒绝其他播放器身份的播放确认");
         }
         finally { Directory.Delete(directory, true); }
+        TestCancelPendingPlayer();
+    }
+
+    private static void TestCancelPendingPlayer()
+    {
+        string directory = ReviewDirectory();
+        FieldInfo runtime = hub.GetField("RuntimeDir", Flags);
+        object previous = runtime.GetValue(null);
+        try
+        {
+            runtime.SetValue(null, directory);
+            object target = Call("Parse", "douyu:100", "bili");
+            LookupSet(target, "SessionId", Guid.NewGuid().ToString("N"));
+            var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--hang")
+                { UseShellExecute = false, CreateNoWindow = true };
+            using (Process child = Process.Start(start))
+            {
+                if (child == null) throw new Exception("合成进程未启动");
+                try
+                {
+                    string path = (string)Call("SessionRoomStatePath", target);
+                    File.WriteAllText(path + ".playback0", "v2 " + child.Id + " 2 detached 0 0\n");
+                    using (Process pending = Process.GetProcessById(child.Id))
+                        Call("CancelPendingPlayer", target, "mpv", pending);
+                    Check(!child.WaitForExit(150), "启动回调晚到时，取消不能终止已切换媒体的进程");
+                    LookupSet(target, "SessionId", Guid.NewGuid().ToString("N"));
+                    using (Process pending = Process.GetProcessById(child.Id))
+                        Call("CancelPendingPlayer", target, "mpv", pending);
+                    Check(child.WaitForExit(2000), "其他会话的切离标记不能阻止本次启动取消");
+                }
+                finally { if (!child.HasExited) child.Kill(); }
+            }
+        }
+        finally { runtime.SetValue(null, previous); Directory.Delete(directory, true); }
     }
 
     private static void TestPlayerMetrics()
@@ -41,6 +86,8 @@ internal static partial class HardeningTests
             File.WriteAllText(state + ".metrics1", "v1 101 42 20 99");
             Check(actual == (string)Call("ReadMpvMetrics", state, 42, 101L), "另一槽写入中仍可取完整样本");
             Check(((string)Call("ReadMpvMetrics", state, 42, 105L)).Contains("暂无"), "过期样本不冒充实时值");
+            File.WriteAllText(state + ".metrics1", "v3 101 42 - - - - waiting - detached 2\n");
+            Check((string)Call("ReadMpvMetrics", state, 42, 101L) == "mpv 已切换媒体", "切换后不再显示其他媒体计数");
         }
         finally { Directory.Delete(directory, true); }
     }

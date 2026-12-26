@@ -171,6 +171,7 @@ internal sealed class DanmakuOverlayForm : Form
     private readonly DanmakuConfig _config;
     private readonly string _configPath;
     private readonly int _targetPid;
+    internal string PlaybackStatePath;
     private readonly string _title;
     private readonly DanmakuRenderer _renderer;
     private DanmakuComposition _composition;
@@ -647,12 +648,8 @@ internal sealed class DanmakuOverlayForm : Form
             if (CanUseScInput() && GetCursorPos(out wheelPoint))
             {
                 ScreenToClient(Handle, ref wheelPoint);
-                if (_renderer.HitTestSc(wheelPoint.x, wheelPoint.y) != null)
-                {
-                    int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
-                    _renderer.ScrollSuperChats(delta);
-                    return;
-                }
+                int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+                if (_renderer.TryScrollScAt(wheelPoint.x, wheelPoint.y, delta)) return;
             }
         }
         else if (m.Msg == WmLButtonDown)
@@ -726,18 +723,16 @@ internal sealed class DanmakuOverlayForm : Form
     /// 那正是当初出豆腐块的场景（折行把 UTF-16 代理对劈开了）。
     private void ShowTestSuperChat()
     {
+        if (_userHidden || _renderer.EffectiveScMode == "off" || _renderer.EffectiveScMode == "badge") return;
         SuperChatItem item = new SuperChatItem();
-        item.Id = -1;                                   // 负数：不会和真实 SC 的 id 撞
         item.Price = 30;
         item.DurationSec = 120;                         // 给足时间慢慢看
         item.Message = "测试卡片：emoji 🎉🎊😀👍 会不会变成豆腐块？"
             + "这条故意写长一点，让折行正好卡在 emoji 中间，看看还会不会出现那个「口」。🎮🔥";
         item.UserName = "测试用户";
         item.UserLevel = 6;
-        item.ArrivedAt = DateTime.UtcNow;
-        item.ExpiresAt = DateTime.UtcNow.AddSeconds(120);
-        _renderer.AddSuperChat(item);   // 注意：测试卡不受 ScMode 影响，SC 关着也能看到
-        _renderer.ShowTransient("已插入测试 SC（含 emoji，2 分钟后消失）");
+        _renderer.ShowTransient(_renderer.TryShowScPreview(item)
+            ? "已插入测试 SC（含 emoji，2 分钟后消失）" : "当前 SC 已满，请稍后再试");
     }
 
     private static POINT MessagePoint(IntPtr lParam)
@@ -773,9 +768,8 @@ internal sealed class DanmakuOverlayForm : Form
     /// 弹幕速度：PgUp 更快 / PgDn 更慢（与字号 / 显示区域的热键同一套手感）
     private void StepSpeed(int direction)
     {
-        int index = NearestIndex(SpeedSteps, _config.SpeedPercent);
-        index = Math.Max(0, Math.Min(SpeedSteps.Length - 1, index + direction));
-        if (SpeedSteps[index] == _config.SpeedPercent) return;
+        int index = StepIndex(SpeedSteps, _config.SpeedPercent, direction);
+        if (index < 0) return;
         _config.SpeedPercent = SpeedSteps[index];
         _renderer.ApplyConfig();
         SaveConfig();
@@ -829,13 +823,19 @@ internal sealed class DanmakuOverlayForm : Form
 
     private void StepArea(int direction)
     {
-        int index = NearestIndex(AreaSteps, _config.DisplayAreaPercent);
-        index = Math.Max(0, Math.Min(AreaSteps.Length - 1, index + direction));
-        if (AreaSteps[index] == _config.DisplayAreaPercent) return;
+        int index = StepIndex(AreaSteps, _config.DisplayAreaPercent, direction);
+        if (index < 0) return;
         _config.DisplayAreaPercent = AreaSteps[index];
         _renderer.ApplyConfig();
         SaveConfig();
         ShowShortcutFeedback("弹幕显示区域：" + AreaLabels[index]);
+    }
+
+    // 预设从小到大排列。导入的自定义值可能在两个档位之间，甚至超出所有预设。
+    private static int StepIndex(int[] values, int value, int direction)
+    {
+        return direction > 0 ? Array.FindIndex(values, step => step > value)
+            : Array.FindLastIndex(values, step => step < value);
     }
 
     private static int NearestIndex(int[] values, int value)
@@ -848,6 +848,16 @@ internal sealed class DanmakuOverlayForm : Form
             if (distance < bestDistance) { bestDistance = distance; best = i; }
         }
         return best;
+    }
+
+    // 仅会话专属文件里当前播放器自己的切源信号可以提前结束本层。
+    internal static bool PlaybackDetached(string statePath, int pid)
+    {
+        if (pid <= 0 || string.IsNullOrEmpty(statePath)
+            || (!File.Exists(statePath + ".playback0") && !File.Exists(statePath + ".playback1"))) return false;
+        bool played;
+        int quality;
+        return LiveHub.ReadPlaybackPhase(statePath, pid, out played, out quality) == "detached";
     }
 
     // ------------------------------------------------------------------ 每帧
@@ -875,6 +885,13 @@ internal sealed class DanmakuOverlayForm : Form
         if (_targetProcessMissing || unchecked(tick - _lastProcessCheck) >= 1000 || _lastProcessCheck == 0)
         {
             _lastProcessCheck = tick;
+            if (PlaybackDetached(PlaybackStatePath, _targetPid))
+            {
+                HideOverlay();
+                DanmakuHost.Log("播放器已切换媒体，结束原直播弹幕会话");
+                Close();
+                return;
+            }
             if (_targetProcessMissing) _targetProcessAlive = false;
             else
             {
@@ -1672,11 +1689,20 @@ internal sealed class DanmakuOverlayForm : Form
         _renderer.ApplyConfig();
     }
 
+    private bool TrySaveMergedConfig()
+    {
+        // 保存会合并另一窗口刚写入的设置。保留旧值直到应用合并结果，才能识别被明确修改的快捷键覆盖项。
+        DanmakuConfig merged = _config.Clone();
+        if (!merged.Save(_configPath)) return false;
+        ApplyReloadedConfig(merged);
+        return true;
+    }
+
     private void SaveConfig()
     {
         try
         {
-            if (!_config.Save(_configPath))
+            if (!TrySaveMergedConfig())
             {
                 Diagnostics.Report("覆盖层配置保存", null);
                 _renderer.ShowTransient("弹幕设置保存失败，本次更改尚未保存");
@@ -1784,14 +1810,14 @@ internal sealed class DanmakuOverlayForm : Form
 
     private static string AreaLabelOf(int percent)
     {
-        int index = NearestIndex(AreaSteps, percent);
-        return AreaLabels[index];
+        int index = Array.IndexOf(AreaSteps, percent);
+        return index < 0 ? percent + "%" : AreaLabels[index];
     }
 
     private static string SpeedLabelOf(int percent)
     {
-        int index = NearestIndex(SpeedSteps, percent);
-        return SpeedLabels[index];
+        int index = Array.IndexOf(SpeedSteps, percent);
+        return index < 0 ? percent + "%" : SpeedLabels[index];
     }
 
     private static string DensityLabelOf(int max)
@@ -1893,6 +1919,11 @@ internal sealed class DanmakuOverlayForm : Form
         menu.Items.Add(sc);
         ToolStripMenuItem testSc = new ToolStripMenuItem("显示测试 SC（验 emoji 有没有豆腐块）",
             null, delegate { ShowTestSuperChat(); });
+        if (_userHidden || _renderer.EffectiveScMode == "off" || _renderer.EffectiveScMode == "badge")
+        {
+            testSc.Enabled = false;
+            testSc.Text = _userHidden ? "测试 SC（请先显示覆盖层）" : "测试 SC（请先切换至完整或折叠卡片）";
+        }
         menu.Items.Add(testSc);
         menu.Items.Add(new ToolStripSeparator());
 
@@ -2204,7 +2235,12 @@ internal static class DanmakuHost
             return 0;
         }
 
-        if (Regex.IsMatch(sessionId ?? "", "^[a-f0-9]{32}$")) LogSessionFile = "danmaku-" + sessionId + ".log";
+        if (Regex.IsMatch(sessionId ?? "", @"\A[a-f0-9]{32}\z"))
+        {
+            LogSessionFile = "danmaku-" + sessionId + ".log";
+            if (!string.IsNullOrEmpty(LiveHub.RuntimeDir))
+                form.PlaybackStatePath = Path.Combine(LiveHub.RuntimeDir, "session-" + sessionId + ".state.txt");
+        }
         IDanmakuClient client = DanmakuClientFactory.Create(platform, room);
         PlatformHealth.SetRoom(platform, room);
         client.DanmakuReceived += delegate (DanmakuItem item) { PlatformHealth.Record(platform, "danmaku", "ready"); form.PostDanmaku(item); };

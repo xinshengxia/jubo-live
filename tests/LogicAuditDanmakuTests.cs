@@ -9,6 +9,7 @@ internal static partial class HardeningTests
 {
     private static void RegisterLogicAuditDanmakuCases()
     {
+        RegisterDanmakuLiveRegressionCases();
         TestRunner.Add("弹幕-逻辑回归", "F10 隐藏期间保留有效 SC 并补查漏收", TestScResume);
         TestRunner.Add("弹幕-逻辑回归", "SC 重连与 F10 补查沿用相同的截止时间和时长倍率", TestScDeadline);
         TestRunner.Add("弹幕-逻辑回归", "斗鱼高能弹幕缺少昵称仍正常显示且时长有上限", TestDouyuScFallback);

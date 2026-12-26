@@ -330,6 +330,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     private readonly List<ItemLayout> layouts = new List<ItemLayout>();
     private bool cards = true, arranging;
     private int selectedIndex = -1, columns = 1, hoverItem = -1, hoverAction, pressedItem = -1, pressedAction;
+    private string doubleClickRoom;
     private Font boldFont, smallFont;
     private string fontKey;
     internal readonly LiveHub.LookupAvatarCache Avatars = new LiveHub.LookupAvatarCache();
@@ -377,10 +378,15 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     {
         if (!Visible || layouts.Count == 0) yield break;
         int top = -AutoScrollPosition.Y, bottom = top + ClientSize.Height;
-        int rowStride = layouts[0].Bounds.Height + Px(12);
-        int first = Math.Max(0, (top - layouts[0].Bounds.Y) / Math.Max(1, rowStride)) * columns;
-        for (int i = first; i < layouts.Count && layouts[i].Bounds.Top < bottom; i++)
+        for (int i = FirstVisibleIndex(top); i < layouts.Count && layouts[i].Bounds.Top < bottom; i++)
             if (layouts[i].Bounds.Bottom > top) yield return RoomKey(i);
+    }
+
+    private int FirstVisibleIndex(int top)
+    {
+        if (layouts.Count == 0) return 0;
+        int rowStride = layouts[0].Bounds.Height + Px(12);
+        return Math.Max(0, (top - layouts[0].Bounds.Y) / Math.Max(1, rowStride)) * columns;
     }
 
     /// <summary>Height a single row of room cards needs, including the 2px inset.</summary>
@@ -398,13 +404,11 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         if (!geometryChanged) for (int i = 0; i < items.Count; i++)
             if (values[i] == null || items[i].Key != values[i].Key) { geometryChanged = true; break; }
         if (ReferenceEquals(values, items)) return;
-        bool preload = geometryChanged;
         if (!geometryChanged)
             for (int i = 0; i < items.Count; i++)
             {
                 WorkbenchRoomItem before = items[i], after = values[i];
                 bool avatar = before.AvatarUrl != after.AvatarUrl || !ReferenceEquals(before.AvatarPng, after.AvatarPng);
-                preload |= avatar;
                 if (avatar || before.Name != after.Name || before.Meta != after.Meta || before.State != after.State
                     || before.StateHint != after.StateHint || before.Live != after.Live || before.Accent != after.Accent)
                     InvalidateRoom(i);
@@ -423,15 +427,6 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             ArrangeItems();
         }
         RefreshStateTip();
-        // Seed once per URL; rebuilding the card list must not decode and replace
-        // every avatar bitmap again (that churn repaints the whole grid).
-        if (preload)
-        {
-            foreach (WorkbenchRoomItem item in items)
-                if (item.AvatarPng != null && item.AvatarUrl != null && !Avatars.Contains(item.AvatarUrl))
-                    Avatars.Put(item.AvatarUrl, item.AvatarPng);
-            PreloadAvatars();
-        }
         UpdateAccessibleDescription();
         if (geometryChanged && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.Reorder, -1);
     }
@@ -467,21 +462,10 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         if (png != null && !ReferenceEquals(item.AvatarPng, png))
         {
             item.AvatarPng = png;
-            if (item.AvatarUrl != null && !Avatars.Contains(item.AvatarUrl)) Avatars.Put(item.AvatarUrl, png);
             changed = true;
         }
         if (!changed) return;
-        PreloadAvatars();
         InvalidateRoom(index);
-    }
-
-    private void PreloadAvatars()
-    {
-        if (!Application.MessageLoop || !IsHandleCreated) return;
-        var candidates = new List<LiveHub.LookupCandidate>();
-        foreach (WorkbenchRoomItem item in items)
-            if (!string.IsNullOrEmpty(item.AvatarUrl)) candidates.Add(new LiveHub.LookupCandidate { avatar_url = item.AvatarUrl });
-        Avatars.Preload(candidates, this, System.Threading.CancellationToken.None);
     }
 
     public void OnDpiScaled(float scale)
@@ -502,7 +486,13 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     protected override void OnClientSizeChanged(EventArgs e) { base.OnClientSizeChanged(e); ArrangeItems(); }
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); ReleaseFonts(); Invalidate(); }
     protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); ArrangeItems(); }
-    protected override void OnScroll(ScrollEventArgs se) { base.OnScroll(se); hoverItem = pressedItem = -1; Invalidate(); }
+    protected override void OnScroll(ScrollEventArgs se) { base.OnScroll(se); ResetRoomPointer(); }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        Point before = AutoScrollPosition;
+        base.OnMouseWheel(e);
+        if (before != AutoScrollPosition) ResetRoomPointer();
+    }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); pressedItem = -1; Invalidate(); }
     protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
@@ -606,10 +596,11 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             return;
         }
-        for (int index = 0; index < layouts.Count && index < items.Count; index++)
+        for (int index = FirstVisibleIndex(e.ClipRectangle.Top - scroll.Y); index < layouts.Count && index < items.Count; index++)
         {
             ItemLayout layout = layouts[index];
             Rectangle box = layout.Bounds; box.Offset(scroll);
+            if (box.Top >= e.ClipRectangle.Bottom) break;
             if (!box.IntersectsWith(e.ClipRectangle)) continue;
             DrawItem(g, index, layout, box, scroll);
         }
@@ -702,6 +693,9 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             try
             {
                 g.SetClip(clip, CombineMode.Intersect);
+                // Decode only visible thumbnails. The room service already handles downloads.
+                if (item.AvatarPng != null && item.AvatarUrl != null && !Avatars.Contains(item.AvatarUrl))
+                    Avatars.Put(item.AvatarUrl, item.AvatarPng);
                 if (!Avatars.Draw(g, item.AvatarUrl, avatar))
                 {
                     using (SolidBrush fill = new SolidBrush(ModernTheme.SelectionSoft)) g.FillEllipse(fill, avatar);
@@ -815,8 +809,9 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     {
         action = 0;
         Point content = new Point(point.X - AutoScrollPosition.X, point.Y - AutoScrollPosition.Y);
-        for (int i = 0; i < layouts.Count; i++) if (layouts[i].Bounds.Contains(content))
+        for (int i = FirstVisibleIndex(content.Y); i < layouts.Count && layouts[i].Bounds.Top <= content.Y; i++)
         {
+            if (!layouts[i].Bounds.Contains(content)) continue;
             if (layouts[i].Mpv.Contains(content)) action = 1;
             else if (layouts[i].PotPlayer.Contains(content)) action = 2;
             else if (layouts[i].Select.Contains(content)) action = 3;
@@ -833,10 +828,15 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         base.OnMouseMove(e);
     }
 
-    protected override void OnMouseLeave(EventArgs e)
+    private void ResetRoomPointer()
     {
-        hoverItem = pressedItem = -1; hoverAction = pressedAction = 0; RefreshStateTip(); Invalidate(); base.OnMouseLeave(e);
+        hoverItem = pressedItem = -1;
+        hoverAction = pressedAction = 0;
+        RefreshStateTip();
+        Invalidate();
     }
+
+    protected override void OnMouseLeave(EventArgs e) { ResetRoomPointer(); base.OnMouseLeave(e); }
 
     private void RefreshStateTip()
     {
@@ -850,8 +850,15 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         {
             Focus();
             int action, index = HitTest(e.Location, out action);
-            pressedItem = index; pressedAction = action;
-            if (index >= 0) SelectIndex(index, false);
+            // The list can reorder between clicks. Only the first press chooses a room or a button.
+            if (e.Clicks == 1)
+            {
+                doubleClickRoom = action == 0 ? RoomKey(index) : null;
+                pressedItem = index; pressedAction = action;
+                if (index >= 0 && index == selectedIndex && action == 0) RequestChoose(index);
+                else if (index >= 0) SelectIndex(index, false);
+            }
+            else { pressedItem = -1; pressedAction = 0; }
             Invalidate();
         }
         base.OnMouseDown(e);
@@ -882,7 +889,9 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         if (Enabled && e.Button == MouseButtons.Left)
         {
             int action, index = HitTest(e.Location, out action);
-            if (index >= 0 && action == 0) RequestOpen(index, "mpv");
+            if (doubleClickRoom != null && action == 0 && RoomKey(index) == doubleClickRoom)
+                RequestOpen(index, "mpv");
+            doubleClickRoom = null;
         }
         base.OnMouseDoubleClick(e);
     }
@@ -955,7 +964,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             int top = -AutoScrollPosition.Y, next = top;
             if (bounds.Top < top) next = Math.Max(0, bounds.Top - Px(2));
             else if (bounds.Bottom > top + ClientSize.Height) next = Math.Max(0, bounds.Bottom + Px(2) - ClientSize.Height);
-            if (next != top) AutoScrollPosition = new Point(0, next);
+            if (next != top) { AutoScrollPosition = new Point(0, next); ResetRoomPointer(); }
         }
         if (!changed) return;
         UpdateAccessibleDescription();

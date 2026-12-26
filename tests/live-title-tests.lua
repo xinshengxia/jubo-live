@@ -54,6 +54,12 @@ local ok, failure = pcall(function()
         }
         package.loaded.mp = fake
         dofile(source)
+        properties.width, properties.height = nil, nil
+        write(relay, "RECONNECTING"); timers[2]()
+        check(properties.title == full_title .. "  [重连中]", platform .. " 首帧前也能看见重连状态")
+        write(relay, "ONLINE"); timers[2]()
+        check(properties.title == full_title, platform .. " 无画面时恢复也要去掉过期的重连提示")
+        properties.width, properties.height = 640, 360
         timers[1]()
         check(properties["force-media-title"] == room_title .. " " .. clock, platform .. " 控制条应为直播标题和当前日期时间")
         check(properties.title == full_title .. "  ·  640x360 25fps h264 3000kbps", platform .. " 顶部窗口标题和技术信息应保持原样")

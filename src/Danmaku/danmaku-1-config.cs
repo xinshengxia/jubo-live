@@ -442,6 +442,7 @@ internal sealed class SuperChatItem
     public long StartTime;
     public long EndTime;
     public bool Restored;
+    public bool IsPreview;
     public string Message;
     public string MessageTrans;
     public string UserName;

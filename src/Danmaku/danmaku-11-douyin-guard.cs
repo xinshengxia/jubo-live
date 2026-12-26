@@ -114,8 +114,9 @@ internal static class DouyinGuard
     /// **静默重取**：用常驻的 Edge profile 在屏幕外开一次房间页，把 cookie 收回来。
     /// 登录过的话通常连验证码都不出现 —— 全程无需人工，这是「彻底修好」的关键一环。
     /// 返回 true = 拿到了能用的 cookie。
-    internal static bool TryRefreshSilently(string room)
+    internal static bool TryRefreshSilently(string room, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         // ⚠️ 「冷却 + 只允许一次在跑」必须是**原子的 check-then-set**。
         //    原来只有一句无锁的 60 秒冷却判断：多个线程会同时通过 → 同时拉起多个 Edge，
         //    而它们共用同一个 --user-data-dir（第二个实例通常根本起不来），还会把风控惹毛。
@@ -127,13 +128,16 @@ internal static class DouyinGuard
             _lastSilentAttempt = DateTime.UtcNow;
             _silentRunning = true;
         }
-        try { return RefreshSilentlyCore(room); }
+        try { return RefreshSilentlyCore(room, cancel); }
         finally { lock (SilentGate) { _silentRunning = false; } }
     }
 
     /// <summary>真正干活那段（屏幕外起 Edge + CDP 收 cookie）。single-flight 与冷却由调用方负责。</summary>
-    private static bool RefreshSilentlyCore(string room)
+    private static bool RefreshSilentlyCore(string room, CancellationToken cancel)
     {
+        var initial = LoginHealth.ReadLocal("douyin");
+        if (initial.State == "unreadable" || initial.State == "metadata") return false;
+        cancel.ThrowIfCancellationRequested();
         string edge = FindEdge();
         if (edge == null) return false;
         int port = FreePort();
@@ -151,25 +155,29 @@ internal static class DouyinGuard
                 + " --window-position=-32000,-32000 --window-size=520,700"    // 屏幕外，不打扰用户
                 + " --app=\"https://live.douyin.com/" + room + "\"");
             start.UseShellExecute = false;
+            cancel.ThrowIfCancellationRequested();
             browser = Process.Start(start);
             if (browser == null) return false;
 
             DateTime deadline = DateTime.UtcNow.AddSeconds(25);
             while (DateTime.UtcNow < deadline)
             {
-                Thread.Sleep(800);
+                if (cancel.WaitHandle.WaitOne(800)) cancel.ThrowIfCancellationRequested();
                 string title = ReadTitleViaCdp(port, null);
+                cancel.ThrowIfCancellationRequested();
                 string cookieJson = ReadCookiesViaCdpJson(port, "https://live.douyin.com/");
+                cancel.ThrowIfCancellationRequested();
                 string cookies = ExtractCookieHeader(cookieJson);
                 if (Passed(title, cookies))
                 {
-                    if (!PersistVerifiedCookies(title, cookies, cookieJson)) return false;
+                    if (!PersistSilentCookies(initial, title, cookieJson, cancel)) return false;
                     DanmakuHost.Log("抖音：静默重取 cookie 成功（登录态=" + IsLoggedIn(cookies) + "）");
                     return true;
                 }
             }
             return false;
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             DanmakuHost.Log("抖音：静默重取出错 " + ex.Message);
@@ -178,7 +186,39 @@ internal static class DouyinGuard
         finally
         {
             try { if (browser != null && !browser.HasExited) browser.Kill(); } catch (Exception) { }
+            if (browser != null) browser.Dispose();
         }
+    }
+
+    // The automatic verification profile and the explicit login window can
+    // hold different accounts. Recheck the stored revision under the same
+    // lock order as Save and Logout, after the browser work has finished.
+    internal static bool PersistSilentCookies(LoginHealth.Evidence initial, string title, string cookieJson,
+        CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var captured = CredentialCookies.FilterByPlatform(CredentialCookies.ParseCdp(cookieJson), "douyin");
+        string header = CredentialCookies.HeaderForUri(captured, new Uri("https://live.douyin.com/"));
+        if (!Passed(title, header)) return false;
+        bool saved = false;
+        lock (PlatformLogin.CredentialGate)
+        {
+            PlatformCredentialStorage.WithLock(delegate
+            {
+                cancel.ThrowIfCancellationRequested();
+                var current = LoginHealth.ReadLocal("douyin");
+                if (current.State == "unreadable" || current.State == "metadata"
+                    || current.State != initial.State || current.Stamp != initial.Stamp) return;
+                if (current.State == "saved")
+                {
+                    string identity = LoginCapture.SessionStamp("douyin", current.Records);
+                    if (identity == null || identity != LoginCapture.SessionStamp("douyin", captured)) return;
+                }
+                cancel.ThrowIfCancellationRequested();
+                saved = SaveCookies(header, cookieJson);
+            });
+        }
+        return saved;
     }
 
     private static DateTime _lastSilentAttempt = DateTime.MinValue;

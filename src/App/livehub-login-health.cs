@@ -28,10 +28,11 @@ internal static class LoginHealth
         internal string Body, Location;
     }
     private static readonly object Gate = new object();
-    private static readonly Dictionary<string, string> Running = new Dictionary<string, string>();
+    private static readonly HashSet<string> Running = new HashSet<string>();
     internal static Func<string, List<CookieRecord>, Reply> Transport = Fetch;
     internal static readonly string[] Platforms = { "bili", "huya", "douyu", "douyin" };
     internal const int FreshMinutes = 10;
+    private const int ManualIntervalSeconds = 10;
 
     internal static string CookiePath(string platform)
     {
@@ -41,7 +42,7 @@ internal static class LoginHealth
     {
         return Path.Combine(LiveHub.RuntimeDir, "health-login-" + platform + ".json");
     }
-    private static string Key(string platform) { return ResultPath(platform); }
+    private static string Key(string platform, string stamp) { return ResultPath(platform) + "\n" + stamp; }
     private static string Hash(string text)
     {
         using (SHA256 hash = SHA256.Create())
@@ -67,15 +68,24 @@ internal static class LoginHealth
         try
         {
             string path = CookiePath(platform), side = CredentialCookies.SidecarPath(path);
-            string raw = File.Exists(path) ? PlatformCredentialStorage.ReadText(path) : "";
-            string json = File.Exists(side) ? PlatformCredentialStorage.ReadText(side) : "";
-            if (raw.Length > 2 * 1024 * 1024 || json.Length > 2 * 1024 * 1024) throw new InvalidDataException();
-            evidence.Stamp = Hash("login-check/2\n" + path + "\n" + raw + "\n" + json);
-            if (raw.Length == 0 && json.Length == 0) return evidence;
-            // Use the same on-disk Netscape source as Bilibili's danmaku client.
-            if (platform == "bili" && raw.Length == 0)
-            { evidence.Reason = "B站播放使用的 Cookie 文件缺失或为空。"; return evidence; }
-            evidence.Records = platform == "bili" ? CredentialCookies.ParseNetscape(raw) : CredentialCookies.Load(path);
+            // Inspect the exact input used for outbound requests. An unrelated
+            // legacy mirror must not suppress a working login or change its stamp.
+            bool netscape = platform == "bili";
+            string active = netscape ? path : side;
+            if (!File.Exists(active))
+            {
+                if (!netscape && File.Exists(path) && PlatformCredentialStorage.ReadText(path).Length != 0)
+                {
+                    evidence.State = "metadata";
+                    evidence.Reason = "缺少 Cookie 作用域信息，请重新登录。";
+                }
+                return evidence;
+            }
+            string content = PlatformCredentialStorage.ReadText(active);
+            if (content.Length > 2 * 1024 * 1024) throw new InvalidDataException();
+            if (content.Length == 0) return evidence;
+            evidence.Stamp = Hash("login-check/3\n" + active + "\n" + content);
+            evidence.Records = netscape ? CredentialCookies.ParseNetscape(content) : CredentialCookies.ParseStored(content);
             if (evidence.Records.Count == 0)
             {
                 evidence.State = "metadata"; evidence.Reason = "Cookie 作用域信息缺失或损坏，请重新登录；不会发送来源不明的裸 Cookie。";
@@ -126,9 +136,8 @@ internal static class LoginHealth
         Result result = Load(platform, local.Stamp);
         lock (Gate)
         {
-            string stamp;
-            if (Running.TryGetValue(Key(platform), out stamp) && stamp == local.Stamp)
-                return new Result { State = "checking", Reason = "正在只读检查平台登录态。", VerifiedUtc = result == null ? 0 : result.VerifiedUtc };
+            if (Running.Contains(Key(platform, local.Stamp)))
+                return new Result { State = "checking", Reason = "正在只读检查平台登录态。", CheckedUtc = result == null ? 0 : result.CheckedUtc, VerifiedUtc = result == null ? 0 : result.VerifiedUtc };
         }
         if (result == null) return new Result { State = "saved", Reason = local.Reason, Stamp = local.Stamp };
         if (result.State == "valid" && DateTime.UtcNow.Ticks - result.CheckedUtc > TimeSpan.FromMinutes(FreshMinutes).Ticks)
@@ -142,9 +151,10 @@ internal static class LoginHealth
         Evidence local = ReadLocal(platform);
         if (local.State != "saved") return;
         Result old = Load(platform, local.Stamp);
-        if (old != null && DateTime.UtcNow.Ticks - old.CheckedUtc < TimeSpan.FromSeconds(force ? 10 : FreshMinutes * 60).Ticks) return;
-        string key = Key(platform);
-        lock (Gate) { if (Running.ContainsKey(key)) return; Running[key] = local.Stamp; }
+        if (old != null && DateTime.UtcNow.Ticks - old.CheckedUtc < TimeSpan.FromSeconds(force ? ManualIntervalSeconds : FreshMinutes * 60).Ticks) return;
+        // A request from the previous account must not block or clear a new one.
+        string key = Key(platform, local.Stamp);
+        lock (Gate) { if (!Running.Add(key)) return; }
         ThreadPool.QueueUserWorkItem(delegate
         {
             try { CheckAndSave(platform, local); }
@@ -364,9 +374,32 @@ internal static class LoginHealth
     {
         return ticks > 0 && ticks <= DateTime.MaxValue.Ticks ? new DateTime(ticks, DateTimeKind.Utc).ToLocalTime().ToString("MM-dd HH:mm") : "尚未在线验证";
     }
+    // Negative means no eligible login or an active request. Zero means ready.
+    internal static int ManualDelay(Result result, long now)
+    {
+        switch (result.State)
+        {
+            case "valid": case "invalid": case "restricted": case "network": case "unknown":
+            case "saved": case "stale": break;
+            default: return -1;
+        }
+        if (result.CheckedUtc <= 0) return 0;
+        long remaining = ManualIntervalSeconds * TimeSpan.TicksPerSecond - (now - result.CheckedUtc);
+        return remaining <= 0 ? 0 : (int)Math.Ceiling((double)remaining / TimeSpan.TicksPerSecond);
+    }
+    internal static void ShowCheckState(System.Windows.Forms.Control button, Result result, string ready)
+    {
+        int delay = ManualDelay(result, DateTime.UtcNow.Ticks);
+        button.Enabled = delay == 0;
+        string label = result.State == "checking" ? "检测中…" : delay > 0 ? delay + " 秒后重试" : ready;
+        if (button.Text != label) button.Text = label;
+    }
     internal static string Details(string platform)
     {
-        Result result = Get(platform);
+        return Describe(platform, Get(platform));
+    }
+    internal static string Describe(string platform, Result result)
+    {
         return LiveHub.Platforms.Name(platform) + " Cookie / 登录态：" + Title(result) + "\r\n  " + result.Reason
             + "\r\n  最近检测：" + TimeText(result.CheckedUtc)
             + (result.VerifiedUtc > 0 ? "；上次明确有效：" + TimeText(result.VerifiedUtc) : "") + "\r\n";

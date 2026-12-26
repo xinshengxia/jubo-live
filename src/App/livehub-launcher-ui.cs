@@ -223,7 +223,8 @@ internal static partial class LiveHub
             BuildTimers();
             WireEvents();
             BuildWorkbench();
-        RefreshAll();
+            RefreshAll();
+            RefreshWorkbenchHomeSession();
         // ⚠️ DPI 缩放的**唯一入口** —— 必须在所有控件建完之后。
         //    ScaleTree 只缩放 **静态 SetBounds** 那一批；动态的 Layout() 由它自己按
         //    物理坐标算（见上面那段注释），所以这里**不要**再调 Layout() ——
@@ -453,36 +454,17 @@ internal static partial class LiveHub
                 status.Text = "多开省资源仅对本次运行中新开的 mpv 生效，已保存的画质偏好不变。";
                 return;
             }
-            try
+            SaveWorkbenchPreference("画质档位", "画质档位已保存，下次打开 mpv 时生效。", delegate(DanmakuConfig cfg)
             {
-                DanmakuConfig cfg = DanmakuHost.LoadOrCreateConfig();
                 cfg.MpvQuality = pqIds[enhanceBox.SelectedIndex];
                 cfg.MpvEnhance = false;      // 清掉旧布尔字段，免得迁移逻辑把它又抬回 high
-                if (!cfg.Save(DanmakuHost.ConfigPath()))
-                    MessageBox.Show(form, "画质档位没能保存（详见 runtime\\logs\\danmaku.log）。",
-                        "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            catch (Exception ex)
-            {
-                Diagnostics.Report("保存画质档位", ex);
-                MessageBox.Show(form, "画质档位没能保存：" + ex.Message,
-                    "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            });
         };
         form.Controls.Add(enhanceBox);
         scBox.SelectedIndexChanged += delegate
         {
-            try
-            {
-                DanmakuConfig live = DanmakuHost.LoadOrCreateConfig();
-                live.ScMode = scIds[scBox.SelectedIndex];
-                // 写失败必须当场说 —— 否则下拉框显示「完整卡片」、实际没保存，
-                // 用户会以为改了没生效（评估报告 §5.9 点名的就是这类伪装成功）。
-                if (!live.Save(DanmakuHost.ConfigPath()))
-                    MessageBox.Show(form, "SC 设置没能保存（详见 runtime\\logs\\danmaku.log）。",
-                        "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            catch (Exception) { }
+            if (syncingWorkbench || scBox.SelectedIndex < 0) return;
+            SaveWorkbenchPreference("SC 设置", "SC 设置已保存。", live => live.ScMode = scIds[scBox.SelectedIndex]);
         };
 
         danmakuSettings.Text = "弹幕设置…";
@@ -1382,7 +1364,7 @@ internal static partial class LiveHub
             badgeOrderChanged = false;
             SortFavoriteRooms();
 
-            recentLabel.Text = "最近播放（" + PlatformName(platform) + "，双击用 mpv 打开）";
+            recentLabel.Text = "最近播放（" + PlatformName(platform) + "）";
             favLabel.Text = PlatformName(platform) + " 收藏 " + currentFavorites.Count + " 个 · 本地收藏";
             RefreshWorkbenchRooms();
         }
@@ -1456,8 +1438,10 @@ internal static partial class LiveHub
             catch (Exception ex) { Diagnostics.Report("刷新播放器行", ex); }
         }
 
-        private void ObservePlayback(PlaybackSession session)
+        private void ObservePlayback(PlaybackSession session, string relayState)
         {
+            // Once detached, a stale alternate state slot must not restore ownership.
+            if (PlaybackDetached(session)) return;
             if (session.Target.MonitorRoom && !session.Ended)
                 session.LiveState = ReadSessionRoomState(session.Target);
 
@@ -1481,15 +1465,36 @@ internal static partial class LiveHub
                 session.HistoryRecorded = true;
                 RecordPlaybackHistory(session.Target);
             }
-            if (session.Ended)
+            if (phase == "detached") session.Health.Reset();
+            else if (session.Ended)
                 phase = session.HistoryRecorded || session.UserStopped ? "ended" : "failed";
+            else if (!session.HistoryRecorded && session.Target.Relayed && phase != "retrying" && phase != "ended"
+                && (relayState == "OFFLINE" || relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)))
+            {
+                // The relay is deliberately holding the connection until a stream exists.
+                session.LaunchAt = Stopwatch.GetTimestamp();
+                phase = "waiting";
+            }
             else if (!session.HistoryRecorded && session.LaunchAt != 0 &&
                 Stopwatch.GetTimestamp() - session.LaunchAt >= Stopwatch.Frequency * 55)
                 phase = "unconfirmed";
             if (phase == null || phase == session.PlaybackPhase) return;
             session.PlaybackPhase = phase;
-            if (sessions.Count == 0 || !ReferenceEquals(sessions[0], session) || currentLaunch != null ||
-                !status.Text.StartsWith("播放器已启动，等待媒体", StringComparison.Ordinal)) return;
+            if (sessions.Count == 0 || !ReferenceEquals(sessions[0], session) || currentLaunch != null) return;
+            const string unconfirmed = "仍未确认媒体播放，请查看会话状态或重试。";
+            bool pending = status.Text.StartsWith("播放器已启动，等待媒体", StringComparison.Ordinal) || status.Text == unconfirmed;
+            if (phase == "detached" && (pending || status.Text.StartsWith("已确认播放 ", StringComparison.Ordinal)))
+            {
+                status.ForeColor = ModernTheme.TextSecondary;
+                status.Text = "mpv 已切换媒体，不再控制该窗口。";
+                return;
+            }
+            if (!pending) return;
+            if (phase == "waiting" && status.Text == unconfirmed)
+            {
+                status.ForeColor = ModernTheme.TextSecondary;
+                status.Text = "播放器已启动，等待媒体 · " + PlatformName(session.Target.Platform) + " " + session.Target.Room;
+            }
             if (phase == "playing")
             {
                 status.ForeColor = ModernTheme.Success;
@@ -1499,7 +1504,7 @@ internal static partial class LiveHub
             else if (phase == "failed" || phase == "unconfirmed")
             {
                 status.ForeColor = ModernTheme.Danger;
-                status.Text = phase == "failed" ? "播放器在起播前退出。" : "仍未确认媒体播放，请查看会话状态或重试。";
+                status.Text = phase == "failed" ? "播放器在起播前退出。" : unconfirmed;
             }
         }
 
@@ -1519,10 +1524,11 @@ internal static partial class LiveHub
                     relayState = File.Exists(relayPath) ? File.ReadAllText(relayPath, Encoding.UTF8).Trim() : "";
                 }
                 catch (Exception) { }
-                ObservePlayback(session);
+                ObservePlayback(session, relayState);
                 bool down = session.LiveState == RoomStateKind.Offline || relayState == "OFFLINE";
                 string state;
-                if (relayState == "OFFLINE-ENDED") state = "下播已结束";
+                if (PlaybackDetached(session)) state = session.Ended ? "播放器已退出" : "已切换媒体";
+                else if (relayState == "OFFLINE-ENDED") state = "下播已结束";
                 else if (down) state = "已下播";
                 else if (session.Ended) state = session.PlaybackPhase == "failed" ? "起播失败" : "播放器已退出";
                 else if (relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)) state = "重播 · 流取不到";
@@ -1580,6 +1586,7 @@ internal static partial class LiveHub
                 if (ReferenceEquals(sessions[index], selectedSession)) item.Selected = true;
             }
             sessionsList.EndUpdate();
+            if (workbenchSessionsEmpty != null) workbenchSessionsEmpty.Visible = rows.Count == 0;
             LayoutSessionColumns();
             RefreshWorkbenchHomeSession();
             UpdateSessionActions();
@@ -1679,8 +1686,7 @@ internal static partial class LiveHub
                             process = StartResolvedPlayer(target, player, start, request.Token);
                             if (process != null && request.IsCancellationRequested)
                             {
-                                StopCapture(process);
-                                process.Dispose();
+                                CancelPendingPlayer(target, player, process);
                                 process = null;
                             }
                             if (process != null) StartRoomWatcher(target, process, player);
@@ -1700,7 +1706,7 @@ internal static partial class LiveHub
                     {
                         if (!ReferenceEquals(currentLaunch, request) || request.IsCancellationRequested)
                         {
-                            if (process != null) { StopCapture(process); process.Dispose(); }
+                            CancelPendingPlayer(target, player, process);
                             ReleaseLaunchRelay(target, true);
                             finishCancellation();
                             request.Dispose();
@@ -1753,7 +1759,7 @@ internal static partial class LiveHub
                 }
                 catch (InvalidOperationException)
                 {
-                    if (process != null) { StopCapture(process); process.Dispose(); }
+                    CancelPendingPlayer(target, player, process);
                     ReleaseLaunchRelay(target, true);
                     request.Dispose();
                 }

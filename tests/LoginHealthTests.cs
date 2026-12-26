@@ -79,6 +79,14 @@ internal static partial class HardeningTests
             object local = ReviewCall(health, "ReadLocal", "bili");
             var records = (System.Collections.IList)LookupGet(local, "Records");
             Check((string)LookupGet(records[0], "Value") == "raw-current", "B站检查使用播放器实际读取的Netscape值，不采用旧旁文件值");
+            File.WriteAllText(path + ".json", "JUBO-LOGIN-DPAPI-1\nAQIDBA==");
+            Check(LoginState(ReviewCall(health, "Get", "bili")) == "saved", "旧旁文件不可读不影响 B 站实际使用的登录");
+            string live = Path.Combine(dir, "douyin-cookies.txt");
+            SaveLoginFixture(live, "sessionid_ss", "test-session", ".douyin.com", 0);
+            File.WriteAllText(live, "JUBO-LOGIN-DPAPI-1\nAQIDBA==");
+            Check(LoginState(ReviewCall(health, "Get", "douyin")) == "saved", "实际生效的登录仍可用时，旧镜像不应误报无法解密");
+            File.WriteAllText(live + ".json", "JUBO-LOGIN-DPAPI-1\nAQIDBA==");
+            Check(LoginState(ReviewCall(health, "Get", "douyin")) == "unreadable", "实际生效的记录不可解密时明确提示");
             File.Delete(path + ".json");
             File.WriteAllText(path, "# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\tTRUE\t4102444800\tSESSDATA\tsynthetic\n");
             Check(LoginState(ReviewCall(health, "Get", "bili")) == "saved", "旧B站Netscape文件保留真实作用域可检查");
@@ -107,6 +115,15 @@ internal static partial class HardeningTests
                 return HealthReply(health, 200, "{\"code\":0,\"data\":{\"isLogin\":true,\"mid\":123}}"); }));
             ReviewCall(health, "CheckAndSave", "bili", ReviewCall(health, "ReadLocal", "bili"));
             Check(LoginState(ReviewCall(health, "Get", "bili")) == "valid", "实际检测结果关联当前凭据显示有效");
+            object valid = ReviewCall(health, "Get", "bili");
+            long completion = (long)LookupGet(valid, "CheckedUtc");
+            Check((int)ReviewCall(health, "ManualDelay", valid, completion) == 10
+                && (int)ReviewCall(health, "ManualDelay", valid, completion + 9900 * TimeSpan.TicksPerMillisecond) == 1
+                && (int)ReviewCall(health, "ManualDelay", valid, completion + 10 * TimeSpan.TicksPerSecond) == 0,
+                "手动检测冷却按实际完成时间显示剩余秒数，到期立即可用");
+            LookupSet(valid, "State", "checking");
+            Check((int)ReviewCall(health, "ManualDelay", valid, completion + TimeSpan.TicksPerMinute) < 0,
+                "检测进行中不接受重复点击");
             Check(!File.ReadAllText(resultPath).Contains("fixture-secret") && !File.ReadAllText(resultPath).Contains("\"mid\"")
                 && !File.ReadAllText(resultPath).Contains("\"uid\""), "持久化结果不含Cookie值或账号编号字段");
             transport.SetValue(null, LookupMakeDelegate(transport.FieldType, delegate { throw new TimeoutException(); }));
@@ -124,6 +141,35 @@ internal static partial class HardeningTests
             Check(LoginState(ReviewCall(health, "Get", "bili")) == "saved", "请求途中更换Cookie：丢弃旧响应且要求新凭据重新验证");
             File.Delete(path); File.Delete(path + ".json");
             Check(LoginState(ReviewCall(health, "Get", "bili")) == "missing", "退出登录不复活旧成功状态");
+            using (var first = new ManualResetEvent(false))
+            using (var release = new ManualResetEvent(false))
+            {
+                int requests = 0;
+                transport.SetValue(null, LookupMakeDelegate(transport.FieldType, delegate {
+                    if (Interlocked.Increment(ref requests) == 1) { first.Set(); release.WaitOne(5000); }
+                    return HealthReply(health, 200, "{\"code\":0,\"data\":{\"isLogin\":true,\"mid\":123}}");
+                }));
+                try
+                {
+                    SaveLoginFixture(path, "SESSDATA", "synthetic-before", ".bilibili.com", 4102444800L);
+                    ReviewCall(health, "RequestCheck", "bili", true);
+                    Check(first.WaitOne(2000), "旧账号开始检测");
+                    SaveLoginFixture(path, "SESSDATA", "synthetic-after", ".bilibili.com", 4102444800L);
+                    ReviewCall(health, "RequestCheck", "bili", true);
+                    ReviewCall(health, "RequestCheck", "bili", true);
+                }
+                finally
+                {
+                    release.Set();
+                    object gate = health.GetField("Gate", ReviewStatic).GetValue(null);
+                    object running = health.GetField("Running", ReviewStatic).GetValue(null);
+                    Check(SpinWait.SpinUntil(delegate {
+                        lock (gate) return (int)running.GetType().GetProperty("Count").GetValue(running, null) == 0;
+                    }, 5000), "所有合成检测均已退出");
+                }
+                Check(requests == 2 && LoginState(ReviewCall(health, "Get", "bili")) == "valid",
+                    "旧账号检测不吞新账号的请求，同一账号连点只检测一次");
+            }
         }
         finally { transport.SetValue(null, oldTransport); runtime.SetValue(null, oldRuntime); cookie.SetValue(null, oldCookie); Directory.Delete(dir, true); }
     }
@@ -147,6 +193,7 @@ internal static partial class HardeningTests
                 Control info = detail.Controls.Find("workbenchCookieDetails", true)[0];
                 Check(info.Text.Contains("Cookie") && info.Text.Length > 20, "账号明细直接展示Cookie状态、检测结果及时间");
                 Check(!detail.Visible, "账号详情可在不显示窗口的情况下验收");
+                Check(!detail.Controls.Find("checkCookie", true)[0].Enabled, "隔离的空账号没有可发送的凭据，禁用无效检测操作");
             }
             WorkbenchShowPage(launcher, "data");
             Control data = WorkbenchFind(launcher, "workbenchPage_data");

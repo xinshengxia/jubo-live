@@ -43,6 +43,19 @@ internal static partial class LiveHub
     // immediate 会在等待媒体数据时也创建窗口，让起播状态可见。
     private const string MpvWindowArgs = "--force-window=immediate --keep-open=yes --keep-open-pause=no --load-scripts=no";
 
+    // A delayed launch callback can arrive after the user opened another
+    // file in mpv, before a PlaybackSession exists to check ownership.
+    private static void CancelPendingPlayer(Target target, string player, Process process)
+    {
+        if (process == null) return;
+        using (process)
+        {
+            if (player == "mpv" && target != null && !string.IsNullOrEmpty(target.SessionId)
+                && MpvDetached(SessionRoomStatePath(target), process.Id)) return;
+            StopCapture(process);
+        }
+    }
+
     private sealed class LaunchPlan
     {
         public Target Target;
@@ -545,9 +558,9 @@ internal static partial class LiveHub
         string douyinProbe = null;   // 抖音：本次解析出的上游地址，直接拿它当画质探针，省一次抓页面
         if (target.Platform == "bili")
         {
-            List<BiliStreamCandidate> bili = TryBiliPlaybackCandidates(target.Room, target.Quality, Cookie, target.RelayBiliFlv);
-            if (target.RelayBiliFlv && bili.Count != 0) plan.NeedsRelay = true;
-            else if (target.RelayBiliFlv) bili = TryBiliPlaybackCandidates(target.Room, target.Quality, Cookie);
+            List<BiliStreamCandidate> bili = TryBiliPlaybackCandidates(target.Room, target.Quality, Cookie,
+                target.RelayBiliFlv, allowHlsFallback: true);
+            plan.NeedsRelay = target.RelayBiliFlv && bili.Count != 0 && bili[0].Format == "flv";
             BiliStreamCandidate first = bili.Count == 0 ? null : bili[0];
             url = first == null ? null : first.Url;
             if (first != null && !plan.NeedsRelay)
@@ -635,7 +648,7 @@ internal static partial class LiveHub
     // 就必须先把 buffer 里剩下的那段补回去，否则会从某个 tag 中间开始读。
     private sealed class PrefixedStream : Stream
     {
-        private readonly byte[] prefix;
+        private byte[] prefix;
         private int end;
         private int at;
         private IAsyncResult pending;
@@ -658,23 +671,26 @@ internal static partial class LiveHub
 
         public override int Read(byte[] buffer, int offset, int count)
         {
+            if (count == 0) return 0;
             if (pending != null && at >= end)
             {
                 int received = inner.EndRead(pending);
                 pending = null;
                 at = pendingOffset;
                 end = at + received;
+                if (received == 0) { prefix = null; return 0; }
             }
-            int fromPrefix = 0;
             if (at < end)
             {
-                fromPrefix = Math.Min(count, end - at);
+                int fromPrefix = Math.Min(count, end - at);
                 Buffer.BlockCopy(prefix, at, buffer, offset, fromPrefix);
                 at += fromPrefix;
-                if (fromPrefix == count || pending != null) return fromPrefix;
+                // 已有数据立即交给上层，避免等待下一次网络读取。异步续读仍引用同一数组。
+                if (at == end && pending == null) prefix = null;
+                return fromPrefix;
             }
-            int fromInner = inner.Read(buffer, offset + fromPrefix, count - fromPrefix);
-            return fromInner <= 0 ? fromPrefix : fromPrefix + fromInner;
+            prefix = null;
+            return inner.Read(buffer, offset, count);
         }
 
         public override bool CanRead { get { return true; } }

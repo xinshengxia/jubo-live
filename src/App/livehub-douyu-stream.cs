@@ -40,6 +40,7 @@ internal static partial class LiveHub
         kbps = 0;
         string wanted = NormalizeQuality(quality);
         var rates = new List<KeyValuePair<int, int>>();   // (bit, rate)，只含 rate>0 的转码档
+        var seen = new HashSet<int>();
         int originalBit = 0;
         foreach (object item in AsArray(multirates) ?? new object[0])
         {
@@ -47,11 +48,14 @@ internal static partial class LiveHub
             if (entry == null) continue;
             int rate, bit;
             if (!int.TryParse(Field(entry, "rate"), out rate)
-                || !int.TryParse(Field(entry, "bit"), out bit) || rate < 0 || bit <= 0) continue;
+                || !int.TryParse(Field(entry, "bit"), out bit) || rate < 0 || bit <= 0 || !seen.Add(rate)) continue;
             if (rate == 0) { originalBit = bit; continue; }
             rates.Add(new KeyValuePair<int, int>(bit, rate));
         }
-        rates.Sort(delegate(KeyValuePair<int, int> a, KeyValuePair<int, int> b) { return a.Key.CompareTo(b.Key); });
+        rates.Sort(delegate(KeyValuePair<int, int> a, KeyValuePair<int, int> b)
+        {
+            return a.Key == b.Key ? a.Value.CompareTo(b.Value) : a.Key.CompareTo(b.Key);
+        });
         if (wanted == "best")
         {
             kbps = originalBit;   // 只在响应里真列了 rate=0 时才非 0；没列就不猜
@@ -123,7 +127,7 @@ internal static partial class LiveHub
             int requestedKbps;
             int wantedRate = PickDouyuRate(rates, quality, out requestedKbps);
             Dictionary<string, object> chosen = null;
-            if (wantedRate > 0)
+            if (wantedRate > 0 && !DouyuAlreadySelected(original, wantedRate))
             {
                 string selectedBody = body.Replace("&rate=0&", "&rate=" + wantedRate.ToString(CultureInfo.InvariantCulture) + "&");
                 try
@@ -174,6 +178,13 @@ internal static partial class LiveHub
         return DouyuPlayUrl(data) == null ? null : data;
     }
 
+    private static Dictionary<string, object> DouyuRoomData(Dictionary<string, object> root)
+    {
+        // betard 旧格式不带 error。明确失败时不能把随附的旧状态当成下播。
+        if (root == null || (root.ContainsKey("error") && Field(root, "error") != "0")) return null;
+        return NestedDict(root, "room");
+    }
+
     private static string DouyuPlayUrl(Dictionary<string, object> data)
     {
         string host = Field(data, "rtmp_url"), path = Field(data, "rtmp_live");
@@ -181,6 +192,13 @@ internal static partial class LiveHub
         path = path.Trim().TrimStart('/');
         if (path.Length == 0 || path[0] == '?' || path.Contains("#")) return null;
         return host.Trim().TrimEnd('/') + "/" + path;
+    }
+
+    private static bool DouyuAlreadySelected(Dictionary<string, object> play, int wantedRate)
+    {
+        int rate;
+        return int.TryParse(Field(play, "rate"), out rate) && rate == wantedRate
+            && IsSafeRemoteHttpUrl(DouyuPlayUrl(play));
     }
 
     internal static string PickDouyuPlayback(Dictionary<string, object> original, Dictionary<string, object> selected,

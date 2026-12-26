@@ -282,7 +282,7 @@ internal static partial class LiveHub
             if (result.Failure == DouyinFailureKind.Captcha && channel == "playback")
             {
                 cancel.ThrowIfCancellationRequested();
-                if (!NeedsDouyinLoginRepair() && DouyinGuard.TryRefreshSilently(room))
+                if (!NeedsDouyinLoginRepair() && DouyinGuard.TryRefreshSilently(room, cancel))
                     result = MergeDouyinResults(result, FetchDouyinRoomRound(room, channel, cancel));
             }
             if (result.Failure == DouyinFailureKind.Shell && initialStreak == 0)
