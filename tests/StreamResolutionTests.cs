@@ -22,6 +22,8 @@ internal static partial class HardeningTests
         TestRunner.Add("取流", "直链复用使用单调时钟并尊重零时长", TestStreamAddressAge);
         TestRunner.Add("取流", "B站原生播放使用当前 Netscape 记录及其授权范围", TestBiliNativeCookieSource);
         TestRunner.Add("取流", "抖音静默验证不能覆盖已登录账号", TestSilentDouyinIdentity);
+        TestRunner.Add("取流", "抖音播放验证等写锁时取消不落盘", TestDouyinVerificationCancellation);
+        TestRunner.Add("取流", "抖音播放验证不得回写已换号或退出的记录", TestDouyinVerificationRevision);
     }
 
     private static void TestBiliNativeCookieSource()
@@ -76,8 +78,7 @@ internal static partial class HardeningTests
             };
             Func<string, bool> signIn = delegate(string json)
             {
-                string raw = (string)ReviewCall(guard, "ExtractCookieHeaderPublic", json);
-                return (bool)ReviewCall(guard, "PersistVerifiedCookies", "合成直播", raw, json);
+                return CommitDouyinVerification(read(), json, CancellationToken.None) == true;
             };
             string guest = SilentDouyinFixture(null, "guest");
             string a = SilentDouyinFixture("a", "first"), b = SilentDouyinFixture("b", "second");
@@ -97,6 +98,79 @@ internal static partial class HardeningTests
             string path = (string)ReviewCall(guard, "CookiesPath");
             File.Delete(path); File.Delete(path + ".json");
             Check(!silent(current, b) && !File.Exists(path), "验证过程中退出账号后不恢复旧登录");
+        });
+    }
+
+    private static object DouyinLoginSnapshot()
+    {
+        return ReviewCall(DanmakuType("LoginHealth"), "ReadLocal", "douyin");
+    }
+
+    private static bool? CommitDouyinVerification(object initial, string json, CancellationToken cancel)
+    {
+        Type guard = DanmakuType("DouyinGuard");
+        string raw = (string)ReviewCall(guard, "ExtractCookieHeaderPublic", json);
+        return (bool?)ReviewCall(guard, "PersistVerifiedCookies", initial, "合成直播", raw, json, cancel);
+    }
+
+    private static void TestDouyinVerificationCancellation()
+    {
+        WithTestDouyinRuntime(delegate(string directory)
+        {
+            object before = DouyinLoginSnapshot();
+            object gate = DanmakuType("PlatformLogin").GetField("CredentialGate", ReviewStatic).GetValue(null);
+            string path = (string)ReviewCall(DanmakuType("DouyinGuard"), "CookiesPath");
+            using (var cancel = new CancellationTokenSource())
+            {
+                bool waiting = false;
+                bool? result = false;
+                Exception failure = null;
+                var writer = new Thread(delegate()
+                {
+                    try { result = CommitDouyinVerification(before, SilentDouyinFixture("a", "late"), cancel.Token); }
+                    catch (Exception error) { failure = error; }
+                }) { IsBackground = true };
+                ReviewCall(DanmakuType("PlatformCredentialStorage"), "WithLock", (Action)delegate
+                {
+                    writer.Start();
+                    // The writer owns the in-process gate and is waiting on our credential mutex.
+                    waiting = SpinWait.SpinUntil(delegate
+                    {
+                        if ((writer.ThreadState & ThreadState.WaitSleepJoin) == 0) return false;
+                        if (!Monitor.TryEnter(gate)) return true;
+                        Monitor.Exit(gate);
+                        return false;
+                    }, 3000);
+                    cancel.Cancel();
+                });
+                Check(writer.Join(5000) && waiting, "验证写入确实在等待凭据互斥量，释放后及时退出");
+                if (failure != null) throw failure;
+                Check(!File.Exists(path) && !File.Exists(path + ".json"), "取消或启动超时后，旧验证不能在解锁时创建凭据");
+                Check(result == null, "已取消不显示保存失败提示");
+            }
+        });
+    }
+
+    private static void TestDouyinVerificationRevision()
+    {
+        WithTestDouyinRuntime(delegate(string directory)
+        {
+            string first = SilentDouyinFixture("a", "first"), next = SilentDouyinFixture("b", "second");
+            Func<object, string, bool?> save = delegate(object before, string json)
+            {
+                return CommitDouyinVerification(before, json, CancellationToken.None);
+            };
+            Check(save(DouyinLoginSnapshot(), first) == true, "首次人工验证可以保存");
+            Check(save(DouyinLoginSnapshot(), SilentDouyinFixture("a", "renewed")) == true, "同一账号可以更新验证信息");
+            object previous = DouyinLoginSnapshot();
+            Check(save(previous, next) == true, "有效的人工验证允许主动更换账号");
+            object current = DouyinLoginSnapshot();
+            bool? stale = save(previous, first);
+            Check(Equals(LookupGet(current, "Stamp"), LookupGet(DouyinLoginSnapshot(), "Stamp")), "旧验证不能覆盖新账号");
+            Check(stale == null, "旧验证静默退出");
+            string path = (string)ReviewCall(DanmakuType("DouyinGuard"), "CookiesPath");
+            File.Delete(path); File.Delete(path + ".json");
+            Check(save(current, next) == null && !File.Exists(path) && !File.Exists(path + ".json"), "退出后不恢复旧账号");
         });
     }
 

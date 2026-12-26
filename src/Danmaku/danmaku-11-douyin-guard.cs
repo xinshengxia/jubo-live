@@ -243,24 +243,43 @@ internal static class DouyinGuard
         return true;
     }
 
-    internal static bool PersistVerifiedCookies(string title, string cookies, string cookieJson)
+    // null means the launch or the login snapshot was superseded. Only an
+    // active verification that failed to save should show a storage warning.
+    internal static bool? PersistVerifiedCookies(LoginHealth.Evidence initial, string title, string cookies,
+        string cookieJson, CancellationToken cancel)
     {
+        if (cancel.IsCancellationRequested) return null;
         if (!Passed(title, cookies)) return false;
+        bool? saved = null;
         lock (PlatformLogin.CredentialGate)
         {
-            // A device-only verification cannot replace a saved login or repair
-            // a protected file Windows could not open.
-            string state = LoginHealth.ReadLocal("douyin").State;
-            if ((state == "saved" || state == "unreadable") && !IsLoggedIn(cookies)) return false;
-            return SaveCookies(cookies, cookieJson);
+            if (cancel.IsCancellationRequested) return null;
+            PlatformCredentialStorage.WithLock(delegate
+            {
+                if (cancel.IsCancellationRequested) return;
+                var current = LoginHealth.ReadLocal("douyin");
+                if (current.State != initial.State || current.Stamp != initial.Stamp) return;
+                // A device-only verification cannot replace an account, even
+                // if the original file cannot be decrypted.
+                if ((current.State == "saved" || current.State == "unreadable") && !IsLoggedIn(cookies))
+                {
+                    saved = false;
+                    return;
+                }
+                if (!cancel.IsCancellationRequested) saved = SaveCookies(cookies, cookieJson);
+            });
         }
+        return saved;
     }
 
     /// 启动 Edge 让用户过验证码，成功后把 cookie 取回来。
     /// 返回 true = 拿到了可用 cookie。
-    internal static bool Verify(IWin32Window owner, string room)
+    internal static bool Verify(IWin32Window owner, string room, CancellationToken cancel = default(CancellationToken))
     {
+        if (cancel.IsCancellationRequested) return false;
+        var initial = LoginHealth.ReadLocal("douyin");
         string edge = FindEdge();
+        if (cancel.IsCancellationRequested) return false;
         if (edge == null)
         {
             MessageBox.Show(owner,
@@ -279,6 +298,7 @@ internal static class DouyinGuard
         }
         catch (Exception ex)
         {
+            if (cancel.IsCancellationRequested) return false;
             MessageBox.Show(owner, "建不了验证用的临时目录：" + ex.Message, "抖音验证",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
@@ -297,32 +317,41 @@ internal static class DouyinGuard
                 + " --disable-extensions --disable-sync --disable-component-extensions-with-background-pages"
                 + " --window-size=560,760 --app=\"" + url + "\"");
             start.UseShellExecute = false;
+            if (cancel.IsCancellationRequested) return false;
             browser = Process.Start(start);
             if (browser == null) throw new Exception("Edge 没能启动");
+            if (cancel.IsCancellationRequested) return false;
 
             // Keep the official browser available while the user confirms the challenge.
             prompt = BuildPromptForm(room);
             prompt.Show(owner);
 
-            DateTime deadline = DateTime.UtcNow.AddMinutes(10);   // 扫码登录要翻手机，给足时间
-            string cookies = null;
-            string cookieJson = null;
-            while (DateTime.UtcNow < deadline)
+            DateTime deadline = DateTime.UtcNow.AddMinutes(10);
+            Func<bool> stopped = delegate
             {
                 Application.DoEvents();
-                Thread.Sleep(700);
-                if (prompt.IsDisposed || browser.HasExited) return false;
+                return cancel.IsCancellationRequested || prompt.IsDisposed || browser.HasExited || DateTime.UtcNow >= deadline;
+            };
+            string cookies = null;
+            string cookieJson = null;
+            while (!stopped())
+            {
+                if (cancel.WaitHandle.WaitOne(700) || stopped()) return false;
                 string title = ReadTitleViaCdp(port, url);
+                if (stopped()) return false;
                 cookieJson = ReadCookiesViaCdpJson(port, url);
                 cookies = ExtractCookieHeader(cookieJson);
                 if (Passed(title, cookies)) break;
             }
 
-            if (prompt.IsDisposed || browser.HasExited || DateTime.UtcNow >= deadline) return false;
+            if (stopped()) return false;
             string verifiedTitle = ReadTitleViaCdp(port, url);
+            if (stopped()) return false;
             if (Passed(verifiedTitle, cookies))
             {
-                if (!PersistVerifiedCookies(verifiedTitle, cookies, cookieJson))
+                bool? saved = PersistVerifiedCookies(initial, verifiedTitle, cookies, cookieJson, cancel);
+                if (!saved.HasValue || stopped()) return false;
+                if (!saved.Value)
                 {
                     MessageBox.Show(owner, "验证已通过，但 cookie 保存失败。请检查目录权限后重试。",
                         "抖音验证", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -345,6 +374,7 @@ internal static class DouyinGuard
             if (prompt != null && !prompt.IsDisposed) { try { prompt.Close(); } catch (Exception) { } }
             // 只关我们自己起的那个 Edge 实例（用户平时开的 Edge 不受影响）
             try { if (browser != null && !browser.HasExited) browser.Kill(); } catch (Exception) { }
+            if (browser != null) browser.Dispose();
         }
     }
 

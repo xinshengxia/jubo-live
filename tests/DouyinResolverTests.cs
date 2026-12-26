@@ -41,7 +41,7 @@ internal static partial class HardeningTests
             Check(LoginState(evidence) == "unreadable" && (bool)LookupGet(evidence, "CannotDecrypt"), "识别操作系统无法解密旧凭据");
             Check(((string)LookupGet(evidence, "Reason")).Contains("重新登录"), "提供正确的恢复入口");
             Check((bool)ReviewCall(hub, "NeedsDouyinLoginRepair"), "旧凭据读取异常单独处理");
-            Check(!(bool)ReviewCall(guard, "PersistVerifiedCookies", "模拟直播", "ttwid=guest", null),
+            Check(!(bool)ReviewCall(guard, "PersistVerifiedCookies", DouyinLoginSnapshot(), "模拟直播", "ttwid=guest", null, System.Threading.CancellationToken.None),
                 "不以临时游客标记覆盖无法解密的登录会话");
             Check(File.ReadAllText(path) == fixture && File.ReadAllText(path + ".json") == fixture, "损坏证据原样保留");
             File.WriteAllText(path + ".json", "{\"cookies\":[{\"name\":\"sessionid_ss\",\"value\":\"fixture\",\"domain\":\".douyin.com\",\"path\":\"/\",\"secure\":true}]}");
@@ -62,7 +62,7 @@ internal static partial class HardeningTests
             object records = NewRecordList(NewRecord("sessionid_ss", "test-session", ".douyin.com", "/", true, true, 0));
             Check((bool)ReviewCall(DanmakuType("LoginCapture"), "Save", platform, records, null), "可通过正常登录恢复");
             Check(!(bool)ReviewCall(hub, "NeedsDouyinLoginRepair"), "有效的本地记录总是优先");
-            Check(!(bool)ReviewCall(guard, "PersistVerifiedCookies", "模拟直播", "ttwid=guest", null), "网页游客验证不能替换已登录的账号");
+            Check(!(bool)ReviewCall(guard, "PersistVerifiedCookies", DouyinLoginSnapshot(), "模拟直播", "ttwid=guest", null, System.Threading.CancellationToken.None), "网页游客验证不能替换已登录的账号");
             Check((string)ReviewCall(DanmakuType("PlatformLogin"), "CookieHeaderForUri", new Uri("https://live.douyin.com/123")) ==
                 "sessionid_ss=test-session", "原有账号仍可用于直播房间");
         });

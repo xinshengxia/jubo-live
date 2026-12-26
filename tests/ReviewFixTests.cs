@@ -324,7 +324,8 @@ internal static partial class HardeningTests
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 Check(!(bool)guardSave.Invoke(null, new object[] { "ttwid=unsaved" }), "保存失败必须返回 false");
-                Check(!(bool)ReviewCall(guard, "PersistVerifiedCookies", "合成直播间", "ttwid=unsaved", null), "验证通过但保存失败不能返回成功");
+                Check(!(bool)ReviewCall(guard, "PersistVerifiedCookies", DouyinLoginSnapshot(), "合成直播间",
+                    "ttwid=unsaved", null, CancellationToken.None), "验证通过但保存失败不能返回成功");
             }
             Check((string)ReviewCall(guard, "LoadCookies") != "ttwid=unsaved", "失败 cookie 不进入共享缓存");
             Check(File.ReadAllText(path).Trim() == "ttwid=fresh", "锁定文件保存失败保留磁盘旧值");

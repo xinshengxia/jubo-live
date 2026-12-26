@@ -545,7 +545,7 @@ internal static partial class LiveHub
             if (!InteractivePlaybackVerification)
                 throw new InvalidOperationException("抖音需要网页验证，请在启动器账号页完成验证后重试。");
             CurrentPlaybackCancellation.ThrowIfCancellationRequested();
-            if (DouyinGuard.Verify(null, target.Room))
+            if (DouyinGuard.Verify(null, target.Room, CurrentPlaybackCancellation))
                 result = FetchDouyinRoomResult(target.Room, false, "playback", CurrentPlaybackCancellation);
         }
         DouyinRoom info = result.Room;
