@@ -4,3 +4,5 @@ licenses/** -text -whitespace
 *.lua text eol=lf
 # Preserve the bundled style recipe and upstream file hashes across checkouts.
 assets/player-styles/** -text -whitespace
+/emoji-sheet.txt text eol=lf
+/emoji-sheet.png -text

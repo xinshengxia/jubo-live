@@ -33,6 +33,12 @@
 
 **PotPlayer 不在其中**：它是专有免费软件，其许可不允许再分发。本程序支持调用它，但需要用户自行安装并在界面里指定路径。
 
+### 弹幕表情字形
+
+彩色表情使用 [Noto Color Emoji 2.057](https://github.com/googlefonts/noto-emoji/tree/99701e07d3d1fe1bdbcdb14964547f0fd592966f/2D/fonts) 的字形，Copyright 2022 Google Inc.。包内分发渲染后的图集与码点映射。字体适用 SIL Open Font License 1.1，原文见 `licenses/NotoColorEmoji-LICENSE.txt`。字体、图集、清单和许可的摘要见 `licenses/SOURCES.json` 中的 `emojiAtlas`。
+
+图集和离线生成工具沿用同一项目的 [GPL-3.0 源码快照](https://github.com/xinshengxia/jubo-live-rust/tree/0a3352a0d461d6f826676601e9235089a8303840)，作者为 xinshengxia 及贡献者，原始许可见 `licenses/jubo-live-rust-GPL-3.0.txt`。本程序直接加载包内的 `emoji-sheet.png` 和 `emoji-sheet.txt`。
+
 ## 算法与数据的参考来源
 
 弹幕的接收、协议解析、重连与渲染都在本项目源码中用 C# 实现，不加载任何第三方弹幕客户端程序或弹幕 DLL。部分协议实现与查表参考了下列开源项目，并按各自许可保留了版权与许可原文：

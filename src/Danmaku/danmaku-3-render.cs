@@ -161,7 +161,7 @@ internal sealed class DanmakuTextCache
                 if (segments[i].IsImage && images[i] == null) imagesPending = true;
             string key = text + "\u0001" + color.ToArgb() + "\u0001" + ((int)(fontSize * 10))
                 + "\u0001" + fontFamily + "\u0001" + stroke + "\u0001" + strokeWidth + "\u0001" + ColorEmoji
-                + "\u0001" + ImageSignature(segments, images) + "\u0001" + BorderStyle;
+                + "\u0001" + ImageSignature(segments, images) + "\u0001" + BorderStyle + "\u0001" + EmojiSheet.Revision;
             SharedBitmap cached;
             if (_items.TryGetValue(key, out cached)) return cached.Acquire();
 
@@ -308,7 +308,7 @@ internal sealed class DanmakuTextCache
                 int emoEnd;
                 if (emoticons.TryMatchImagesAt(text, i, out emoUrls, out emoEnd))
                 {
-                    if (buffer.Length > 0) { list.Add(TextSegment(buffer.ToString(), fontFamily)); buffer.Length = 0; }
+                    FlushText(list, buffer, fontFamily);
                     Segment image = new Segment();
                     image.IsImage = true;
                     image.ImageUrls = emoUrls;
@@ -328,17 +328,40 @@ internal sealed class DanmakuTextCache
             // 后面跟 U+FE0F（变体选择符 16）= 明确要求彩色呈现。❤ 与 ❤️ 就靠它区分：
             // 前者是文字型（黑白轮廓），后者才是彩色 emoji。
             bool hasVs = (i + unit < text.Length && text[i + unit] == '\uFE0F');
+            bool textVariant = i + unit < text.Length && text[i + unit] == '\uFE0E';
             // 变体选择符本身没有字形，不管走哪条路都要吃掉，否则会被画成一个豆腐
-            int advance = unit + (hasVs ? 1 : 0);
+            int advance = unit + (hasVs || textVariant ? 1 : 0);
 
-            if (colorEmoji)
+            // Keep regional indicators in pairs. This atlas has no flag
+            // section, and Windows may only draw isolated boxed letters.
+            if (EmojiSheet.IsRegionalIndicator(codePoint) && i + unit + 1 < text.Length
+                && char.IsSurrogatePair(text, i + unit))
+            {
+                int second = char.ConvertToUtf32(text, i + unit);
+                if (EmojiSheet.IsRegionalIndicator(second))
+                {
+                    Rectangle flagCell;
+                    if (colorEmoji && EmojiSheet.TryGetFlagCell(codePoint, second, out flagCell))
+                    {
+                        FlushText(list, buffer, fontFamily);
+                        list.Add(new Segment { IsEmoji = true, CodePoint = codePoint, FlagSecond = second });
+                    }
+                    else
+                        buffer.Append('[').Append((char)('A' + codePoint - 0x1F1E6))
+                            .Append((char)('A' + second - 0x1F1E6)).Append(']');
+                    i += unit + 2;
+                    continue;
+                }
+            }
+
+            if (colorEmoji && !textVariant)
             {
                 // ① ZWJ 组合 / 键帽：必须整串，拆开就散架（👨‍👩‍👧 会变成三个人）
                 int sequenceEnd;
                 int sequence = EmojiSheet.MatchCluster(text, i, out sequenceEnd);
                 if (sequence >= 0)
                 {
-                    if (buffer.Length > 0) { list.Add(TextSegment(buffer.ToString(), fontFamily)); buffer.Length = 0; }
+                    FlushText(list, buffer, fontFamily);
                     Segment combined = new Segment();
                     combined.IsEmoji = true;
                     combined.Sequence = sequence;
@@ -351,37 +374,20 @@ internal sealed class DanmakuTextCache
                 //    所以直接丢掉（按基础 emoji 渲染）。精灵图没做 肤色×基字符 的组合格。
                 if (EmojiSheet.IsSkinTone(codePoint)) { i += advance; continue; }
 
-                // ③ 国旗要**成对**：两个区域指示符连在一起才是旗子，单渲染一个是「带框字母」
-                if (EmojiSheet.IsRegionalIndicator(codePoint) && i + unit + 1 < text.Length)
-                {
-                    int j = i + unit;
-                    bool pair2 = char.IsSurrogatePair(text, j);
-                    int second = pair2 ? char.ConvertToUtf32(text[j], text[j + 1]) : text[j];
-                    Rectangle flagCell;
-                    if (pair2 && EmojiSheet.TryGetFlagCell(codePoint, second, out flagCell))
-                    {
-                        if (buffer.Length > 0) { list.Add(TextSegment(buffer.ToString(), fontFamily)); buffer.Length = 0; }
-                        Segment flag = new Segment();
-                        flag.IsEmoji = true;
-                        flag.CodePoint = codePoint;
-                        flag.FlagSecond = second;
-                        list.Add(flag);
-                        i += unit * 2;
-                        continue;
-                    }
-                }
+                // A missing sequence falls back to its individual glyphs.
+                if (codePoint == 0x200D && buffer.Length == 0) { i += advance; continue; }
             }
 
             Rectangle cell;
             bool isEmoji = false, variant = false;
-            if (colorEmoji)
+            if (colorEmoji && !textVariant)
             {
                 if (hasVs && EmojiSheet.TryGetCell(codePoint, true, out cell)) { isEmoji = true; variant = true; }
                 else if (EmojiSheet.TryGetCell(codePoint, false, out cell)) isEmoji = true;
             }
             if (isEmoji)
             {
-                if (buffer.Length > 0) { list.Add(TextSegment(buffer.ToString(), fontFamily)); buffer.Length = 0; }
+                FlushText(list, buffer, fontFamily);
                 Segment emoji = new Segment();
                 emoji.IsEmoji = true;
                 emoji.CodePoint = codePoint;
@@ -391,17 +397,38 @@ internal sealed class DanmakuTextCache
             else buffer.Append(text, i, unit);
             i += advance;
         }
-        if (buffer.Length > 0) list.Add(TextSegment(buffer.ToString(), fontFamily));
-        if (list.Count == 0) list.Add(TextSegment(" ", fontFamily));
+        FlushText(list, buffer, fontFamily);
+        if (list.Count == 0) list.Add(new Segment { Text = " ", Family = fontFamily });
         return list;
     }
 
-    private static Segment TextSegment(string content, string baseFamily)
+    // Select a fallback for each text element rather than switching the
+    // whole Chinese sentence to the first symbol's font. Coalesce equal runs.
+    private static void FlushText(List<Segment> list, StringBuilder buffer, string baseFamily)
     {
-        Segment segment = new Segment();
-        segment.Text = content;
-        segment.Family = FontCoverage.PickFamily(content, baseFamily);
-        return segment;
+        if (buffer.Length == 0) return;
+        string text = buffer.ToString();
+        buffer.Length = 0;
+        int start = 0;
+        string family = null;
+        for (int i = 0; i < text.Length; )
+        {
+            int end = NextElementEnd(text, i);
+            int code = char.IsSurrogatePair(text, i) ? char.ConvertToUtf32(text, i) : text[i];
+            string next;
+            if (code >= 0x1F000 && code <= 0x1FAFF) next = "Segoe UI Emoji";
+            else if (code >= 0x20000 && code <= 0x2FA1F) next = "SimSun-ExtB";
+            else if (code < 128) next = baseFamily;
+            else next = FontCoverage.PickFamily(text.Substring(i, end - i), baseFamily);
+            if (family != null && family != next)
+            {
+                list.Add(new Segment { Text = text.Substring(start, i - start), Family = family });
+                start = i;
+            }
+            family = next;
+            i = end;
+        }
+        list.Add(new Segment { Text = text.Substring(start), Family = family });
     }
 
     // ---------------------------------------------------------------- 渲染

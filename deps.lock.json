@@ -153,6 +153,28 @@
       "license": "Apache-2.0（AntdUI，Copyright © Tom 2024-2030）",
       "note": "随包保留在 lib/antdui 的源构建副本；运行时仍由包根的 AntdUI.dll 加载",
       "upstreamCommit": "e08d95a155583b852f7cc119e7d0b9b8bba9ae76"
+    },
+    {
+      "name": "emoji-atlas",
+      "target": "emoji-sheet.png",
+      "source": "repo:emoji-sheet.png",
+      "version": "2.057",
+      "versionEvidence": "licenses/SOURCES.json · emojiAtlas",
+      "sha256": "5138ad7abb5174a608b9354eaa33a0def4cf2f572880b329855dfcf020800fcf",
+      "size": 4301833,
+      "license": "Noto Color Emoji (OFL-1.1)",
+      "note": "本地彩色表情图集"
+    },
+    {
+      "name": "emoji-layout",
+      "target": "emoji-sheet.txt",
+      "source": "repo:emoji-sheet.txt",
+      "version": "repository",
+      "versionEvidence": "licenses/SOURCES.json · emojiAtlas",
+      "sha256": "456d35ef067b532abf025e3b7244030043f1f117a9eb58c97c95bb68f9f29bb0",
+      "size": 3836,
+      "license": "GPL-3.0",
+      "note": "表情图集格子与码点映射"
     }
   ],
   "bundles": [

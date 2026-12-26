@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
@@ -32,7 +33,7 @@ using System.Windows.Forms;
 //  ② **GDI 和 GDI+ 都画不出彩色 emoji**。实测四条路径（DrawString / AddString+FillPath /
 //     TextRenderer(GDI) / 自己逐字回退），彩色像素**全都是 0**。本机 Segoe UI Emoji 是 COLRv1
 //     （paint graph，7.4MB，没有 CBDT/sbix/SVG 位图表），自己解析不划算。
-//     → 改成构建期用 Chrome 渲染一张精灵图（`emoji-sheet.png`），运行时查表贴图，**零运行时依赖**。
+//     → 使用随包的 Noto Emoji 精灵图，未收录的符号由本机字体绘制。
 // --------------------------------------------------------------------------------------------
 
 /// 判断某个字体到底有没有某个字：用 GDI 的 GetGlyphIndicesW（返回 0xFFFF = 缺字形）。
@@ -150,17 +151,14 @@ internal sealed class EmojiSheet
     private static int _columns = 48;
     private static int _plainCount = 3114;
     private static int _flagStart = 3828;
-    private static int _flagCount = 676;
+    private static int _flagCount;
     private static int _flagBase = 0x1F1E6;
     private static int _seqStart = 3828;
     private static int _seqCount = 0;
     /// 键 = 序列（**已去掉 U+FE0F**），值 = 相对 _seqStart 的偏移。
     /// 去掉 FE0F 是为了让「带变体选择符」和「不带」的写法都能命中同一格。
     private static readonly Dictionary<string, int> Sequences = new Dictionary<string, int>();
-    private static int[] _plainFrom = DefaultPlainFrom;
-    private static int[] _plainTo = DefaultPlainTo;
-    private static int[] _vsFrom = DefaultVsFrom;
-    private static int[] _vsTo = DefaultVsTo;
+    private static int[] _plainFrom, _plainTo, _vsFrom, _vsTo;
 
     private static readonly int[] DefaultPlainFrom = new int[]
     { 0x2600, 0x2B00, 0x2300, 0x1F000, 0x1F100, 0x1F300, 0x1F600, 0x1F680, 0x1F900, 0x1FA70,
@@ -174,6 +172,8 @@ internal sealed class EmojiSheet
     { 0x27BF, 0x2BFF, 0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D, 0x3297, 0x3299 };
 
     private static Bitmap _sheet;
+    private static bool[] _visibleCells;
+    private static int _storedColumns;
     private static bool _tried;
     private static string _path;
 
@@ -190,7 +190,10 @@ internal sealed class EmojiSheet
         if (!string.Equals(path, _path, StringComparison.Ordinal))
         {
             _tried = false;
+            if (_sheet != null) _sheet.Dispose();
             _sheet = null;
+            _visibleCells = null;
+            Revision++;
         }
         _path = path;
     }
@@ -204,22 +207,72 @@ internal sealed class EmojiSheet
 
     public static int CellSize { get { EnsureLoaded(); return _cell; } }
     public static int Columns { get { EnsureLoaded(); return _columns; } }
+    internal static int Revision { get; private set; }
+
+    private static void ResetManifest()
+    {
+        _cell = 40; _columns = 48; _plainCount = 3114;
+        _flagStart = _seqStart = 3828;
+        _flagCount = _seqCount = 0;
+        _flagBase = 0x1F1E6;
+        _plainFrom = DefaultPlainFrom; _plainTo = DefaultPlainTo;
+        _vsFrom = DefaultVsFrom; _vsTo = DefaultVsTo;
+        Sequences.Clear();
+    }
+
+    // The manifest covers whole Unicode ranges. A transparent cell is a
+    // missing glyph, not a blank picture. Scan alpha once when loading.
+    private static bool[] VisibleCells(Bitmap bitmap)
+    {
+        _storedColumns = Math.Min(_columns, bitmap.Width / _cell);
+        int rows = bitmap.Height / _cell;
+        bool[] occupied = new bool[checked(rows * _storedColumns)];
+        if (occupied.Length == 0) return occupied;
+        byte[] pixels = new byte[checked(_storedColumns * _cell * 4)];
+        BitmapData data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+            ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < rows * _cell; y++)
+            {
+                Marshal.Copy(IntPtr.Add(data.Scan0, checked(y * data.Stride)), pixels, 0, pixels.Length);
+                int start = y / _cell * _storedColumns;
+                for (int col = 0; col < _storedColumns; col++)
+                {
+                    if (occupied[start + col]) continue;
+                    int end = (col + 1) * _cell * 4;
+                    for (int x = col * _cell * 4 + 3; x < end; x += 4)
+                        if (pixels[x] != 0) { occupied[start + col] = true; break; }
+                }
+            }
+        }
+        finally { bitmap.UnlockBits(data); }
+        return occupied;
+    }
 
     private static void EnsureLoaded()
     {
         if (_tried) return;
         _tried = true;
+        ResetManifest();
         try
         {
             if (_path == null || !File.Exists(_path)) return;
             LoadManifest(Path.ChangeExtension(_path, ".txt"));
+            if (_cell <= 0 || _columns <= 0) return;
             // 直接按文件读，别锁住文件（用户可能想换一张）
             byte[] bytes = File.ReadAllBytes(_path);
             using (MemoryStream stream = new MemoryStream(bytes))
             using (Image image = Image.FromStream(stream))
                 _sheet = new Bitmap(image);
+            _visibleCells = VisibleCells(_sheet);
         }
-        catch (Exception) { _sheet = null; }
+        catch (Exception)
+        {
+            if (_sheet != null) _sheet.Dispose();
+            _sheet = null;
+            _visibleCells = null;
+        }
     }
 
     private static void LoadManifest(string path)
@@ -248,7 +301,7 @@ internal sealed class EmojiSheet
                 else if (key == "VS") { int[] f, t; ParseRanges(value, out f, out t); if (f != null) { _vsFrom = f; _vsTo = t; } }
             }
         }
-        catch (Exception) { /* 清单坏了就用内置默认值，不影响出图 */ }
+        catch (Exception) { ResetManifest(); }
     }
 
     private static void ParseRanges(string text, out int[] from, out int[] to)
@@ -292,7 +345,9 @@ internal sealed class EmojiSheet
     public static bool HasVariant(int codePoint)
     {
         EnsureLoaded();
-        return IndexOf(_vsFrom, _vsTo, codePoint) >= 0;
+        int index = IndexOf(_vsFrom, _vsTo, codePoint);
+        Rectangle source;
+        return index >= 0 && CellAt(_plainCount + index, out source);
     }
 
     /// 国旗：两个区域指示符**成对**才是旗子，单渲染一个是「带框字母」。
@@ -365,6 +420,12 @@ internal sealed class EmojiSheet
         EnsureLoaded();
         if (_sheet == null || _seqCount <= 0 || Sequences.Count == 0) return -1;
         if (start >= text.Length) return -1;
+        // Ordinary text cannot start a sequence without a following
+        // selector, joiner, modifier or keycap. Avoid two lists per glyph.
+        int next = start + (char.IsSurrogatePair(text, start) ? 2 : 1);
+        if (next >= text.Length || (text[next] != '\u200D' && text[next] != '\uFE0F'
+            && text[next] != '\u20E3' && !(char.IsSurrogatePair(text, next)
+                && IsSkinTone(char.ConvertToUtf32(text, next))))) return -1;
 
         List<int> codePoints = new List<int>();
         List<int> ends = new List<int>();
@@ -395,7 +456,8 @@ internal sealed class EmojiSheet
             StringBuilder key = new StringBuilder();
             for (int k = 0; k < take; k++) key.Append(char.ConvertFromUtf32(codePoints[k]));
             int offset;
-            if (!Sequences.TryGetValue(key.ToString(), out offset)) continue;
+            Rectangle cell;
+            if (!Sequences.TryGetValue(key.ToString(), out offset) || !TryGetSequenceCell(offset, out cell)) continue;
             int stop = ends[take - 1];
             while (stop < text.Length && text[stop] == '\uFE0F') stop++;
             end = stop;
@@ -407,12 +469,13 @@ internal sealed class EmojiSheet
     private static bool CellAt(int index, out Rectangle source)
     {
         source = new Rectangle();
-        if (index < 0) return false;
+        if (index < 0 || _sheet == null || _visibleCells == null) return false;
         int column = index % _columns;
         int row = index / _columns;
+        if (column >= _storedColumns || row >= _sheet.Height / _cell
+            || !_visibleCells[row * _storedColumns + column]) return false;
         int x = column * _cell;
         int y = row * _cell;
-        if (x + _cell > _sheet.Width || y + _cell > _sheet.Height) return false;
         source = new Rectangle(x, y, _cell, _cell);
         return true;
     }

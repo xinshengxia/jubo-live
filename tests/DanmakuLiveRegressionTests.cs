@@ -21,6 +21,113 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-专项", "满载长时 SC 复用折行并可翻到首条，过期后释放占位", TestScStackReuse);
         TestRunner.Add("弹幕-专项", "快捷键保存合并并发改动，及时解除已被明确修改的临时显示设置", TestOverlayMergedSave);
         TestRunner.Add("弹幕-专项", "关闭 SC 点击后仍可在滚动条上滚轮翻页，画面外区域不抢音量", TestScWheelOnTrack);
+        TestRunner.Add("弹幕-专项", "彩色表情单元有完整图像，透明符号、组合和旗帜不留空白", TestOverlayEmojiCells);
+        TestRunner.Add("弹幕-专项", "混排字形与 SC 正文逐段回退，图集缺失也能显示", TestOverlayEmojiFallback);
+    }
+
+    private static IList OverlaySegments(string text, string font, bool color)
+    {
+        var method = DanmakuType("DanmakuTextCache").GetMethod("Split", ReviewStatic, null,
+            new[] { typeof(string), typeof(string), typeof(bool) }, null);
+        return (IList)method.Invoke(null, new object[] { text, font, color });
+    }
+
+    private static int OverlayInk(string text, bool color, bool saturated)
+    {
+        var method = DanmakuType("DanmakuTextCache").GetMethod("Render", ReviewStatic, null,
+            new[] { typeof(string), typeof(Color), typeof(float), typeof(string), typeof(bool), typeof(int), typeof(bool) }, null);
+        using (var image = (Bitmap)method.Invoke(null, new object[] { text, Color.White, 32f, "Microsoft YaHei UI", true, 1, color }))
+        {
+            int count = 0;
+            for (int y = 0; y < image.Height; y++)
+            for (int x = 0; x < image.Width; x++)
+            {
+                Color pixel = image.GetPixel(x, y);
+                if (pixel.A > 80 && (!saturated || Math.Abs(pixel.R - pixel.B) > 35)) count++;
+            }
+            return count;
+        }
+    }
+
+    private static void TestOverlayEmojiCells()
+    {
+        Type sheet = DanmakuType("EmojiSheet");
+        string png = Path.Combine(Path.GetDirectoryName(sheet.Assembly.Location), "emoji-sheet.png");
+        sheet.GetMethod("SetPath").Invoke(null, new object[] { png });
+        Bitmap bitmap = (Bitmap)sheet.GetProperty("Sheet").GetValue(null, null);
+        Check(bitmap != null, "随包图集已加载");
+        Rectangle rect;
+        Check(!TryCell(sheet, 0x2605, false, out rect) && !TryCell(sheet, 0x2606, false, out rect),
+            "透明的黑星白星格应进入系统字形回退");
+        foreach (int code in new int[] { 0x1F602, 0x1F44D, 0x1F525, 0x1F389, 0x1F970, 0x2764 })
+        {
+            bool available = TryCell(sheet, code, code == 0x2764, out rect);
+            int ink = 0, edge = 0;
+            for (int y = rect.Top; y < rect.Bottom; y++)
+            for (int x = rect.Left; x < rect.Right; x++)
+                if (bitmap.GetPixel(x, y).A > 64)
+                {
+                    ink++;
+                    if (x == rect.Left || x == rect.Right - 1 || y == rect.Top || y == rect.Bottom - 1) edge++;
+                }
+            Check(available && ink > 80 && edge == 0, "彩色表情可见且未跨格 U+" + code.ToString("X"));
+        }
+        foreach (string cluster in new[] { "😂", "👍🏽", "👩‍💻", "🏳️‍🌈", "1️⃣" })
+        {
+            IList runs = OverlaySegments(cluster, "Arial", true);
+            Check(runs.Count == 1 && (bool)DanmakuScene.Get(runs[0], "IsEmoji") && OverlayInk(cluster, true, true) > 20,
+                "完整着色且只占一个表情单元 " + cluster);
+        }
+        IList flags = OverlaySegments("🇨🇳🇯🇵", "Arial", true);
+        string fallback = "";
+        foreach (object run in flags) fallback += (string)DanmakuScene.Get(run, "Text");
+        Check(fallback == "[CN][JP]", "缺少专用国旗图时显示可读的成对地区码");
+    }
+
+    private static void TestOverlayEmojiFallback()
+    {
+        Type sheet = DanmakuType("EmojiSheet");
+        string png = Path.Combine(Path.GetDirectoryName(sheet.Assembly.Location), "emoji-sheet.png");
+        string folder = ReviewDirectory();
+        try
+        {
+            sheet.GetMethod("SetPath").Invoke(null, new object[] { png });
+            Check(OverlayInk("★", true, false) > 30 && OverlayInk("★", true, true) == 0,
+                "星号仍由本机字体显示，未误取其他格子的彩色碎片");
+            IList mixed = OverlaySegments("A中B", "Arial", true);
+            Check(mixed.Count == 3 && (string)DanmakuScene.Get(mixed[0], "Family") == "Arial"
+                && (string)DanmakuScene.Get(mixed[1], "Family") != "Arial"
+                && (string)DanmakuScene.Get(mixed[2], "Family") == "Arial", "回退字体只作用于缺字片段");
+            using (var scene = new DanmakuScene(1280, 720))
+            {
+                scene.Sc(1);
+                object item = ((IList)DanmakuScene.Get(scene.Renderer, "_superChats"))[0];
+                DanmakuScene.Set(item, "Message", "★👩‍💻中文");
+                scene.Draw();
+                Check(string.Join("", (string[])DanmakuScene.Get(item, "CachedLines")) == "★👩‍💻中文",
+                    "SC 正文保留透明符号、组合表情与中文");
+            }
+            string testSheet = Path.Combine(folder, "synthetic.png");
+            using (var image = new Bitmap(16, 8))
+            {
+                image.SetPixel(11, 4, Color.Red);
+                image.Save(testSheet, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            File.WriteAllText(Path.ChangeExtension(testSheet, ".txt"),
+                "CELL=8\nCOLUMNS=3\nPLAINCOUNT=3\nPLAIN=2605-2607\nFLAGCOUNT=0\nSEQSTART=3\nSEQCOUNT=1\nSEQ=1F469-200D-1F4BB\n");
+            sheet.GetMethod("SetPath").Invoke(null, new object[] { testSheet });
+            Rectangle rect;
+            Check(!TryCell(sheet, 0x2605, false, out rect) && TryCell(sheet, 0x2606, false, out rect)
+                && rect.X == 8 && !TryCell(sheet, 0x2607, false, out rect), "透明、稀疏、越界三类单元互不挪用");
+            Check(OverlayInk("👩‍💻", true, false) > 20, "缺少 ZWJ 组合格仍有可见内容");
+            sheet.GetMethod("SetPath").Invoke(null, new object[] { Path.Combine(folder, "missing.png") });
+            Check(OverlayInk("★", true, false) > 30 && OverlayInk("😂", false, false) > 20, "整图缺失或关闭彩色时仍有字形");
+        }
+        finally
+        {
+            sheet.GetMethod("SetPath").Invoke(null, new object[] { png });
+            Directory.Delete(folder, true);
+        }
     }
 
     private static void TestScWheelOnTrack()

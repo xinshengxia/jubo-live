@@ -106,7 +106,7 @@ try {
         $requiredNotices = @('THIRD_PARTY_NOTICES.md', 'licenses/SOURCES.json',
             'licenses/douyinLive-LICENSE.txt', 'licenses/AllLive-LICENSE.txt', 'licenses/blivedm-LICENSE.txt',
             'licenses/libwebp-COPYING.txt', 'licenses/libwebp-PATENTS.txt', 'licenses/libwebp-AUTHORS.txt',
-            'licenses/WebView2-SDK-LICENSE.txt', 'licenses/WebView2-SDK-NOTICE.txt')
+            'licenses/WebView2-SDK-LICENSE.txt', 'licenses/WebView2-SDK-NOTICE.txt', 'licenses/NotoColorEmoji-LICENSE.txt')
         foreach ($notice in $requiredNotices) {
             if (-not $listed.ContainsKey($notice) -or $names[$notice].Length -eq 0) { throw "ZIP 缺少第三方声明/许可：$notice" }
         }
@@ -115,6 +115,19 @@ try {
         if ($licenseSources.schema -ne 'livehub-third-party-sources/1') { throw '第三方许可来源清单格式无效' }
         foreach ($notice in $requiredNotices | Where-Object { $_ -like 'licenses/*.txt' }) {
             if (@($licenseSources.files | Where-Object path -EQ $notice).Count -ne 1) { throw "许可来源清单缺少必需条目：$notice" }
+        }
+        foreach ($entryName in 'emoji-sheet.png','emoji-sheet.txt','assets/playback/bili-native.lua','assets/playback/session-metrics.lua') {
+            if (!$listed.ContainsKey($entryName) -or $names[$entryName].Length -eq 0) { throw "ZIP 缺少程序资源：$entryName" }
+        }
+        $atlas = $licenseSources.emojiAtlas
+        foreach ($entryName in 'emoji-sheet.png','emoji-sheet.txt','licenses/NotoColorEmoji-LICENSE.txt') {
+            $expectedDigest = switch ($entryName) {
+                'emoji-sheet.png' { $atlas.output_sha256 }
+                'emoji-sheet.txt' { $atlas.manifest_sha256 }
+                'licenses/NotoColorEmoji-LICENSE.txt' { $atlas.license_sha256 }
+            }
+            $registered = @($manifest.artifacts | Where-Object path -EQ $entryName)
+            if ($registered.Count -ne 1 -or $registered[0].sha256 -ne $expectedDigest) { throw "表情资源或许可摘要不一致：$entryName" }
         }
         foreach ($sourceRecord in $licenseSources.files) {
             $notice = [string]$sourceRecord.path

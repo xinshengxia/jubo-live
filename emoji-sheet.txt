@@ -1,6 +1,4 @@
-# 彩色 emoji 精灵图清单 —— 运行时（danmaku-7-emoji.cs）会读这个文件，
-# 这样格子尺寸与区段表只有一处定义，不会出现「图换了、代码没换」的错位。
-# 由 tools/gen-emoji-sheet.ps1 生成，勿手改。
+# Noto Emoji atlas. See licenses/SOURCES.json and tools/gen-emoji-sheet.ps1.
 CELL=40
 COLUMNS=48
 PLAINCOUNT=3114
