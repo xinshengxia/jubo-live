@@ -18,6 +18,8 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-完善", "新帧入队前回收超时消息", TestAdmissionExpiryBeforeFrame);
         TestRunner.Add("弹幕-完善", "系统校时不影响短队列", TestAdmissionClockJump);
         TestRunner.Add("弹幕-完善", "修改限速和容量时保留准入间隔", TestAdmissionSettingsReload);
+        TestRunner.Add("弹幕-完善", "缩短队列前应用新的屏蔽和高亮规则", TestAdmissionRuleReload);
+        TestRunner.Add("弹幕-完善", "同一时刻排队的弹幕按原顺序重新置顶或取消置顶", TestAdmissionPinReload);
         TestRunner.Add("弹幕-完善", "类型、UID、高亮置顶与正则超时", TestRoadmapRules);
         TestRunner.Add("弹幕-完善", "安全区、独立透明度与描边", TestRoadmapAppearance);
         TestRunner.Add("弹幕-完善", "礼物新旧协议、连击和事件限流", TestRoadmapEvents);
@@ -166,6 +168,61 @@ internal static partial class HardeningTests
             scene.Configure();
             Check(RoadmapCounter(scene, "Pending") == 0 && RoadmapCounter(scene, "QueueExpired") == 1,
                 "新等待预算按原入队时刻计算");
+        }
+    }
+    private static void TestAdmissionRuleReload()
+    {
+        foreach (bool block in new[] { true, false })
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow;
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "SmoothDanmaku", true);
+            DanmakuScene.Set(scene.Config, "AdmissionPerSecond", 5);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 800);
+            DanmakuScene.Set(scene.Config, "QueueCapacity", 2);
+            scene.Configure();
+            scene.Add("首条", 1); scene.Add("排队一", 1); scene.Add("排队二", 1);
+            DanmakuScene.Set(scene.Config, block ? "BlockKeywords" : "HighlightKeywords",
+                new[] { block ? "排队一" : "排队二" });
+            DanmakuScene.Set(scene.Config, "QueueCapacity", 1);
+            scene.Configure();
+            Check(RoadmapCounter(scene, "Pending") == 1 && RoadmapCounter(scene, "Filtered") == (block ? 1 : 0)
+                && RoadmapCounter(scene, "QueueFull") == (block ? 0 : 1), "热更新区分屏蔽与容量淘汰");
+            now = now.AddMilliseconds(200); scene.Call("Advance", now, 0.2f);
+            Check(scene.Flying.Count == 2 && (string)DanmakuScene.Get(scene.Flying[1], "Label") == "排队二",
+                "缩短队列时保留仍可见或刚设为高亮的弹幕");
+        }
+    }
+    private static void TestAdmissionPinReload()
+    {
+        foreach (string change in new[] { "remove-highlight", "pin", "unpin", "hide-top" })
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow;
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "MaxOnScreen", 1);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 800);
+            DanmakuScene.Set(scene.Config, "QueueCapacity", 2);
+            if (change == "remove-highlight") DanmakuScene.Set(scene.Config, "HighlightKeywords", new[] { "第二条" });
+            if (change == "unpin" || change == "hide-top") DanmakuScene.Set(scene.Config, "PinKeywords", new[] { "第一条" });
+            scene.Configure();
+            scene.Add("占位", 1); scene.Add("第一条", 6); scene.Add("第二条", 1);
+            Check(RoadmapCounter(scene, "Pending") == 2, "固定时钟下两条弹幕都已入队");
+            DanmakuScene.Set(scene.Config, "HighlightKeywords", new string[0]);
+            DanmakuScene.Set(scene.Config, "PinKeywords", change == "pin" ? new[] { "第二条" } : new string[0]);
+            DanmakuScene.Set(scene.Config, "ShowTop", change != "hide-top");
+            DanmakuScene.Set(scene.Config, "MaxOnScreen", 10);
+            DanmakuScene.Set(scene.Config, "QueueCapacity", 1);
+            scene.Configure();
+            scene.Call("Advance", now, 0.01f);
+            bool pinned = change == "pin";
+            object source = DanmakuScene.Get(scene.Flying[1], "Source");
+            Check((string)DanmakuScene.Get(source, "Text") == (pinned ? "第二条" : "第一条")
+                && (bool)DanmakuScene.Get(source, "Pinned") == pinned
+                && (int)DanmakuScene.Get(source, "Mode") == (pinned ? 5 : 6)
+                && RoadmapCounter(scene, "Filtered") == 0 && RoadmapCounter(scene, "QueueFull") == 1,
+                "重载后按当前规则及原入队顺序选择，并恢复原方向 " + change);
         }
     }
     private static void TestRoadmapRules()

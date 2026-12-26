@@ -859,8 +859,7 @@ internal sealed class DanmakuOverlayForm : Form
     // 仅会话专属文件里当前播放器自己的切源信号可以提前结束本层。
     internal static bool PlaybackDetached(string statePath, int pid)
     {
-        if (pid <= 0 || string.IsNullOrEmpty(statePath)
-            || (!File.Exists(statePath + ".playback0") && !File.Exists(statePath + ".playback1"))) return false;
+        if (pid <= 0 || string.IsNullOrEmpty(statePath)) return false;
         bool played;
         int quality;
         return LiveHub.ReadPlaybackPhase(statePath, pid, out played, out quality) == "detached";

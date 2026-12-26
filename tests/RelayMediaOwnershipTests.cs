@@ -18,6 +18,14 @@ internal static partial class HardeningTests
 
     private static void TestPotCandidatePolicy()
     {
+        const string testUrl = "https://media.example.invalid/room.flv?a=1&b=2";
+        string direct = (string)Call("PotPlayerArguments", testUrl, "频道 标题", true);
+        string normal = (string)Call("PotPlayerArguments", testUrl, "频道 标题", false);
+        Check(normal.StartsWith("/new ", StringComparison.Ordinal) && normal.Contains(testUrl)
+            && normal.Contains("频道 标题") && !normal.Contains("/referer="),
+            "普通流和中转不附加来源参数，保留完整播放地址与标题");
+        Check(direct == normal + " /referer=" + (string)Call("QuoteWindowsArg", "https://live.bilibili.com/"),
+            "B站 PotPlayer 直连只补公开来源，首选和同档备线共用");
         Type state = hub.GetNestedType("PotStartupState", BindingFlags.NonPublic);
         var ready = Enum.Parse(state, "Ready");
         var noMedia = Enum.Parse(state, "NoMedia");

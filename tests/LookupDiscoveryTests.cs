@@ -23,6 +23,13 @@ internal static partial class HardeningTests
     {
         Type discovery = LookupType("LookupDiscovery");
         string previous = "同名 主播 游戏/领域：旧游戏 战队/身份：旧身份 游戏/领域：重复";
+        Check((string)LookupCall(discovery, "Hint", previous, "游戏/领域") == "重复",
+            "重新编辑旧版追加的线索时保留最后一次填写的值");
+        string cleared = "同名 主播 游戏/领域：旧游戏 游戏/领域： 战队/身份： 外号/曾用名：新 外号";
+        string[] fields = Array.ConvertAll(new[] { "游戏/领域", "战队/身份", "外号/曾用名" },
+            label => (string)LookupCall(discovery, "Hint", cleared, label) ?? "");
+        Check((string)LookupCall(discovery, "WithHints", cleared, fields) == "同名 主播 外号/曾用名：新 外号",
+            "空线索不吞并后续字段，重新应用时不重复标签或丢失含空格的值");
         string updated = (string)LookupCall(discovery, "WithHints", previous, new[] { " 新游戏 ", "", "曾用名" });
         Check(updated == "同名 主播 游戏/领域：新游戏 外号/曾用名：曾用名"
             && (string)LookupCall(discovery, "Hint", updated, "游戏/领域") == "新游戏"

@@ -68,12 +68,15 @@ internal static partial class LiveHub
         return BiliCandidatesForQuality(root, flvOnly, 0);
     }
 
-    // Keep the requested bandwidth ceiling where possible. Only step up
-    // when the server offers no usable lower rendition of this format.
-    private static long BiliFallbackOrder(Dictionary<string, object> codec, int requested)
+    private static int BiliTier(Dictionary<string, object> codec)
     {
         int tier;
-        if (!int.TryParse(Field(codec, "current_qn"), out tier) || tier <= 0) return long.MaxValue;
+        return int.TryParse(Field(codec, "current_qn"), out tier) && tier > 0 ? tier : 0;
+    }
+
+    private static long BiliFallbackOrder(int tier, int requested)
+    {
+        if (tier == 0) return long.MaxValue;
         return tier <= requested ? -tier : tier;
     }
 
@@ -83,40 +86,41 @@ internal static partial class LiveHub
         if (Field(root, "code") != "0") return candidates;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var play = NestedDict(NestedDict(NestedDict(root, "data"), "playurl_info"), "playurl");
-        // 先匹配档位，再占用八条线路的预算，否则较早的低清 CDN 会挤掉请求档。
-        foreach (bool exact in requestedQn > 0 ? new[] { true, false } : new[] { false })
-        foreach (string preferred in flvOnly ? new[] { "flv" } : new[] { "flv", "fmp4", "ts" })
-        foreach (string codecName in new[] { "avc", "hevc" })
+        // 先排档位，再占用八条线路。直连 AVC 可以跨格式降档，避免多条原画
+        // CDN 挤掉更合适的分片流。精确命中和 HEVC 兜底仍保留原格式偏好。
+        string[] formats = flvOnly ? new[] { "flv" } : new[] { "flv", "fmp4", "ts" };
+        var codecs = from stream in BiliRows(play, "stream")
+                     from format in BiliRows(stream, "format")
+                     let formatIndex = Array.IndexOf(formats, Field(format, "format_name"))
+                     where formatIndex >= 0
+                     from codec in BiliRows(format, "codec")
+                     let name = Field(codec, "codec_name")
+                     where name == "avc" || name == "hevc"
+                     let tier = BiliTier(codec)
+                     let fallback = requestedQn > 0 && tier != requestedQn
+                     let hevcBackup = fallback && name == "hevc"
+                     orderby fallback, hevcBackup, hevcBackup ? formatIndex : 0,
+                         fallback ? BiliFallbackOrder(tier, requestedQn) : 0L,
+                         formatIndex, name == "hevc"
+                     select new { Row = codec, Format = formats[formatIndex], Name = name, Tier = tier };
+        foreach (var codec in codecs)
         {
-            var codecs = BiliRows(play, "stream")
-                .SelectMany(stream => BiliRows(stream, "format"))
-                .Where(format => Field(format, "format_name") == preferred)
-                .SelectMany(format => BiliRows(format, "codec"))
-                .Where(codec => Field(codec, "codec_name") == codecName);
-            if (!exact && requestedQn > 0)
-                codecs = codecs.OrderBy(codec => BiliFallbackOrder(codec, requestedQn));
-            foreach (var codec in codecs)
+            string path = Field(codec.Row, "base_url");
+            if (string.IsNullOrEmpty(path)
+                || !path.StartsWith("/", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)
+                || path.Length == 1 || path[1] == '?' || path.Contains("#")) continue;
+            foreach (var route in BiliRows(codec.Row, "url_info"))
             {
-                string path = Field(codec, "base_url");
-                if (string.IsNullOrEmpty(path)
-                    || !path.StartsWith("/", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)
-                    || path.Length == 1 || path[1] == '?' || path.Contains("#")) continue;
-                int quality;
-                int.TryParse(Field(codec, "current_qn"), out quality);
-                if ((requestedQn > 0 && quality == requestedQn) != exact) continue;
-                foreach (var route in BiliRows(codec, "url_info"))
+                Uri host;
+                if (!Uri.TryCreate(Field(route, "host"), UriKind.Absolute, out host) || host.AbsolutePath != "/"
+                    || host.Query.Length != 0 || host.Fragment.Length != 0 || host.UserInfo.Length != 0) continue;
+                string url = host.GetLeftPart(UriPartial.Authority) + path + Field(route, "extra");
+                if (IsSafeRemoteHttpUrl(url) && seen.Add(url))
                 {
-                    Uri host;
-                    if (!Uri.TryCreate(Field(route, "host"), UriKind.Absolute, out host) || host.AbsolutePath != "/"
-                        || host.Query.Length != 0 || host.Fragment.Length != 0 || host.UserInfo.Length != 0) continue;
-                    string url = host.GetLeftPart(UriPartial.Authority) + path + Field(route, "extra");
-                    if (IsSafeRemoteHttpUrl(url) && seen.Add(url))
-                    {
-                        candidates.Add(new BiliStreamCandidate {
-                            Url = url, Format = preferred, Codec = codecName, Quality = quality, Source = "bili"
-                        });
-                        if (candidates.Count == 8) return candidates;
-                    }
+                    candidates.Add(new BiliStreamCandidate {
+                        Url = url, Format = codec.Format, Codec = codec.Name, Quality = codec.Tier, Source = "bili"
+                    });
+                    if (candidates.Count == 8) return candidates;
                 }
             }
         }

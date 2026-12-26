@@ -289,6 +289,13 @@ internal static partial class HardeningTests
             Func<string, int, bool> detached = delegate(string path, int pid)
             { return (bool)check.Invoke(null, new object[] { path, pid }); };
             Check(!detached(null, 17) && !detached(state, 17), "无播放器状态时继续显示");
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            File.WriteAllText(state + ".metrics0", "v3 " + now + " 17 - - - - waiting - detached 2\n");
+            Check(detached(state, 17) && !detached(state, 18) && !detached(state + "-other", 17),
+                "只有新鲜的切离采样时也停止原会话的弹幕");
+            File.WriteAllText(state + ".metrics0", "v3 " + (now - 30) + " 17 - - - - waiting - detached 2\n");
+            Check(!detached(state, 17), "过期采样不能单独停止弹幕");
+            File.Delete(state + ".metrics0");
             File.WriteAllText(state + ".playback0", "v2 17 21 retrying 1 400\n");
             File.WriteAllText(state + ".playback1", "v2 17 20 detached 1 400\n");
             Check(!detached(state, 17), "重连时忽略较旧的切源标记");

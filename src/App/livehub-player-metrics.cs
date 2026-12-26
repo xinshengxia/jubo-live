@@ -192,6 +192,7 @@ internal static partial class LiveHub
             try
             {
                 string path = statePath + ".playback" + slot;
+                if (!File.Exists(path)) continue;
                 using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     byte[] bytes = new byte[128];

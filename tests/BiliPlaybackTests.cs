@@ -64,6 +64,36 @@ internal static partial class HardeningTests
         ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 10000);
         Check((int)ordered[0].GetType().GetProperty("Quality").GetValue(ordered[0], null) == 400,
             "B站原画档缺失时优先可用高清档");
+        var lowerHls = BiliFixtureFormat("fmp4", "https://198.18.1.11/");
+        ((Dictionary<string, object>[])lowerHls["codec"])[0]["current_qn"] = 150;
+        var lowerTs = BiliFixtureFormat("ts", "https://198.18.1.12/");
+        ((Dictionary<string, object>[])lowerTs["codec"])[0]["current_qn"] = 150;
+        var hevc = BiliFixtureFormat("flv", "https://198.18.1.13/");
+        var hevcCodec = ((Dictionary<string, object>[])hevc["codec"])[0];
+        hevcCodec["current_qn"] = 150;
+        hevcCodec["codec_name"] = "hevc";
+        stream["format"] = new[] { hevc, lowerTs, lowerHls, low };
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, false, 250);
+        Check((string)LookupGet(ordered[0], "Format") == "flv" && (string)LookupGet(ordered[0], "Codec") == "avc"
+            && (string)LookupGet(ordered[1], "Format") == "fmp4" && (string)LookupGet(ordered[2], "Format") == "ts",
+            "同档回退保持 H.264 连续流优先，分片流按格式顺序候补");
+        stream["format"] = new[] { hevc, exact };
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 250);
+        Check((string)LookupGet(ordered[0], "Codec") == "avc", "缺档时不因 HEVC 更低而跨编码降级");
+        stream["format"] = new[] { hevc };
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 250);
+        Check(ordered.Count == 1 && (string)LookupGet(ordered[0], "Codec") == "hevc", "无 H.264 线路时仍允许 HEVC");
+        crowded.Remove(exact);
+        crowded.Add(lowerTs); crowded.Add(lowerHls);
+        stream["format"] = crowded.ToArray();
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, false, 250);
+        var pot = (System.Collections.IList)Call("SameQualityPotCandidates", ordered);
+        Check(ordered.Count == 8 && pot.Count == 2 && (int)LookupGet(pot[0], "Quality") == 150
+            && (string)LookupGet(pot[0], "Format") == "fmp4" && (string)LookupGet(pot[1], "Format") == "ts",
+            "直连时八条过高档位的 FLV 不会挤掉可用的低档 H.264 和同档备用线路");
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 250);
+        Check(ordered.Count == 8 && (string)LookupGet(ordered[0], "Format") == "flv"
+            && (int)LookupGet(ordered[0], "Quality") == 400, "中转仅接受 FLV，分片流不参与降档");
         root["code"] = -1;
         Check(Call("BiliPlaybackUrl", root, false) == null, "平台拒绝时交给备用解析器");
     }

@@ -108,8 +108,13 @@ internal static partial class LiveHub
         }
         internal static string Hint(string text, string label)
         {
-            Match match = Regex.Match(text ?? "", @"(?:^|\s)" + Regex.Escape(label) + @"：(.+?)(?=\s(?:游戏/领域|战队/身份|外号/曾用名)：|$)");
-            return match.Success ? match.Groups[1].Value.Trim() : null;
+            // Earlier editors appended updates. Keep the last occurrence, even
+            // when it clears a value immediately before the next field.
+            MatchCollection matches = Regex.Matches(text ?? "", @"(?:^|\s)" + Regex.Escape(label)
+                + @"：(.*?)(?=\s(?:游戏/领域|战队/身份|外号/曾用名)：|$)", RegexOptions.Singleline);
+            if (matches.Count == 0) return null;
+            string value = matches[matches.Count - 1].Groups[1].Value.Trim();
+            return value.Length == 0 ? null : value;
         }
         internal static string RelevanceName(string value)
         {

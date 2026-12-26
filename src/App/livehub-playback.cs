@@ -536,7 +536,8 @@ internal static partial class LiveHub
             throw new InvalidOperationException("没解析出 " + PlatformName(target.Platform) + " 的直播地址");
         target.PotPlaybackTitle = SafeTitle(title);
         if (plan.NeedsRelay) url = PotRelayUrl(target);
-        plan.Arguments = PotPlayerArguments(url, target.PotPlaybackTitle);
+        plan.Arguments = PotPlayerArguments(url, target.PotPlaybackTitle,
+            target.Platform == "bili" && !plan.NeedsRelay);
         return plan;
     }
 

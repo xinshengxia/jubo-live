@@ -209,7 +209,11 @@ internal sealed partial class DanmakuRenderer
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
         }
-        if (item != null && _config.ShowTop && _rules.Any(item.Text, _config.PinKeywords))
+        return item;
+    }
+    private DanmakuItem ApplyPinRule(DanmakuItem item)
+    {
+        if (_config.ShowTop && _rules.Any(item.Text, _config.PinKeywords))
         { item = item.Copy(); item.Mode = 5; item.Pinned = true; }
         return item;
     }

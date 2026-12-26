@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 
 internal sealed class DanmakuCounters
 {
@@ -19,13 +20,15 @@ internal sealed partial class DanmakuRenderer
     private TimeSpan AdmissionNow { get { return AdmissionClock == null ? _admissionTimer.Elapsed : AdmissionClock(); } }
     private sealed class AdmissionItem
     {
-        internal DanmakuItem Item;
+        internal DanmakuItem Source, Item;
+        internal long Sequence;
         internal string Key;
         internal int Count = 1, Priority;
         internal TimeSpan Enqueued, Expires;
     }
     private readonly DanmakuCounters _stats = new DanmakuCounters();
     private readonly List<AdmissionItem> _admission = new List<AdmissionItem>();
+    private long _admissionSequence;
     private TimeSpan? _lastAdmission;
     internal DanmakuCounters GetCounters() { return _stats.Copy(_admission.Count); }
     public string StatisticsText
@@ -81,9 +84,10 @@ internal sealed partial class DanmakuRenderer
         if (original.Mode < 0 || original.Mode > 7) { _stats.Unsupported++; DroppedCount++; return; }
         if ((original.Mode == 7 && !_config.ShowAdvancedText) || (original.Mode != 7 && IsBlocked(original)))
         { _stats.Filtered++; return; }
-        DanmakuItem item = PrepareDanmaku(original);
-        if (item == null) { _stats.Unsupported++; DroppedCount++; return; }
-        if (original.Mode == 7 && IsBlocked(item)) { _stats.Filtered++; return; }
+        DanmakuItem source = PrepareDanmaku(original);
+        if (source == null) { _stats.Unsupported++; DroppedCount++; return; }
+        if (original.Mode == 7 && IsBlocked(source)) { _stats.Filtered++; return; }
+        DanmakuItem item = ApplyPinRule(source);
         string key = MergeKey(item);
         if (MergeActive(key, 1)) { _stats.Merged++; return; }
         if (_config.BlockDuplicate)
@@ -92,9 +96,9 @@ internal sealed partial class DanmakuRenderer
                 { pending.Count = Math.Min(9999, pending.Count + 1); _stats.Merged++; return; }
         bool density = RateBusy(item);
         if (!density && TryAdmit(item, key, 1)) { Admitted(); return; }
-        EnqueueDanmaku(item, key, density);
+        EnqueueDanmaku(source, item, key, density);
     }
-    private void EnqueueDanmaku(DanmakuItem item, string key, bool density)
+    private void EnqueueDanmaku(DanmakuItem source, DanmakuItem item, string key, bool density)
     {
         if (_config.QueueWaitMs <= 0)
         { if (density) _stats.Density++; else _stats.NoSpace++; DroppedCount++; return; }
@@ -109,6 +113,7 @@ internal sealed partial class DanmakuRenderer
             _admission.RemoveAt(weakest); _stats.QueueFull++; DroppedCount++;
         }
         AdmissionItem queued = new AdmissionItem();
+        queued.Source = source; queued.Sequence = _admissionSequence++;
         queued.Item = item; queued.Key = key; queued.Priority = priority; queued.Enqueued = AdmissionNow;
         queued.Expires = queued.Enqueued + TimeSpan.FromMilliseconds(_config.QueueWaitMs);
         int index = _admission.Count;
@@ -122,14 +127,29 @@ internal sealed partial class DanmakuRenderer
     }
     private void ReconfigureAdmission()
     {
+        if (_admission.Count == 0) return;
         TimeSpan wait = TimeSpan.FromMilliseconds(_config.QueueWaitMs);
         foreach (AdmissionItem pending in _admission)
         {
-            pending.Key = MergeKey(pending.Item);
             if (pending.Enqueued + wait < pending.Expires) pending.Expires = pending.Enqueued + wait;
         }
         ExpireAdmission(AdmissionNow);
+        // A newly blocked entry must not evict a visible one when shrinking.
+        // 先按原始方向过滤，再按新规则置顶。原有置顶副本不能替代原消息参与下一轮判断。
+        _stats.Filtered += _admission.RemoveAll(pending => IsBlocked(pending.Source));
+        foreach (AdmissionItem pending in _admission)
+        {
+            pending.Item = ApplyPinRule(pending.Source);
+            pending.Key = MergeKey(pending.Item);
+            pending.Priority = MessagePriority(pending.Item);
+        }
         // 队列按优先级降序排列，同级优先保留先到的消息。
+        if (_admission.Count > 1)
+        {
+            var ordered = _admission.OrderByDescending(row => row.Priority).ThenBy(row => row.Sequence).ToArray();
+            _admission.Clear();
+            _admission.AddRange(ordered);
+        }
         while (_admission.Count > _config.QueueCapacity)
         { _admission.RemoveAt(_admission.Count - 1); _stats.QueueFull++; DroppedCount++; }
     }

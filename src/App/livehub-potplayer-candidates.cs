@@ -41,9 +41,12 @@ internal static partial class LiveHub
         return matching;
     }
 
-    private static string PotPlayerArguments(string url, string title)
+    private static string PotPlayerArguments(string url, string title, bool biliDirect)
     {
-        return "/new " + QuoteWindowsArg(url) + " /title=" + QuoteWindowsArg(title);
+        // Direct Bilibili CDN requests require the public site origin. Keep
+        // credentials and room-specific headers out of the player command.
+        string arguments = "/new " + QuoteWindowsArg(url) + " /title=" + QuoteWindowsArg(title);
+        return biliDirect ? arguments + " /referer=" + QuoteWindowsArg("https://live.bilibili.com/") : arguments;
     }
 
     private static Process StartResolvedPlayer(Target target, string player, ProcessStartInfo start, CancellationToken cancel)
@@ -69,7 +72,8 @@ internal static partial class LiveHub
                 process.Dispose();
                 process = null;
                 var alternative = BuildPlayerProcessStartInfo(player, path,
-                    PotPlayerArguments(choices[index].Url, target.PotPlaybackTitle), null);
+                    PotPlayerArguments(choices[index].Url, target.PotPlaybackTitle,
+                        target.Platform == "bili" && !target.Relayed), null);
                 process = Process.Start(alternative);
                 if (process == null) break;
             }
