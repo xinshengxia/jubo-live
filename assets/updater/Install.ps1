@@ -224,14 +224,26 @@ function Start-CSharpUpdateCandidate($transaction,[string]$version,[ref]$restart
     $restart.Value=$false
     Confirm-UpdateJournal $transaction
 }
+function Read-OfflineUpdateCatalog([string]$path) {
+    # Check the size on the same file handle used for the read.
+    $stream=[IO.File]::Open($path,'Open','Read','Read')
+    try {
+        if($stream.Length -gt 65536){throw '签名清单过大，请选择同一次发布的 channel-v2.json。'}
+        $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$true)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
 function Apply-Update {
     $offlineText=$null
     if($env:JUBO_UPDATE_OFFLINE_CATALOG){
-        if((Get-Item -LiteralPath $env:JUBO_UPDATE_OFFLINE_CATALOG).Length -gt 65536){throw '签名清单过大'}
-        $offlineText=[IO.File]::ReadAllText($env:JUBO_UPDATE_OFFLINE_CATALOG)
+        $offlineText=(Read-OfflineUpdateCatalog $env:JUBO_UPDATE_OFFLINE_CATALOG)
         $record=Read-SignedCatalog $offlineText
         if(!(Test-CatalogFreshness $record ([DateTimeOffset]::UtcNow))){throw '离线签名通告尚未生效或已过期'}
     }else{$record=Get-Catalog}
+    if(!$env:JUBO_UPDATE_OFFLINE_CATALOG -and $env:JUBO_UPDATE_EXPECTED_VERSION -and
+        $record.version -cne $env:JUBO_UPDATE_EXPECTED_VERSION){
+        throw '可用版本已改变，请重新检查后再确认安装。'
+    }
     if([version]$record.version -le [version]$currentVersion){throw '当前版本已经是此清单中的最新版本'}
     $prefix=if($Product -eq 'cs'){'jubo-live'}else{'jubo-live-rust'}
     $name="$prefix-$($record.version)-win-x64-$variant.zip"

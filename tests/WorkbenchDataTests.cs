@@ -33,7 +33,12 @@ internal static partial class HardeningTests
             File.WriteAllText(Path.Combine(runtime, "bili-cookies.txt"), "SYNTHETIC_PRIVATE_VALUE");
             File.WriteAllText(Path.Combine(runtime, "login-profile", "secret.txt"), "SYNTHETIC_PRIVATE_VALUE");
             string log = Path.Combine(runtime, "logs", "danmaku.log");
-            File.WriteAllText(log, "normal line\nCookie: SYNTHETIC_PRIVATE_VALUE\nhttps://example.invalid/path?token=SYNTHETIC_PRIVATE_VALUE\nready\n");
+            File.WriteAllText(log, "normal line\nCookie: SYNTHETIC_PRIVATE_VALUE\nhttps://example.invalid/path?token=SYNTHETIC_PRIVATE_VALUE\nready\n"
+                + "一 WSS://example.invalid/SYNTHETIC_PRIVATE_VALUE 二 Ws://example.invalid/SYNTHETIC_PRIVATE_VALUE 三\n"
+                + "access_token = SYNTHETIC_PRIVATE_VALUE\naccess_key: SYNTHETIC_PRIVATE_VALUE\n"
+                + "{\"bili_jct\":\"SYNTHETIC_PRIVATE_VALUE\"}\nacf_auth=SYNTHETIC_PRIVATE_VALUE\n"
+                + "sid_guard: SYNTHETIC_PRIVATE_VALUE\nsession ready, 20 tokens\n"
+                + "[音画异常标记] session=SYNTHETIC_PRIVATE_VALUE platform=bili player=mpv reconnects:2\n");
             Type type = WorkbenchDataType();
             IList favoriteRows = (IList)ReviewCall(type, "ReadFavoriteRows", favorites);
             Check(favoriteRows.Count == 1 && ((string[])favoriteRows[0])[2] == "12345", "收藏窗口按真实格式解析平台与房间");
@@ -52,6 +57,8 @@ internal static partial class HardeningTests
             Check(cache.Count == 1 && ((string[])cache[0])[0] == "session-example.state.txt", "缓存列表不遍历凭据或登录profile");
             string preview = (string)ReviewCall(type, "ReadLogPreview", log);
             Check(preview.Contains("normal line") && preview.Contains("ready") && !preview.Contains("SYNTHETIC_PRIVATE_VALUE"), "日志查看过滤凭据和URL并保留普通内容");
+            Check(preview.Contains("一 [URL] 二 [URL] 三") && preview.Contains("session ready, 20 tokens"), "日志查看过滤混合协议并保留普通单词");
+            Check(preview.Contains("[会话] platform=bili player=mpv reconnects:2"), "音画异常日志保留诊断内容并隐藏会话值");
             Check(((string)ReviewCall(type, "ReadLogPreview", Path.Combine(runtime, "bili-cookies.txt"))).Contains("不属于"), "日志入口不能读取Cookie文件");
         }
         finally { Directory.Delete(root, true); }

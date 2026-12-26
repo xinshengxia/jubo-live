@@ -522,6 +522,141 @@ internal static partial class HardeningTests
             Check(status.Text == prompt && !add.Enabled, "上次收藏失败也不能把新查询的提示改成旧错误");
         });
     }
+    private static void TestLookupInterruptedWork()
+    {
+        WithHiddenLookup(delegate(object ui)
+        {
+            var service = LookupGet(ui, "Service");
+            var list = (System.Windows.Forms.ListBox)LookupGet(ui, "Candidates");
+            var status = (System.Windows.Forms.Label)LookupGet(ui, "Status");
+            var verifier = LookupGet(ui, "Verifier");
+            LookupDelegate(service, "PlatformSearch", delegate { throw new OperationCanceledException(); });
+            LookupCall(ui, "BeginSearch", false, false); WaitLookupIdle(ui);
+            Check(list.Enabled && LookupGet(ui, "queryCancel") == null && status.Text.Contains("重试"),
+                "服务内部取消后查询控件立即恢复");
+            LookupDelegate(service, "PlatformSearch", delegate
+            { return LookupResult(LookupCandidate("bili", "123", "456")); });
+            LookupCall(ui, "BeginSearch", false, false); WaitLookupIdle(ui);
+            LookupDelegate(service, "Optimize", delegate { throw new OperationCanceledException(); });
+            LookupCall(ui, "BeginOptimize"); WaitLookupIdle(ui);
+            Check(list.Enabled && list.Items.Count == 1 && (bool)LookupGet(LookupGet(ui, "More"), "Enabled")
+                && (bool)LookupGet(LookupGet(ui, "Deep"), "Enabled"), "优化中断后可重试或继续翻页");
+            LookupDelegate(verifier, "Transport", delegate(object[] args)
+            {
+                return LookupReply(200, ((string)args[0]).Contains("/Master/info")
+                    ? "{\"code\":0,\"data\":{\"info\":{\"uid\":123,\"uname\":\"合成主播\"}}}"
+                    : "{\"code\":0,\"data\":{\"room_id\":456,\"uid\":123}}", null);
+            });
+            list.SelectedIndex = 0; WaitLookupIdle(ui);
+            Check(LookupGet(list.SelectedItem, "verified_at") != null, "初次核验成功并显示时间");
+            LookupDelegate(verifier, "Transport", delegate { throw new OperationCanceledException(); });
+            LookupCall(ui, "VerifySelectedCandidate", true); WaitLookupIdle(ui);
+            Check(status.Text.Contains("超时") && LookupGet(list.SelectedItem, "verified_at") == null
+                && (bool)LookupGet(LookupGet(ui, "Resolve"), "Enabled")
+                && !(bool)LookupGet(LookupGet(ui, "Add"), "Enabled")
+                && !(bool)LookupGet(LookupGet(ui, "OpenRoom"), "Enabled"),
+                "重新核验超时清除旧成功时间，允许重试但禁止打开与收藏");
+        });
+    }
+    private static void TestLookupRetryScopes()
+    {
+        WithHiddenLookup(delegate(object ui)
+        {
+            var list = (System.Windows.Forms.ListBox)LookupGet(ui, "Candidates");
+            var status = (System.Windows.Forms.Label)LookupGet(ui, "Status");
+            var service = LookupGet(ui, "Service");
+            var pages = (Dictionary<string, int>)LookupGet(ui, "nextPages");
+            LookupSet(LookupGet(ui, "Platform"), "SelectedIndex", 4);
+            LookupDelegate(service, "PlatformSearch", delegate(object[] args)
+            {
+                string scope = (string)args[0];
+                if (scope == "huya") throw new OperationCanceledException();
+                return LookupResult(LookupCandidate(scope, "111", "222"));
+            });
+            LookupCall(ui, "BeginSearch", false, false); WaitLookupIdle(ui);
+            Check(list.Items.Count == 3 && pages.Count == 4 && pages["huya"] == 1 && pages["bili"] == 2,
+                "单个平台中断时保留其他平台结果，只重试该平台第一页");
+            LookupDelegate(service, "PlatformPageSearch", delegate(object[] args)
+            {
+                string scope = (string)args[0];
+                if (scope == "bili") throw new OperationCanceledException();
+                return LookupResult(LookupCandidate(scope, "333", "444"));
+            });
+            LookupCall(ui, "BeginMore"); WaitLookupIdle(ui);
+            Check(list.Items.Count == 6 && pages["bili"] == 2 && pages["huya"] == 2 && pages["douyu"] == 3,
+                "翻页时平台中断不影响其他结果和各自页码");
+            Action<string> lateProgress = null;
+            LookupDelegate(service, "Optimize", delegate(object[] args)
+            { lateProgress = (Action<string>)args[4]; return LookupResult(); });
+            LookupCall(ui, "BeginOptimize"); WaitLookupIdle(ui);
+            string done = status.Text;
+            lateProgress("迟到的进度消息");
+            System.Windows.Forms.Application.DoEvents();
+            Check(done == status.Text && LookupGet(list, "Recommendation") == null && list.Items.Count == 6,
+                "空优化不把平台首项当成 AI 推荐，完成后忽略进度回调");
+            LookupSet(LookupGet(ui, "Input"), "Text", "抖音号：12345");
+            LookupCall(ui, "BeginSearch", false, false); WaitLookupIdle(ui);
+            Check(list.Items.Count == 1 && pages.Count == 1 && pages["douyin"] == 2,
+                "全部平台输入明确抖音号后只保留抖音下一页");
+            LookupCall(ui, "BeginMore"); WaitLookupIdle(ui);
+            Check(list.Items.Count == 2 && pages.Count == 1 && pages["douyin"] == 3,
+                "换词后翻页不再混入上一查询的其他平台");
+        });
+    }
+    private static void TestLookupEditedContext()
+    {
+        WithHiddenLookup(delegate(object ui)
+        {
+            var service = LookupGet(ui, "Service");
+            var input = LookupGet(ui, "Input");
+            var list = (System.Windows.Forms.ListBox)LookupGet(ui, "Candidates");
+            var status = (System.Windows.Forms.Label)LookupGet(ui, "Status");
+            LookupDelegate(service, "PlatformSearch", delegate { return LookupResult(LookupCandidate("bili", "111", "222")); });
+            LookupCall(ui, "BeginSearch", false, false); WaitLookupIdle(ui);
+            int optimizations = 0;
+            LookupDelegate(service, "Optimize", delegate { Interlocked.Increment(ref optimizations); return LookupResult(); });
+            string submitted = null;
+            LookupDelegate(service, "Ai", delegate(object[] args)
+            {
+                submitted = (string)args[1];
+                return LookupResult(LookupCandidate("bili", "333", "444"));
+            });
+            LookupSet(input, "Text", "新的主播");
+            LookupCall(ui, "BeginOptimize"); WaitLookupIdle(ui);
+            Check(optimizations == 0 && list.Items.Count == 0, "修改输入后不能提交上次候选进行优化");
+            LookupCall(ui, "BeginSearch", false, true); WaitLookupIdle(ui);
+            Check(submitted == "新的主播" && list.Items.Count == 1 && (string)LookupGet(list.Items[0], "room_id") == "444",
+                "AI 重新搜索只使用本次输入，不带入旧房间");
+            var entered = new ManualResetEvent(false);
+            var release = new ManualResetEvent(false);
+            CancellationToken verification = CancellationToken.None;
+            LookupDelegate(LookupGet(ui, "Verifier"), "Transport", delegate(object[] args)
+            {
+                verification = (CancellationToken)args[1];
+                entered.Set(); release.WaitOne(2000);
+                throw new OperationCanceledException();
+            });
+            try
+            {
+                list.SelectedIndex = 0;
+                Check(entered.WaitOne(1500), "合成核验已开始");
+                LookupSet(LookupGet(ui, "Platform"), "SelectedIndex", 4);
+                Check(verification.IsCancellationRequested && list.Items.Count == 0 && LookupGet(list, "Recommendation") == null
+                    && !(bool)LookupGet(LookupGet(ui, "Add"), "Enabled"), "切换范围撤销旧核验、旧置顶与收藏权限");
+            }
+            finally { release.Set(); }
+            string prompt = null;
+            LookupDelegate(ui, "BrowserSearch", delegate
+            {
+                LookupSet(input, "Text", "补充线索后");
+                prompt = status.Text;
+                throw new InvalidOperationException();
+            });
+            LookupCall(ui, "BeginBrowserSearch");
+            System.Windows.Forms.Application.DoEvents();
+            Check(prompt != null && status.Text == prompt && list.Items.Count == 0, "迟到的网页辅助错误不会覆盖新输入提示");
+        });
+    }
     private static void TestLookupPageContinuity()
     {
         WithHiddenLookup(delegate(object ui)
@@ -655,6 +790,11 @@ internal static partial class HardeningTests
             Check(form.DialogResult == System.Windows.Forms.DialogResult.None && !cancel.Enabled
                 && ((IList)LookupGet(LookupGet(ui, "Candidates"), "Items")).Count == 1,
                 "取消当前操作保留候选，不向查询对话框发出关闭结果");
+            LookupDelegate(service, "PlatformSearch", delegate { return LookupResult(LookupCandidate("bili", "333", "444")); });
+            LookupCall(LookupGet(ui, "Refresh"), "OnClick", EventArgs.Empty); WaitLookupIdle(ui);
+            IList rows = (IList)LookupGet(LookupGet(ui, "Candidates"), "Items");
+            Check(rows.Count == 1 && (string)LookupGet(rows[0], "room_id") == "444"
+                && (bool)LookupGet(LookupGet(ui, "Deep"), "Enabled"), "取消后可立即刷新，旧任务不会回填状态");
         });
     }
     private static void RegisterLookupCases()
@@ -672,6 +812,9 @@ internal static partial class HardeningTests
         TestRunner.Add("主播查询", "收藏确认、备份与去重", TestLookupFavorites);
         TestRunner.Add("主播查询", "真实控件事件、取消及旧响应隔离", TestLookupUiRaces);
         TestRunner.Add("主播查询", "查询交互保留手填收藏名并隔离异步保存结果", TestLookupFavoriteEdits);
+        TestRunner.Add("主播查询", "服务自行取消后恢复查询与核验操作", TestLookupInterruptedWork);
+        TestRunner.Add("主播查询", "跨平台中断与重搜时按实际平台保留进度", TestLookupRetryScopes);
+        TestRunner.Add("主播查询", "改变输入或范围后清理旧 AI 候选与核验状态", TestLookupEditedContext);
         TestRunner.Add("主播查询", "查询交互保留翻页进度和滚动位置", TestLookupPageContinuity);
         TestRunner.Add("主播查询", "查询交互刷新候选和网页辅助时同步筛选", TestLookupFilterRefresh);
         TestRunner.Add("主播查询", "查询交互跨平台收藏、重复反馈和按键归属", TestLookupFavoriteRoute);

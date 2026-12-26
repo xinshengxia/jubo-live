@@ -63,8 +63,8 @@ internal static partial class LiveHub
                     writer.BaseStream.Write(data, 0, data.Length);
                 }
             }
-            DateTime deadline = DateTime.UtcNow.AddSeconds(35);
-            while (DateTime.UtcNow < deadline)
+            var waiting = Stopwatch.StartNew();
+            while (waiting.Elapsed < TimeSpan.FromSeconds(35))
             {
                 if (CurrentPlaybackCancellation.IsCancellationRequested)
                 {
@@ -77,9 +77,8 @@ internal static partial class LiveHub
                     try { File.Delete(statusFile); } catch (Exception) { }
                     if (result == "OFFLINE") throw new InvalidOperationException(OfflinePlaybackMessage(target));
                     // READY <端口>：端口由中转回报，启动器不再自己猜
-                    int readyPort;
-                    if (result.StartsWith("READY", StringComparison.Ordinal)
-                        && int.TryParse(result.Substring("READY".Length).Trim(), out readyPort) && readyPort > 0)
+                    int readyPort = RelayReadyPort(result);
+                    if (readyPort != 0 && !relay.HasExited)
                     {
                         target.PendingRelay = relay;
                         relay = null;
@@ -104,6 +103,15 @@ internal static partial class LiveHub
             + Path.Combine(RuntimeDir, target.SessionId == null
                 ? "relay-" + target.Platform + "-" + target.Room + ".log"
                 : "session-" + target.SessionId + ".log"));
+    }
+
+    private static int RelayReadyPort(string status)
+    {
+        int port;
+        return status != null && status.StartsWith("READY ", StringComparison.Ordinal)
+            && status.Length <= 11
+            && int.TryParse(status.Substring(6), NumberStyles.None, CultureInfo.InvariantCulture, out port)
+            && port > 0 && port <= 65535 ? port : 0;
     }
 
     // 中转状态文件：mpv 的 live-title.lua 和启动器界面都读它。
@@ -166,9 +174,16 @@ internal static partial class LiveHub
             RoomStateKind state = platform == "douyin"
                 ? DouyinStateFromRelay(ReadRelayDiagText(target), DateTime.UtcNow)
                 : RoomStateKind.Unknown;
-            if (state == RoomStateKind.Live) PlatformHealth.RecordRoomState(platform, room, state);
-            else state = RoomState(platform, room);
+            if (state != RoomStateKind.Live)
+            {
+                string note;
+                state = QueryRoomState(platform, room, out note);
+                // Playback can recover while a room-page request is pending.
+                if (platform == "douyin" && state != RoomStateKind.Live)
+                    state = DouyinStateAfterPoll(state, ReadRelayDiagText(target), DateTime.UtcNow);
+            }
             if (player.HasExited || MpvDetached(playerState, player.Id)) break;
+            PlatformHealth.RecordRoomState(platform, room, state);
             string marker = RoomStateFileText(platform, state).Split('|')[0];
             string snapshot = marker + "|" + (++sequence).ToString(CultureInfo.InvariantCulture) +
                 "|" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
@@ -178,6 +193,11 @@ internal static partial class LiveHub
             for (int tick = 0; tick < 10; tick++)
                 if (player.WaitForExit(1000) || MpvDetached(playerState, player.Id)) return;
         }
+    }
+
+    private static RoomStateKind DouyinStateAfterPoll(RoomStateKind observed, string latest, DateTime now)
+    {
+        return DouyinStateFromRelay(latest, now) == RoomStateKind.Live ? RoomStateKind.Live : observed;
     }
 
     private static RoomStateKind ReadSessionRoomState(Target target)
@@ -301,11 +321,17 @@ internal static partial class LiveHub
     // 这里只剩派发 —— 「哪家怎么查」从此只有一处定义。
     internal static RoomStateKind CheckRoomState(string platform, string room, out string note)
     {
-        IPlatformAdapter adapter = Platforms.Get(platform);
-        if (adapter == null) { note = "不认识的平台：" + platform; return RoomStateKind.Unknown; }
-        RoomStateKind state = adapter.GetRoomStateKind(room, out note);
+        RoomStateKind state = QueryRoomState(platform, room, out note);
         PlatformHealth.RecordRoomState(platform, room, state);
         return state;
+    }
+
+    // The playback watcher reconciles telemetry before publishing the result.
+    private static RoomStateKind QueryRoomState(string platform, string room, out string note)
+    {
+        IPlatformAdapter adapter = Platforms.Get(platform);
+        if (adapter == null) { note = "不认识的平台：" + platform; return RoomStateKind.Unknown; }
+        return adapter.GetRoomStateKind(room, out note);
     }
 
 
@@ -482,10 +508,10 @@ internal static partial class LiveHub
         return active < RelayMaxConnections;
     }
 
-    private static bool RelayShouldExit(bool served, int active, DateTime started, DateTime lastClient, DateTime now)
+    private static bool RelayShouldExit(bool served, int active, long started, long lastClient, long now)
     {
-        if (served) return active == 0 && (now - lastClient).TotalSeconds > RelayIdleExitSeconds;
-        return (now - started).TotalSeconds > RelayNoClientExitSeconds;
+        if (served) return active == 0 && now - lastClient > RelayIdleExitSeconds * 1000L;
+        return now - started > RelayNoClientExitSeconds * 1000L;
     }
 
     // 中转进程主体：先监听（PotPlayer 可以立刻连上排队），再解析上游地址，然后逐个连接转发
@@ -545,8 +571,9 @@ internal static partial class LiveHub
     private static void ServeRelay(TcpListener listener, string platform, string room, RelayFirstAddress firstAddress,
         RelayOutputOwnership ownership, RelayChannel channel)
     {
-        DateTime started = DateTime.UtcNow;
-        DateTime lastClient = DateTime.UtcNow;
+        // Keep the reconnect window independent of wall-clock corrections.
+        long started = PlaybackMs();
+        long lastClient = started;
         int[] active = new int[1];
         bool served = false;
         bool watchingMpv = false;
@@ -563,7 +590,8 @@ internal static partial class LiveHub
                 channel.Write(ownership, now);
                 lastFlow = now / 500;
             }
-            if (!watchingMpv && RelayShouldExit(served, Volatile.Read(ref active[0]), started, lastClient, DateTime.UtcNow)) break;
+            if (!watchingMpv && RelayShouldExit(served, Volatile.Read(ref active[0]), started,
+                Volatile.Read(ref lastClient), now)) break;
             if (!listener.Pending()) { Thread.Sleep(served ? 60 : 15); continue; }
             // PotPlayer 会先开一个连接探测、再开一个正式播放；必须并发服务，否则第二个连接被堵住（表现为有码率但黑屏）
             TcpClient client = listener.AcceptTcpClient();
@@ -576,7 +604,7 @@ internal static partial class LiveHub
             client.ReceiveTimeout = 5000;  // 空连接不能永久占用工作线程
             client.SendTimeout = 15000;
             served = true;
-            lastClient = DateTime.UtcNow;
+            Interlocked.Exchange(ref lastClient, PlaybackMs());
             Interlocked.Increment(ref active[0]);
             Thread worker = new Thread(delegate()
             {
@@ -596,7 +624,7 @@ internal static partial class LiveHub
                 finally
                 {
                     try { client.Close(); } catch (Exception) { }
-                    lastClient = DateTime.UtcNow;
+                    Interlocked.Exchange(ref lastClient, PlaybackMs());
                     Interlocked.Decrement(ref active[0]);
                 }
             });

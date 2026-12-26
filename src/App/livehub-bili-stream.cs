@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -67,6 +68,15 @@ internal static partial class LiveHub
         return BiliCandidatesForQuality(root, flvOnly, 0);
     }
 
+    // Keep the requested bandwidth ceiling where possible. Only step up
+    // when the server offers no usable lower rendition of this format.
+    private static long BiliFallbackOrder(Dictionary<string, object> codec, int requested)
+    {
+        int tier;
+        if (!int.TryParse(Field(codec, "current_qn"), out tier) || tier <= 0) return long.MaxValue;
+        return tier <= requested ? -tier : tier;
+    }
+
     private static List<BiliStreamCandidate> BiliCandidatesForQuality(Dictionary<string, object> root, bool flvOnly, int requestedQn)
     {
         var candidates = new List<BiliStreamCandidate>();
@@ -77,14 +87,18 @@ internal static partial class LiveHub
         foreach (bool exact in requestedQn > 0 ? new[] { true, false } : new[] { false })
         foreach (string preferred in flvOnly ? new[] { "flv" } : new[] { "flv", "fmp4", "ts" })
         foreach (string codecName in new[] { "avc", "hevc" })
-        foreach (var stream in BiliRows(play, "stream"))
-        foreach (var format in BiliRows(stream, "format"))
         {
-            if (Field(format, "format_name") != preferred) continue;
-            foreach (var codec in BiliRows(format, "codec"))
+            var codecs = BiliRows(play, "stream")
+                .SelectMany(stream => BiliRows(stream, "format"))
+                .Where(format => Field(format, "format_name") == preferred)
+                .SelectMany(format => BiliRows(format, "codec"))
+                .Where(codec => Field(codec, "codec_name") == codecName);
+            if (!exact && requestedQn > 0)
+                codecs = codecs.OrderBy(codec => BiliFallbackOrder(codec, requestedQn));
+            foreach (var codec in codecs)
             {
                 string path = Field(codec, "base_url");
-                if (Field(codec, "codec_name") != codecName || string.IsNullOrEmpty(path)
+                if (string.IsNullOrEmpty(path)
                     || !path.StartsWith("/", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)
                     || path.Length == 1 || path[1] == '?' || path.Contains("#")) continue;
                 int quality;

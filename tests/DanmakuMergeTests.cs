@@ -13,6 +13,7 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-合并", "拥挤时缩小保留计数、SC 不压缩滚动弹幕", TestMergeFallback);
         TestRunner.Add("弹幕-合并", "有限归一化、原文保留与合并窗口", TestMergeNormalization);
         TestRunner.Add("弹幕-合并", "配置变化后合并在屏弹幕并及时释放旧索引", TestMergeAfterReload);
+        TestRunner.Add("弹幕-合并", "固定弹幕到期帧的新重复项正常显示", TestMergeAtFixedExpiry);
         TestRunner.Add("弹幕-合并", "设置默认值、归一化与无窗口控件构造", TestMergeSettings);
         TestRunner.Add("弹幕-合并", "热度表情异步到位与实际寿命", TestMergeEmote);
         TestRunner.Add("弹幕-合并", "大字号粗描边不裁边", TestMergeStroke);
@@ -113,6 +114,26 @@ internal static partial class HardeningTests
             scene.Add("ABC 你好", 1);
             Check(scene.Flying.Count == 6, "超过自定义首条合并窗口后另建一条");
             AssertDanmakuScene(scene);
+        }
+    }
+
+    private static void TestMergeAtFixedExpiry()
+    {
+        foreach (int mode in new int[] { 4, 5 })
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow; scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "BlockDuplicate", true);
+            DanmakuScene.Set(scene.Config, "MaxOnScreen", 1);
+            DanmakuScene.Set(scene.Config, "DuplicateWindowMs", 15000);
+            scene.Configure(); scene.Add("重复内容", mode);
+            object first = scene.Flying[0];
+            now = now.AddSeconds(4);
+            scene.Add("重复内容", mode);
+            scene.Call("Advance", now, 0.01f);
+            Check(scene.Flying.Count == 1 && !object.ReferenceEquals(first, scene.Flying[0])
+                && (int)DanmakuScene.Get(scene.Flying[0], "RepeatCount") == 1,
+                "固定弹幕实际到期后同文消息独立上屏");
         }
     }
 

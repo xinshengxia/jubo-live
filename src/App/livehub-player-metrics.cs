@@ -217,6 +217,18 @@ internal static partial class LiveHub
             catch (IOException) { continue; }
             catch (UnauthorizedAccessException ex) { Diagnostics.Report("读取播放器状态", ex); }
         }
+        // mpv writes the phase and metrics separately. If the phase slot is
+        // locked, its last complete value may still say "playing" while the
+        // user has already replaced the stream. Detachment is terminal.
+        if (phase != "detached" && pid > 0 && !string.IsNullOrEmpty(statePath))
+        {
+            long stamp, generation;
+            string[] sample = LatestMpvSlot(statePath, pid, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out stamp);
+            if (sample != null && sample[0] == "v3" && sample[7] == "waiting"
+                && sample[8] == "-" && sample[9] == "detached"
+                && long.TryParse(sample[10], NumberStyles.None, MetricCulture, out generation) && generation > 0)
+                return "detached";
+        }
         return phase;
     }
 

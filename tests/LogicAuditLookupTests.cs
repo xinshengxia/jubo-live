@@ -82,6 +82,8 @@ internal static partial class HardeningTests
         object mismatch = LookupCall(verifier, "VerifyFresh", fresh, CancellationToken.None);
         Check((string)LookupGet(mismatch, "verification") == "mismatch" && requests.Count == 1,
             "刷新遇到直播页改属其他账号立即拒绝，不沿用旧身份或查询reflow");
+        Check(LookupGet(mismatch, "verified_at") == null && LookupGet(fresh, "verified_at") != null,
+            "核验失败不会继承旧成功时间，也不会改写原快照");
 
         requests.Clear();
         object reselected = LookupCall(verifier, "Verify", candidate, CancellationToken.None);
@@ -90,7 +92,7 @@ internal static partial class HardeningTests
 
         currentOwner = "MS4wLjfixture"; blockedReflow = true; requests.Clear();
         object blocked = LookupCall(verifier, "VerifyFresh", fresh, CancellationToken.None);
-        Check((string)LookupGet(blocked, "verification") == "blocked" && requests.Count == 2,
+        Check((string)LookupGet(blocked, "verification") == "blocked" && LookupGet(blocked, "verified_at") == null && requests.Count == 2,
             "新场次同样受阻时有限返回，不循环重试或恢复旧场次");
 
         requests.Clear();

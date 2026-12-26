@@ -26,6 +26,7 @@ internal static partial class HardeningTests
         TestRunner.Add("收藏导入导出", "大收藏备份往返与并发导入", TestLargeBackupAndConcurrentImport);
         TestRunner.Add("收藏导入导出", "编辑有效房间时保留无法识别的旧条目", TestSaveKeepsUnsupportedFavorites);
         TestRunner.Add("收藏导入导出", "文件级错误：不存在/过大/坏 JSON/无有效条目/非 UTF-8", TestFavoritesImportFileErrors);
+        TestRunner.Add("收藏导入导出", "兼容旧编码，拒绝将损坏的收藏与历史按替换字符写回", TestLibraryJsonEncoding);
         TestRunner.Add("收藏导入导出", "导出文件名格式", TestFavoritesExportFileName);
     }
 
@@ -376,6 +377,55 @@ internal static partial class HardeningTests
                 "文件导入：合法文件正常合并");
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private static void TestLibraryJsonEncoding()
+    {
+        string directory = ReviewDirectory();
+        FieldInfo favorites = hub.GetField("Favorites", Flags), history = hub.GetField("History", Flags);
+        object savedFavorites = favorites.GetValue(null), savedHistory = history.GetValue(null);
+        try
+        {
+            string path = Path.Combine(directory, "favorites.json"), recent = Path.Combine(directory, "history.json");
+            favorites.SetValue(null, path);
+            history.SetValue(null, recent);
+            foreach (Encoding encoding in new Encoding[] {
+                new UTF8Encoding(false), new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode,
+                Encoding.UTF32, new UTF32Encoding(true, true) })
+            {
+                File.WriteAllText(path, "{\"旧收藏\":\"123\"}", encoding);
+                Check(FavoritesHas(ImportFavoritesFile(path, FavoritesList()).Favorites, "旧收藏", "123")
+                    && FavoritesHas((List<KeyValuePair<string, string>>)Call("LoadFavoritesCore", true), "旧收藏", "123"),
+                    "保留旧编码收藏 " + encoding.WebName);
+            }
+            foreach (bool bom in new[] { false, true })
+            {
+                File.WriteAllText(path, "{\"X\":\"123\"}", new UTF8Encoding(bom));
+                byte[] raw = File.ReadAllBytes(path);
+                raw[Array.IndexOf(raw, (byte)'X')] = 0xff;
+                File.WriteAllBytes(path, raw);
+                Exception error = FavoritesTransferFailure(delegate { ImportFavoritesFile(path, FavoritesList()); });
+                Check(FavoritesErrorContains(error, typeof(InvalidDataException), "UTF-8"), "名称字节损坏时拒绝导入");
+                error = FavoritesTransferFailure(delegate { Call("SaveFavorites", FavoritesList("新增", "456")); });
+                Check(error is InvalidDataException && Convert.ToBase64String(File.ReadAllBytes(path)) == Convert.ToBase64String(raw),
+                    "收藏读取失败时原始字节保持不变");
+            }
+            File.WriteAllText(recent, "{\"bili\":[{\"Room\":\"123\",\"Name\":\"X\"}]}", new UTF8Encoding(true));
+            byte[] damaged = File.ReadAllBytes(recent);
+            damaged[Array.IndexOf(damaged, (byte)'X')] = 0xff;
+            File.WriteAllBytes(recent, damaged);
+            object snapshot = Call("LoadHistory");
+            Call("AddHistory", snapshot, Call("Parse", "bili:456", "bili"), "新播放");
+            Check(!(bool)Call("SaveHistory", snapshot)
+                && Convert.ToBase64String(File.ReadAllBytes(recent)) == Convert.ToBase64String(damaged),
+                "历史读取失败时不覆盖文件");
+        }
+        finally
+        {
+            favorites.SetValue(null, savedFavorites);
+            history.SetValue(null, savedHistory);
+            Directory.Delete(directory, true);
+        }
     }
 
     // ---------------- 9. 默认文件名 ----------------

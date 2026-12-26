@@ -233,6 +233,7 @@ internal static partial class LiveHub
         {
             var result = LookupData.Copy(input); result.verification = "unverified"; result.user_confirmed = false;
             result.account_verified = false; result.live_status = "unknown"; result.resolution_path = null; result.failure_code = null;
+            result.verified_at = null; result.verification_note = null;
             token.ThrowIfCancellationRequested();
             bool valid = LookupUrls.Candidate(result);
             string key = valid ? new JavaScriptSerializer().Serialize(new object[] {

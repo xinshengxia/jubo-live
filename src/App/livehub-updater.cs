@@ -24,7 +24,7 @@ internal static partial class LiveHub
         private static string UpdateCache { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JuboLive", "Updates", "cs"); } }
         private static Version CurrentVersion { get { return typeof(LiveHub).Assembly.GetName().Version; } }
 
-        private static Process OpenUpdater(string mode, string ticket, string zip = "", string catalog = "", bool cli = false)
+        private static Process OpenUpdater(string mode, string ticket, string zip = "", string catalog = "", bool cli = false, Version expected = null)
         {
             string path = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "updater", "Start-Update.ps1");
             var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
@@ -37,6 +37,7 @@ internal static partial class LiveHub
             info.EnvironmentVariables["JUBO_UPDATE_OFFLINE_ZIP"] = zip;
             info.EnvironmentVariables["JUBO_UPDATE_OFFLINE_CATALOG"] = catalog;
             info.EnvironmentVariables.Remove("JUBO_UPDATE_OWNER_START");
+            info.EnvironmentVariables["JUBO_UPDATE_EXPECTED_VERSION"] = expected == null ? "" : expected.ToString(3);
             var original = Environment.GetCommandLineArgs();
             info.EnvironmentVariables["JUBO_UPDATE_ARGS"] = cli ? "[]" : new JavaScriptSerializer().Serialize(new ArraySegment<string>(original, 1, original.Length - 1).ToArray());
             return Process.Start(info);
@@ -58,7 +59,7 @@ internal static partial class LiveHub
             if (!install || latest <= CurrentVersion) return;
             // Acknowledge only after the signed package is verified. Windows
             // must release this executable before the installer can replace it.
-            using (var worker = OpenUpdater("Install", ticket, cli: true))
+            using (var worker = OpenUpdater("Install", ticket, cli: true, expected: latest))
             {
                 while (!worker.WaitForExit(150))
                 {
@@ -155,7 +156,7 @@ internal static partial class LiveHub
             installUpdate.Visible = !installingUpdate;
             installUpdate.Enabled = availableUpdate != null && updateWorker == null;
             cancelUpdate.Visible = installingUpdate;
-            cancelUpdate.Enabled = installingUpdate;
+            cancelUpdate.Enabled = installingUpdate && !File.Exists(Path.Combine(UpdateRequest, "cancel"));
             localUpdate.Enabled = !installingUpdate;
             getUpdate.Text = availableUpdate == null ? "检查更新" : "更新到 " + availableUpdate.ToString(3);
         }
@@ -168,9 +169,13 @@ internal static partial class LiveHub
                 RunUpdate(false);
                 return;
             }
-            if (MessageBox.Show(form, "已发现正式版 " + availableUpdate.ToString(3) + "。现在下载并安装更新？",
+            Version offered = availableUpdate;
+            if (MessageBox.Show(form, "已发现正式版 " + offered.ToString(3) + "。现在下载并安装更新？",
                 "确认更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK)
-                InstallAvailableUpdate();
+            {
+                if (offered == availableUpdate) InstallAvailableUpdate();
+                else updateResult.Text = "可用版本已改变，请重新检查后再确认安装。";
+            }
         }
 
         private void InstallAvailableUpdate()
@@ -197,7 +202,8 @@ internal static partial class LiveHub
             ClearDownloadProgress();
             updateTicket = Guid.NewGuid().ToString("N");
             try {
-                updateWorker = OpenUpdater(install ? "Install" : "Check", updateTicket, zip, catalog);
+                updateWorker = OpenUpdater(install ? "Install" : "Check", updateTicket, zip, catalog,
+                    expected: install && zip.Length == 0 ? availableUpdate : null);
                 installingUpdate = install;
                 onlineInstall = install && zip.Length == 0;
                 updateDownloadTimer.Enabled = onlineInstall;
@@ -237,9 +243,15 @@ internal static partial class LiveHub
 
         private void UpdateDownloadDisplay(string request, string statusText, bool finished)
         {
+            if (!finished && installingUpdate && File.Exists(Path.Combine(request, "cancel")))
+            {
+                ClearDownloadProgress();
+                updateResult.Text = "正在取消安装…";
+                cancelUpdate.Enabled = false;
+                return;
+            }
             long downloaded, total;
             if (!finished && installingUpdate && onlineInstall && statusText == DownloadingStatus
-                && !File.Exists(Path.Combine(request, "cancel"))
                 && TryReadDownloadCounts(Path.Combine(request, "download.json"), out downloaded, out total))
             {
                 int value = (int)(1000m * downloaded / total);

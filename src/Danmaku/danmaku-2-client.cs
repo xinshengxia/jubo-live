@@ -749,7 +749,8 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
             var row = Dict(rows[i]);
             if (row != null) ordered.Add(row);
         }
-        ordered.Sort((a, b) => Long(a, "start_time", 0).CompareTo(Long(b, "start_time", 0)));
+        // 剩余位置不足时优先补回较新的消息，渲染器仍按开始时间排序。
+        ordered.Sort((a, b) => Long(b, "start_time", 0).CompareTo(Long(a, "start_time", 0)));
         foreach (var row in ordered) EmitSuperChat(row, true);
     }
 

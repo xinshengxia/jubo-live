@@ -25,6 +25,33 @@ internal static partial class HardeningTests
         TestRunner.Add("主窗流程", "并行取消与停止中重选房间不干扰当前操作", TestLauncherActionArbitration);
         TestRunner.Add("主窗流程", "房间双击遇上排序也不误开或重复播放", TestLauncherRoomClickIdentity);
         TestRunner.Add("主窗流程", "首页首帧立即恢复最近播放", TestLauncherInitialHistory);
+        TestRunner.Add("主窗流程", "取消安装后忽略迟到的下载进度", TestLauncherUpdateCancellation);
+    }
+
+    private static void TestLauncherUpdateCancellation()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form);
+            string request = ReviewDirectory();
+            try
+            {
+                File.WriteAllText(Path.Combine(request, "cancel"), "cancel");
+                LookupSet(form.Tag, "installingUpdate", true);
+                LookupSet(form.Tag, "onlineInstall", true);
+                LookupCall(form.Tag, "UpdateDownloadDisplay", request, "正在下载更新包…", false);
+                var label = WorkbenchFind(form, "updateResult");
+                Check(label.Text == "正在取消安装…", "不回到下载状态");
+                LookupCall(form.Tag, "UpdateDownloadDisplay", request, "已取消更新", true);
+                Check(label.Text == "已取消更新", "保留更新器最终结果");
+            }
+            finally
+            {
+                LookupSet(form.Tag, "installingUpdate", false);
+                LookupSet(form.Tag, "onlineInstall", false);
+                Directory.Delete(request, true);
+            }
+        });
     }
 
     private static void TestLauncherInitialHistory()

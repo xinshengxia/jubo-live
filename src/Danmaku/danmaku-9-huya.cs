@@ -499,6 +499,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
 
     private ClientWebSocket _socket;
     private volatile bool _stopping;
+    private readonly CancellationTokenSource _stop = new CancellationTokenSource();
     private HeartbeatAckWatch _heartbeatWatch = new HeartbeatAckWatch();
 
     public HuyaDanmakuClient(string room) { _roomInput = room; }
@@ -506,6 +507,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
     public void Stop()
     {
         _stopping = true;
+        _stop.Cancel();
         try { if (_socket != null) _socket.Dispose(); } catch (Exception) { }
     }
 
@@ -537,6 +539,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
 
     public void Run()
     {
+        if (_stopping) return;
         BuildEmoticons();   // 固定表，无网络、不会失败 —— 放循环外，只建一次
         int attempt = 0;
         while (!_stopping)
@@ -545,6 +548,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
             try
             {
                 if (_lChannelId == 0 && !ResolveRoom()) { Sleep(10000); continue; }
+                if (_stopping) break;
                 Connect();
                 Send(CommandRegisterGroup(_lChannelId));
                 _heartbeatWatch.Begin(Environment.TickCount);
@@ -573,11 +577,14 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
     /// lChannelId = 房间频道 id（PC 页 hyPlayerConfig.uid / liveChannel）—— **订阅组必须用这个**
     private bool ResolveRoom()
     {
+        if (_stopping) return false;
         string page = TryGet("https://www.huya.com/" + Uri.EscapeDataString(_roomInput), null);
+        if (_stopping) return false;
         // 房间页会把一部分重播标成 liveStatus-on；与启动器共用手机接口优先的四态判据。
         // 查询失败才退回已经下载好的页面，不能再把 REPLAY 文案误报成直播中。
         string stateNote;
         RoomStateKind roomState = LiveHub.CheckRoomState("huya", _roomInput, out stateNote);
+        if (_stopping) return false;
         _liveState = roomState == RoomStateKind.Unknown
             ? HuyaRoomState.Parse(page) : HuyaRoomState.FromRoomState(roomState);
         if (page != null)
@@ -593,6 +600,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
         if (_lChannelId == 0 || _lYyid == 0)
         {
             string mobile = TryGet("https://m.huya.com/" + Uri.EscapeDataString(_roomInput), null);
+            if (_stopping) return false;
             if (mobile != null)
             {
                 if (_lChannelId == 0) _lChannelId = JsonLong(mobile, "\"lChannelId\":");
@@ -602,6 +610,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
         // 手机接口仅补充昵称和频道 ID；短号错误响应不能覆盖网页状态。
         string cache = TryGet("https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid="
             + Uri.EscapeDataString(_roomInput), null);
+        if (_stopping) return false;
         if (cache != null)
         {
             _anchor = JsonString(cache, "\"nick\":");
@@ -666,11 +675,17 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
 
     private void Connect()
     {
+        _stop.Token.ThrowIfCancellationRequested();
         Status("虎牙：正在连接弹幕服务器…");
+        _stop.Token.ThrowIfCancellationRequested();
         _socket = new ClientWebSocket();
         _socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
-        using (CancellationTokenSource cts = new CancellationTokenSource(12000))
+        using (var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
+        {
+            cts.CancelAfter(12000);
             _socket.ConnectAsync(new Uri(WsUrl), cts.Token).Wait();
+        }
+        _stop.Token.ThrowIfCancellationRequested();
         _lastFrameTick = Environment.TickCount;
         _frameCount = 0;
         _heartbeatWatch = new HeartbeatAckWatch();
@@ -786,6 +801,7 @@ internal sealed class HuyaDanmakuClient : IDanmakuClient
             try
             {
                 buffer = DanmakuSocket.ReceiveMessage(socket, chunk);
+                if (_stopping) return;
                 if (buffer == null)
                 {
                     Status("虎牙：服务端关闭了连接");

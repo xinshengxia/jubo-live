@@ -9,6 +9,32 @@ Copy-Item -LiteralPath (Join-Path $Source 'assets/updater') -Destination $code -
 . (Join-Path $code 'Core.ps1')
 . (Join-Path $code 'Install.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+& {
+    $localCatalog=Join-Path $Workspace 'test-size.json'
+    [IO.File]::WriteAllBytes($localCatalog,(New-Object byte[] 65537))
+    $rejected=$false
+    try { Read-OfflineUpdateCatalog $localCatalog } catch { $rejected=$_.Exception.Message -match '签名清单过大' }
+    if(!$rejected){throw 'Oversized local catalog accepted'}
+    [IO.File]::WriteAllText($localCatalog,'{}',[Text.Encoding]::UTF8)
+    if((Read-OfflineUpdateCatalog $localCatalog) -cne '{}'){throw 'Local catalog with UTF-8 BOM not readable'}
+}
+# The catalog may have advanced while the confirmation dialog was open.
+& {
+    function Get-Catalog { [pscustomobject]@{version='2.0.1'} }
+    $expected=$env:JUBO_UPDATE_EXPECTED_VERSION
+    $offline=$env:JUBO_UPDATE_OFFLINE_CATALOG
+    try {
+        $currentVersion='1.0.0'
+        $env:JUBO_UPDATE_OFFLINE_CATALOG=$null
+        $env:JUBO_UPDATE_EXPECTED_VERSION='2.0.0'
+        $rejected=$false
+        try { Apply-Update } catch { $rejected=$_.Exception.Message -match '可用版本已改变' }
+        if(!$rejected){throw 'Installer accepted a different release than the one confirmed'}
+    } finally {
+        $env:JUBO_UPDATE_EXPECTED_VERSION=$expected
+        $env:JUBO_UPDATE_OFFLINE_CATALOG=$offline
+    }
+}
 $fixture=Join-Path $Workspace 'fixture'
 [IO.Directory]::CreateDirectory("$fixture/assets/updater")|Out-Null
 [IO.File]::WriteAllText("$fixture/看直播.exe",'fixture replacement')

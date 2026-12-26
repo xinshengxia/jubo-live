@@ -46,6 +46,7 @@ internal static partial class HardeningTests
             Check(((string)ReviewCall(health, "Endpoint", p)).StartsWith("https://"), p + "：只检查官方HTTPS地址");
         }
         Check(LoginState(ReviewCall(health, "Evaluate", "bili", 200, "{\"code\":0,\"data\":{\"isLogin\":true}}")) == "unknown", "缺少账号身份字段不能标有效");
+        Check(LoginState(ReviewCall(health, "Evaluate", "douyu", 200, "livehubLoginCheck({\"error\":0,\"data\":{}}")) == "unknown", "不完整的回调不能标有效");
         Check(LoginState(ReviewCall(health, "Evaluate", "douyin", 200, "{\"status_code\":8,\"status_msg\":\"需要验证\"}")) == "unknown", "抖音相同错误码但语义不同不误判过期");
     }
     private static void SaveLoginFixture(string path, string name, string value, string domain, long expires)
@@ -113,10 +114,22 @@ internal static partial class HardeningTests
             SaveLoginFixture(path, "SESSDATA", "fixture-secret-A", ".bilibili.com", 4102444800L);
             transport.SetValue(null, LookupMakeDelegate(transport.FieldType, delegate {
                 return HealthReply(health, 200, "{\"code\":0,\"data\":{\"isLogin\":true,\"mid\":123}}"); }));
+            foreach (string identity in new[] { "456", "not-numeric", "123" })
+            {
+                object records = NewRecordList(
+                    NewRecord("SESSDATA", "synthetic", ".bilibili.com", "/", true, true, 0),
+                    NewRecord("DedeUserID", identity, ".bilibili.com", "/", true, true, 0),
+                    NewRecord("DedeUserID", "789", "live.bilibili.com", "/", true, true, 0),
+                    NewRecord("DedeUserID", "999", ".bilibili.com", "/", true, true, 1));
+                Check(LoginState(ReviewCall(health, "CheckRecords", "bili", records)) == (identity == "123" ? "valid" : "unknown"),
+                    "只核对当前登录检测域下未过期的账号标识，不将冲突或残缺会话标为有效");
+            }
             ReviewCall(health, "CheckAndSave", "bili", ReviewCall(health, "ReadLocal", "bili"));
             Check(LoginState(ReviewCall(health, "Get", "bili")) == "valid", "实际检测结果关联当前凭据显示有效");
             object valid = ReviewCall(health, "Get", "bili");
             long completion = (long)LookupGet(valid, "CheckedUtc");
+            Check((int)ReviewCall(health, "ManualDelay", valid, completion - TimeSpan.TicksPerSecond) == 0,
+                "系统时钟回拨不会延长手动检测冷却");
             Check((int)ReviewCall(health, "ManualDelay", valid, completion) == 10
                 && (int)ReviewCall(health, "ManualDelay", valid, completion + 9900 * TimeSpan.TicksPerMillisecond) == 1
                 && (int)ReviewCall(health, "ManualDelay", valid, completion + 10 * TimeSpan.TicksPerSecond) == 0,

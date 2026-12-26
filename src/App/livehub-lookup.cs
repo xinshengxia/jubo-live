@@ -1,7 +1,6 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -288,7 +287,16 @@ internal static partial class LiveHub
             string share = forceAi || pasted != null ? null : LookupData.Share(text);
             if (platform == "all" && !forceAi && pasted == null && share == null)
             {
-                if (Regex.IsMatch(text, @"^抖音号\s*[：:]")) return SearchCore("douyin", text, deep, false, token, progress, refresh);
+                if (Regex.IsMatch(text, @"^抖音号\s*[：:]"))
+                {
+                    // The scope selector still reads "all", but only Douyin owns the next page.
+                    var scoped = SearchCore("douyin", text, deep, false, token, progress, refresh);
+                    if (scoped.platforms.Count == 0)
+                        scoped.platforms.Add(new LookupPlatformOutcome { platform = "douyin", status = scoped.status,
+                            count = scoped.candidates.Count, cached = scoped.cached, searched_at = scoped.searched_at,
+                            error_code = scoped.error_code, note = scoped.note });
+                    return scoped;
+                }
                 Target link = LookupData.Direct("bili", text);
                 if (link != null && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]+$"))
                     return SearchCore(link.Platform, text, deep, false, token, progress, refresh);
@@ -430,14 +438,6 @@ internal static partial class LiveHub
         string key = LookupData.FavoriteKey(candidate);
         if (key == null || string.IsNullOrWhiteSpace(name)) throw new LookupFailure("unverified", "请先选中并核验数字房间号。");
         if (!ValidFavoriteName(name, out name)) throw new LookupFailure("invalid_name", "收藏名最多 256 个字符，且不能包含控制字符。");
-        foreach (var old in favorites)
-        {
-            Target target = Parse(old.Value, "bili");
-            if (target != null && target.Platform == candidate.platform && target.Room == candidate.room_id) return false;
-        }
-        var next = CreateFavoritesUpdate(favorites);
-        next.Add(new KeyValuePair<string, string>(name.Trim(), key));
-        if (File.Exists(Favorites)) File.Copy(Favorites, Favorites + ".before-lookup-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" + Guid.NewGuid().ToString("N") + ".bak", false);
-        SaveFavorites(next); favorites.Clear(); favorites.AddRange(next); return true;
+        return InsertLookupFavorite(name, key, favorites);
     }
 }

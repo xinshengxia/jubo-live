@@ -926,10 +926,14 @@ internal static partial class LiveHub
             Target target = Parse(key, platform);
             if (target == null || target.Platform != platform) return;
             string name = FavoriteName(target, favorites);
-            if (name.Length == 0 || MessageBox.Show(form, "删除收藏「" + name + "」？", "看直播", MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (name.Length == 0) return;
             var next = CreateFavoritesUpdate(favorites);
-            next.RemoveAll(favorite => FavoriteRoomKey(favorite.Value) == key);
+            int count = next.RemoveAll(favorite => FavoriteRoomKey(favorite.Value) == key);
+            if (count == 0) return;
+            string prompt = "删除收藏「" + name + "」？\n" + PlatformName(target.Platform) + " · 房间 " + target.Room;
+            if (count > 1) prompt += "\n此房间有 " + count + " 条收藏，将一并删除。";
+            if (MessageBox.Show(form, prompt, "看直播", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             await CommitFavorites(next, "删除收藏", "已删除 " + name);
         }
 
@@ -981,7 +985,7 @@ internal static partial class LiveHub
             {
                 var result = await Task.Run(delegate
                 {
-                    var snapshot = LoadFavoritesCore(true);
+                    var snapshot = new List<KeyValuePair<string, string>>();
                     return Tuple.Create(SaveLookupFavorite(candidate, name, snapshot), snapshot);
                 });
                 if (form.IsDisposed) return result.Item1;

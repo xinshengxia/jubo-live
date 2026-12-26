@@ -10,6 +10,9 @@ internal static partial class HardeningTests
 {
     private static void TestRelayPlayerLifetime()
     {
+        Check((int)Call("RelayReadyPort", "READY 65535") == 65535, "接受中转回报的有效端口上限");
+        foreach (string invalid in new[] { "READY 0", "READY 65536", "READY1234", "READY +12", "READY 4 2", "ERROR" })
+            Check((int)Call("RelayReadyPort", invalid) == 0, "中转异常就绪消息不启动播放器");
         string id = Guid.NewGuid().ToString("N"), other = Guid.NewGuid().ToString("N");
         var type = LookupType("RelayChannel");
         var start = new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--relay-test-player")

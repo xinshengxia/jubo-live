@@ -202,6 +202,52 @@ internal static partial class LiveHub
         return ReadFavoriteRows(strict, null);
     }
 
+    // StreamReader's BOM detection can silently replace a strict decoder with a
+    // permissive one. A later save would then make replacement characters permanent.
+    private static string ReadLibraryJson(string path, int maxBytes, string label)
+    {
+        byte[] bytes;
+        using (var reader = new BinaryReader(OpenLibrarySnapshot(path)))
+        {
+            long length = reader.BaseStream.Length;
+            if (length > maxBytes) throw new InvalidDataException(label + "文件过大（" + length
+                + " 字节，最多 " + maxBytes + " 字节）。");
+            bytes = reader.ReadBytes((int)length);
+            if (bytes.Length != length) throw new IOException(label + "文件读取不完整。");
+        }
+        // Preserve older BOM-marked UTF-16/32 files. UTF-32 LE must precede UTF-16 LE.
+        try
+        {
+            foreach (Encoding encoding in new Encoding[] {
+                new UTF32Encoding(false, true, true), new UTF32Encoding(true, true, true),
+                new UnicodeEncoding(false, true, true), new UnicodeEncoding(true, true, true),
+                new UTF8Encoding(true, true) })
+            {
+                byte[] bom = encoding.GetPreamble();
+                if (bytes.Length >= bom.Length && bytes.Take(bom.Length).SequenceEqual(bom))
+                    return encoding.GetString(bytes, bom.Length, bytes.Length - bom.Length);
+            }
+            return new UTF8Encoding(false, true).GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidDataException(label + "文件编码损坏，请检查原文件并另存为有效的 UTF-8 文本。");
+        }
+    }
+
+    private static FileStream OpenLibrarySnapshot(string path)
+    {
+        // Opening during File.Replace can briefly see a missing or locked file.
+        // Only coordinate the open. The handle keeps the old contents readable
+        // while the writer publishes a new file, without blocking replacement.
+        FileStream snapshot = null;
+        WithDataLock(path, delegate
+        {
+            snapshot = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }, 250);
+        return snapshot;
+    }
+
     // An older launcher may have accepted a URL that is no longer playable.
     // Keep such records in the file without offering them as launch targets.
     private static List<KeyValuePair<string, string>> ReadFavoriteRows(bool strict,
@@ -210,7 +256,8 @@ internal static partial class LiveHub
         try
         {
             string json;
-            try { json = File.ReadAllText(Favorites, Encoding.UTF8); }
+            // Internal limits are measured in characters, not encoded bytes.
+            try { json = ReadLibraryJson(Favorites, 4 * FavoritesTransferMaxBytes + 4, "收藏"); }
             catch (FileNotFoundException) { return new FavoriteSnapshot(new List<KeyValuePair<string, string>>()); }
             catch (DirectoryNotFoundException) { return new FavoriteSnapshot(new List<KeyValuePair<string, string>>()); }
             var result = new List<KeyValuePair<string, string>>();
@@ -252,12 +299,33 @@ internal static partial class LiveHub
         }
     }
 
+    private static bool IsActiveFavoriteExportPath(string destination)
+    {
+        // A .json sidecar belongs to credentials only. A custom extensionless
+        // favorites file and a separately exported .json file may coexist.
+        var cookies = new List<string> { Cookie };
+        if (!string.IsNullOrEmpty(RuntimeDir))
+            foreach (var platform in PlatformLogin.All) cookies.Add(PlatformLogin.CookiesPath(platform));
+        foreach (string value in cookies)
+        {
+            if (string.IsNullOrEmpty(value)) continue;
+            string cookie = Path.GetFullPath(value);
+            if (string.Equals(destination, cookie, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(destination, cookie + ".json", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        foreach (string active in new[] { Favorites, History, PathConfigFile, DanmakuHost.ConfigPath(),
+            Path.Combine(DeepSeekLookupConfig.LocalDirectory, "settings.json"),
+            Path.Combine(DeepSeekLookupConfig.LocalDirectory, "credential.dpapi") })
+            if (!string.IsNullOrEmpty(active) && string.Equals(Path.GetFullPath(active), destination, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
     private static int ExportFavoritesFile(string path)
     {
         string destination = Path.GetFullPath(path);
-        foreach (string active in new[] { Favorites, History, PathConfigFile, DanmakuHost.ConfigPath() })
-            if (!string.IsNullOrEmpty(active) && string.Equals(Path.GetFullPath(active), destination, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("请选择独立的备份文件，避免覆盖应用正在使用的数据文件。");
+        if (IsActiveFavoriteExportPath(destination))
+            throw new IOException("请选择独立的备份文件，避免覆盖应用正在使用的数据文件。");
         List<KeyValuePair<string, string>> snapshot = null;
         WithDataWriteLock(Favorites, delegate { snapshot = LoadFavoritesCore(true); });
         if (snapshot.Count == 0) throw new InvalidDataException("没有可导出的收藏。");
@@ -303,23 +371,58 @@ internal static partial class LiveHub
             }
             foreach (var entry in additions)
                 if (!applied.Contains(FavoriteRoomKey(entry.Value))) merged.Add(entry);
-            latest = merged;
-            if (latest.Count + unsupported.Count > FavoritesTransferMaxEntries && latest.Count > previousCount)
-                throw new InvalidDataException("收藏总数超过 10000 条，无法保存。");
-            var data = new List<Dictionary<string, string>>();
-            int pending = 0;
-            for (int i = 0; i < latest.Count; i++)
-            {
-                while (pending < unsupported.Count && unsupported[pending].Key <= i)
-                    data.Add(unsupported[pending++].Value);
-                var entry = latest[i];
-                data.Add(new Dictionary<string, string> { { "name", entry.Key }, { "room", entry.Value } });
-            }
-            while (pending < unsupported.Count) data.Add(unsupported[pending++].Value);
-            AtomicWriteAllText(Favorites, new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes }.Serialize(data));
-            favorites.Clear(); favorites.AddRange(latest);
-            if (snapshot != null) { snapshot.Original.Clear(); snapshot.Original.AddRange(latest); snapshot.ChangedRooms.Clear(); }
+            WriteFavoriteRows(merged, unsupported, previousCount, false);
+            RefreshFavoriteSnapshot(favorites, merged);
         });
+    }
+
+    // The caller holds the favorites lock across the latest read, optional backup and replacement.
+    private static void WriteFavoriteRows(List<KeyValuePair<string, string>> latest,
+        List<KeyValuePair<int, Dictionary<string, string>>> unsupported, int previousCount, bool backup)
+    {
+        if (latest.Count + unsupported.Count > FavoritesTransferMaxEntries && latest.Count > previousCount)
+            throw new InvalidDataException("收藏总数超过 10000 条，无法保存。");
+        var data = new List<Dictionary<string, string>>();
+        int pending = 0;
+        for (int i = 0; i < latest.Count; i++)
+        {
+            while (pending < unsupported.Count && unsupported[pending].Key <= i)
+                data.Add(unsupported[pending++].Value);
+            var entry = latest[i];
+            data.Add(new Dictionary<string, string> { { "name", entry.Key }, { "room", entry.Value } });
+        }
+        while (pending < unsupported.Count) data.Add(unsupported[pending++].Value);
+        string payload = new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes }.Serialize(data);
+        if (backup && File.Exists(Favorites))
+            File.Copy(Favorites, Favorites + ".before-lookup-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture)
+                + "-" + Guid.NewGuid().ToString("N") + ".bak", false);
+        AtomicWriteAllText(Favorites, payload);
+    }
+
+    private static void RefreshFavoriteSnapshot(List<KeyValuePair<string, string>> favorites, List<KeyValuePair<string, string>> latest)
+    {
+        favorites.Clear(); favorites.AddRange(latest);
+        var snapshot = favorites as FavoriteSnapshot;
+        if (snapshot != null) { snapshot.Original.Clear(); snapshot.Original.AddRange(latest); snapshot.ChangedRooms.Clear(); }
+    }
+
+    private static bool InsertLookupFavorite(string name, string room, List<KeyValuePair<string, string>> favorites)
+    {
+        string key = FavoriteRoomKey(room);
+        bool added = false;
+        WithDataWriteLock(Favorites, delegate {
+            var unsupported = new List<KeyValuePair<int, Dictionary<string, string>>>();
+            var latest = ReadFavoriteRows(true, unsupported);
+            if (!latest.Exists(entry => FavoriteRoomKey(entry.Value) == key))
+            {
+                int previousCount = latest.Count;
+                latest.Add(new KeyValuePair<string, string>(name, room));
+                WriteFavoriteRows(latest, unsupported, previousCount, true);
+                added = true;
+            }
+            RefreshFavoriteSnapshot(favorites, latest);
+        });
+        return added;
     }
 
     private static string FavoriteRoomKey(string value)
@@ -331,6 +434,11 @@ internal static partial class LiveHub
 
     private static void WithDataWriteLock(string path, Action write)
     {
+        WithDataLock(path, write, 5000);
+    }
+
+    private static void WithDataLock(string path, Action action, int timeoutMs)
+    {
         string key;
         using (SHA256 hash = SHA256.Create())
             key = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()))).Replace("-", "");
@@ -339,9 +447,9 @@ internal static partial class LiveHub
             bool acquired = false;
             try
             {
-                try { acquired = mutex.WaitOne(5000); } catch (AbandonedMutexException) { acquired = true; }
+                try { acquired = mutex.WaitOne(timeoutMs); } catch (AbandonedMutexException) { acquired = true; }
                 if (!acquired) throw new IOException("数据正在被另一个进程保存");
-                write();
+                action();
             }
             finally { if (acquired) mutex.ReleaseMutex(); }
         }
@@ -360,7 +468,7 @@ internal static partial class LiveHub
 
     private static string ReadHistoryText()
     {
-        try { return File.ReadAllText(History, Encoding.UTF8); }
+        try { return ReadLibraryJson(History, 4 * new JavaScriptSerializer().MaxJsonLength + 4, "历史"); }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }

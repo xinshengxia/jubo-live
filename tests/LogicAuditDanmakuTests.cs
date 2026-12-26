@@ -12,6 +12,7 @@ internal static partial class HardeningTests
         RegisterDanmakuLiveRegressionCases();
         TestRunner.Add("弹幕-逻辑回归", "F10 隐藏期间保留有效 SC 并补查漏收", TestScResume);
         TestRunner.Add("弹幕-逻辑回归", "SC 重连与 F10 补查沿用相同的截止时间和时长倍率", TestScDeadline);
+        TestRunner.Add("弹幕-逻辑回归", "重连重放与补查优先保留较新的 SC", TestScReplayOrder);
         TestRunner.Add("弹幕-逻辑回归", "斗鱼高能弹幕缺少昵称仍正常显示且时长有上限", TestDouyuScFallback);
         TestRunner.Add("弹幕-逻辑回归", "B站 SC 数组撤回与非法项隔离", TestLogicAuditScDelete);
         TestRunner.Add("弹幕-逻辑回归", "运行中调节延迟保持消息顺序", TestLogicAuditDelayChanges);
@@ -118,6 +119,39 @@ internal static partial class HardeningTests
             Check(cards.Count == 5, "不足一秒的有效尾段仍可显示");
             scene.Call("Advance", start.AddSeconds(30), 0f);
             Check(cards.Count == 3, "按精确截止时间清除卡片");
+        }
+    }
+
+    private static void TestScReplayOrder()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            Type type = DanmakuType("BiliDanmakuClient");
+            object client = Activator.CreateInstance(type, new object[] { "123", null });
+            var sink = new LogicAuditScSink { Renderer = scene.Renderer };
+            EventInfo received = type.GetEvent("SuperChatReceived");
+            received.AddEventHandler(client, Delegate.CreateDelegate(received.EventHandlerType, sink,
+                typeof(LogicAuditScSink).GetMethod("Receive")));
+            MethodInfo emit = type.GetMethod("EmitSuperChat", ReviewInstance);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            Func<int, int, Dictionary<string, object>> row = delegate(int id, int age)
+            {
+                return new Dictionary<string, object> { { "id", id }, { "message", "synthetic" },
+                    { "start_time", now - age }, { "end_time", now - age + 300 } };
+            };
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            for (int i = 1; i <= 200; i++) emit.Invoke(client, new object[] { row(i, 10), false });
+            DanmakuScene.Set(scene.Renderer, "_scScroll", 75f);
+            emit.Invoke(client, new object[] { row(201, 60), false });
+            Check(cards.Count == 200 && (long)DanmakuScene.Get(cards[0], "Id") == 1,
+                "满栈收到旧推送时保留已有较新卡片");
+            DanmakuScene.Set(cards[0], "ExpiresAt", DateTime.UtcNow.AddSeconds(-1));
+            var rows = new List<object> { row(202, 50), row(203, 20) };
+            var body = new Dictionary<string, object> { { "code", 0 }, { "data", new Dictionary<string, object> { { "list", rows } } } };
+            type.GetMethod("AcceptActiveSuperChats", ReviewInstance).Invoke(client, new object[] { body });
+            Check(cards.Count == 200 && (long)DanmakuScene.Get(cards[0], "Id") == 203
+                && DanmakuScene.Number(scene.Renderer, "_scScroll") == 75f,
+                "补查利用过期位置优先补回较新留言且不打断翻阅");
         }
     }
 

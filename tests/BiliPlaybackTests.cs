@@ -53,6 +53,17 @@ internal static partial class HardeningTests
             == "https://198.18.1.9/live?fixture=1", "B站先匹配清晰度再截取前八条线路");
         Check((string)ordered[1].GetType().GetProperty("Url").GetValue(ordered[1], null)
             == "https://198.18.1.1/live?fixture=1", "B站备用清晰度保留原有 CDN 顺序");
+        var low = BiliFixtureFormat("flv", "https://198.18.1.10/");
+        ((Dictionary<string, object>[])low["codec"])[0]["current_qn"] = 150;
+        stream["format"] = new[] { exact, formats[2], low };
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 250);
+        Check((int)ordered[0].GetType().GetProperty("Quality").GetValue(ordered[0], null) == 150
+            && (int)ordered[1].GetType().GetProperty("Quality").GetValue(ordered[1], null) == 400,
+            "B站流畅档缺失时先用更低档，再按升序回退，避免直接跳原画");
+        stream["format"] = new[] { low, formats[2] };
+        ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 10000);
+        Check((int)ordered[0].GetType().GetProperty("Quality").GetValue(ordered[0], null) == 400,
+            "B站原画档缺失时优先可用高清档");
         root["code"] = -1;
         Check(Call("BiliPlaybackUrl", root, false) == null, "平台拒绝时交给备用解析器");
     }

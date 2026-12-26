@@ -1097,7 +1097,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     internal bool DanmakuVisible { get { return ShortcutDanmaku ?? _config.Enabled; } }
     internal int? ShortcutFontScale { get; set; }
     internal int EffectiveFontScale { get { return ShortcutFontScale ?? _config.FontScalePercent; } }
-    internal void ClearAdmissionQueue() { _admission.Clear(); _nextAdmission = DateTime.MinValue; }
+    internal void ClearAdmissionQueue() { _admission.Clear(); _lastAdmission = null; }
     public int SuperChatActiveCount { get { return _superChats.Count; } }
     public float UiScale { get { return _uiScale; } }
 
@@ -1112,6 +1112,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     /// 配置被热重载时调用：字号 / 行距 / 速度 / 区域都要重算，缓存的文字位图作废。
     public void ApplyConfig()
     {
+        _scHits.Clear(); _scScrollable = _scBarDragging = false;
         _configChanged = true;
         _layoutDirty = true;
         _recent.Clear();
@@ -1132,7 +1133,8 @@ internal sealed partial class DanmakuRenderer : IDisposable
             flying.RecentKey = _config.BlockDuplicate ? MergeKey(flying.Source, flying.OriginalMode) : null;
             if (flying.RecentKey != null) _recent[flying.RecentKey] = flying;
         }
-        foreach (AdmissionItem pending in _admission) pending.Key = MergeKey(pending.Item);
+        ReconfigureAdmission();
+        ReconfigureLiveEvents();
     }
 
     private int _displayDpi = 96;
@@ -1553,11 +1555,15 @@ internal sealed partial class DanmakuRenderer : IDisposable
         }
         if (_superChats.Count >= SuperChatHardCap)
         {
-            _superChats.RemoveAll(sc => sc.IsPreview);
+            _superChats.RemoveAll(sc => sc.IsPreview || sc.ExpiresAt <= now);
             if (item.Restored && _superChats.Count >= SuperChatHardCap) return;
         }
+        // 仅按有效的服务端区间插入。重连重放的旧卡片不能挤掉满栈中的新卡片。
+        bool timed = item.StartTime > 0 && item.EndTime > item.StartTime
+            && item.EndTime - item.StartTime <= 3600 && item.StartTime <= new DateTimeOffset(now).ToUnixTimeSeconds();
+        int index = timed ? _superChats.FindIndex(sc => sc.StartTime > item.StartTime) : -1;
+        if (index == 0 && _superChats.Count >= SuperChatHardCap) return;
         RememberSc(item.Id);
-        int index = item.Restored ? _superChats.FindIndex(sc => sc.StartTime > item.StartTime) : -1;
         if (index < 0) _superChats.Add(item);
         else _superChats.Insert(index, item);
         // ⚠️ 2026-09-28 语义变更：`ScMaxStack` 现在表示**滚动阈值**（超过几张就启用滚动），
@@ -1567,7 +1573,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         //    所以这里只留一个 200 的**硬顶**：覆盖层是常驻进程，完全不封顶的话挂一整天会越攒越多
         //    （每张还缓存位图）。这个硬顶不暴露给用户，和「滚动阈值」是两回事。
         while (_superChats.Count > SuperChatHardCap) _superChats.RemoveAt(0);
-        _scScroll = 0;      // 来了新的就回到顶部，保证看得见最新的
+        if (index < 0 && !item.Restored) _scScroll = 0;
 
     }
 
@@ -1598,7 +1604,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         for (int i = _superChats.Count - 1; i >= 0; i--)
             if (now >= _superChats[i].ExpiresAt) _superChats.RemoveAt(i);
         PruneEvents(now);
-        DrainAdmission(now);
+        DrainAdmission();
     }
 
     // ---------------------------------------------------------------- 绘制
@@ -1621,6 +1627,26 @@ internal sealed partial class DanmakuRenderer : IDisposable
     }
     internal RectangleF CompositionScReservation { get { return _scReserved; } }
     internal int CompositionTextOpacity { get { return _config.TextOpacityPercent; } }
+
+    // 提示整体向上找空位，不改变固定弹幕轨道。小窗没有空间时保留原提示。
+    internal Rectangle PlaceShortcutHint(Rectangle original)
+    {
+        Rectangle hint = original;
+        if (hint.IsEmpty) return hint;
+        while (true)
+        {
+            int top = hint.Top;
+            if (!_scReserved.IsEmpty && _scReserved.IntersectsWith(hint))
+                top = (int)Math.Floor(_scReserved.Top) - hint.Height;
+            if (DanmakuVisible)
+                foreach (FlyingDanmaku row in _flying)
+                    if (row.Fixed && new RectangleF(row.X, row.Y, row.Width, row.Height).IntersectsWith(hint))
+                        top = Math.Min(top, (int)Math.Floor(row.Y) - hint.Height);
+            if (top < 0) return original;
+            if (top >= hint.Top) return hint;
+            hint.Y = top;
+        }
+    }
 
     internal void PrepareDraw()
     {
@@ -2430,6 +2456,16 @@ internal sealed partial class DanmakuRenderer : IDisposable
         for (int i = _scHits.Count - 1; i >= 0; i--)
             if (_scHits[i].Rect.Contains(x, y)) return _scHits[i];
         return null;
+    }
+
+    internal ScHit ConfirmScClick(ScHit pressed, int x, int y)
+    {
+        ScHit released = HitTestSc(x, y);
+        // Draw recreates the hit rectangles. A new card can move under the
+        // pointer between press and release, even when both IDs are absent.
+        if (pressed == null || released == null || pressed.DismissItem != released.DismissItem) return null;
+        if (released.DismissItem != null && !_superChats.Contains(released.DismissItem)) return null;
+        return released;
     }
 
     internal bool DismissScHit(ScHit hit)

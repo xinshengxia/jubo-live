@@ -13,6 +13,7 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-窗口", "任务视图与普通外壳窗口", TestTaskView);
         TestRunner.Add("弹幕-连接", "发送失败只终止故障连接", TestFailedSocketSend);
         TestRunner.Add("弹幕-连接", "虎牙心跳缺回包与恢复", TestHeartbeatAckWatch);
+        TestRunner.Add("弹幕-连接", "停止后不启动房间解析或新握手", TestEarlyDanmakuStop);
         TestRunner.Add("弹幕-抖音", "保存的 Cookie 提供 WSS ttwid", delegate
         {
             Type client = DanmakuType("DouyinDanmakuClient");
@@ -22,6 +23,23 @@ internal static partial class HardeningTests
         });
     }
 
+    private static void TestEarlyDanmakuStop()
+    {
+        foreach (string name in new[] { "HuyaDanmakuClient", "DouyinDanmakuClient" })
+        {
+            Type type = DanmakuType(name);
+            object client = Activator.CreateInstance(type, new object[] { "123" });
+            type.GetMethod("Stop").Invoke(client, null);
+            type.GetMethod("Stop").Invoke(client, null);
+            type.GetMethod("Run").Invoke(client, null);
+            Check(!(bool)type.GetMethod(name == "HuyaDanmakuClient" ? "ResolveRoom" : "FetchRoom", ReviewInstance)
+                .Invoke(client, null), "已停止的接收器跳过房间解析");
+            bool cancelled = false;
+            try { type.GetMethod("Connect", ReviewInstance).Invoke(client, null); }
+            catch (TargetInvocationException ex) { cancelled = ex.InnerException is OperationCanceledException; }
+            Check(cancelled && DanmakuScene.Get(client, "_socket") == null, "停止后未分配新弹幕连接");
+        }
+    }
     private static object Tars(byte[] bytes)
     {
         return Activator.CreateInstance(DanmakuType("TarsReader"), new object[] { bytes });

@@ -418,8 +418,24 @@ internal static partial class LiveHub
         {
             BeginSearchCore(false, forceAi, null);
         }
+        private void ReportQueryFailure(int generation, string message)
+        {
+            Ui(delegate
+            {
+                // CancelWork and a newer request both advance the generation.
+                if (!queries.Current(generation)) return;
+                queryCancel = null; Candidates.Enabled = true; Cancel.Enabled = false;
+                Deep.Enabled = allCandidates.Count > 0; UpdateFilters();
+                Status.Text = message;
+            });
+        }
         internal void BeginOptimize()
         {
+            if (shownQueryContext != CurrentPlatform() + "\n" + Input.Text.Trim())
+            {
+                Reset("查询已改变，请重新查询。");
+                return;
+            }
             var current = new List<LookupCandidate>();
             foreach (LookupCandidate candidate in allCandidates) current.Add(LookupData.Copy(candidate));
             if (current.Count == 0) { Status.Text = "请先查询得到候选，再优化现有结果。"; return; }
@@ -446,12 +462,11 @@ internal static partial class LiveHub
             {
                 try
                 {
-                    LookupResult result = current != null ? Service.Improve(platform, text, current, cancellation.Token, delegate(string message)
-                        { Ui(delegate { if (queries.Current(generation)) Status.Text = message; }); })
-                        : refresh ? Service.Refresh(platform, text, cancellation.Token, delegate(string message)
-                        { Ui(delegate { if (queries.Current(generation)) Status.Text = message; }); })
-                        : Service.Search(platform, text, deep, forceAi, cancellation.Token, delegate(string message)
-                        { Ui(delegate { if (queries.Current(generation)) Status.Text = message; }); });
+                    Action<string> progress = delegate(string message)
+                    { Ui(delegate { if (queries.Current(generation) && queryCancel == cancellation) Status.Text = message; }); };
+                    LookupResult result = current != null ? Service.Improve(platform, text, current, cancellation.Token, progress)
+                        : refresh ? Service.Refresh(platform, text, cancellation.Token, progress)
+                        : Service.Search(platform, text, deep, forceAi, cancellation.Token, progress);
                     Ui(delegate
                     {
                         if (!queries.Current(generation) || cancellation.IsCancellationRequested) return;
@@ -464,7 +479,9 @@ internal static partial class LiveHub
                         {
                             if (forceAi && current == null) nextPages.Clear();
                             allCandidates.Clear(); allCandidates.AddRange(result.candidates);
-                            aiRecommendation = forceAi && allCandidates.Count > 0 ? allCandidates[0] : null;
+                            // Optimization retains the platform list even if the AI had no usable evidence.
+                            aiRecommendation = forceAi && allCandidates.Count > 0 && allCandidates[0].relevance != "conflict"
+                                && (current == null || allCandidates[0].relevance == "supported") ? allCandidates[0] : null;
                             if ((!refresh && current == null) ||
                                 (resultPlatform != "all" && !allCandidates.Exists(c => c.platform == resultPlatform)))
                                 resultPlatform = "all";
@@ -487,8 +504,8 @@ internal static partial class LiveHub
                             + "\r\n本次联网检索来源见下方。建议补充游戏、职业ID或其他称呼，以缩小歧义。";
                     });
                 }
-                catch (OperationCanceledException) { return; }
-                catch (Exception ex) { Ui(delegate { if (queries.Current(generation)) { queryCancel = null; Candidates.Enabled = true; Deep.Enabled = allCandidates.Count > 0; UpdateFilters(); Cancel.Enabled = false; Status.Text = ex is LookupFailure ? ex.Message : "查询遇到网络或服务错误，请重试；已有候选保留。"; } }); }
+                catch (OperationCanceledException) { ReportQueryFailure(generation, "查询中断，请重试。已有候选保留。"); }
+                catch (Exception ex) { ReportQueryFailure(generation, ex is LookupFailure ? ex.Message : "查询遇到网络或服务错误，请重试。已有候选保留。"); }
                 // Disposing here races the queued UI callback's IsCancellationRequested; source stays small and is reclaimed with its worker.
             });
         }
@@ -524,20 +541,15 @@ internal static partial class LiveHub
                         foreach (LookupSource source in result.sources) Sources.Items.Add(new SourceItem(source));
                         ((LookupCandidateList)Candidates).Avatars.Preload(result.candidates, Candidates, cancellation.Token);
                         Status.Text = "本次新增" + added + "个候选，共" + allCandidates.Count + "个。"
-                            + (retry ? "下次继续成功平台并重试受阻平台。" : nextPages.Count == 0 ? "各平台已加载完毕。" : "可以继续加载或选择候选核验。");
+                            + (allCandidates.Count >= 500 ? "已达 500 个候选上限，请补充线索缩小范围。"
+                                : retry ? "下次继续成功平台并重试受阻平台。" : nextPages.Count == 0 ? "各平台已加载完毕。" : "可以继续加载或选择候选核验。");
                         Details.Text = "分页结果未自动选择或收藏。"; SourcePreview.Inner.Text = "选择来源查看摘录。";
                     });
                 }
-                catch (OperationCanceledException)
-                {
-                    // 取消/换查询由 CancelWork 统一收尾；若仍属于本代（例如窗口正在关闭），
-                    // 至少把按钮复位，避免"加载更多"永久禁用。
-                    Ui(delegate { if (queries.Current(generation)) { queryCancel = null; Candidates.Enabled = true; Cancel.Enabled = false; Deep.Enabled = allCandidates.Count > 0; UpdateFilters(); } });
-                }
+                catch (OperationCanceledException) { ReportQueryFailure(generation, "加载中断，可重试本页。已有候选保留。"); }
                 catch (Exception ex)
                 {
-                    Ui(delegate { if (queries.Current(generation)) { queryCancel = null; Candidates.Enabled = true; Cancel.Enabled = false;
-                        Status.Text = "加载更多失败，已有结果保留：" + ex.Message; Deep.Enabled = allCandidates.Count > 0; UpdateFilters(); } });
+                    ReportQueryFailure(generation, ex is LookupFailure ? ex.Message : "加载更多失败，可重试本页。已有候选保留。");
                 }
             });
         }
@@ -574,6 +586,7 @@ internal static partial class LiveHub
             catch (Exception ex)
             {
                 // Never log browser request URLs, response bodies or credential-bearing errors.
+                if (closed || !queries.Current(generation)) return;
                 Status.Text = "抖音网页辅助暂不可用（" + ex.GetType().Name + "）；可使用抖音扫码登录或平台网页搜索。";
             }
         }
@@ -591,7 +604,9 @@ internal static partial class LiveHub
                 verifyCancel = null; Cancel.Enabled = queryCancel != null; Name.Clear();
                 Details.Text = "请选择候选查看账号与来源。"; return;
             }
-            selected.verification = "unverified"; OpenProfile.Enabled = LookupDiscovery.AccountPage(selected) != null;
+            selected.verification = "unverified"; selected.verified_at = null; selected.verification_note = null;
+            selected.account_verified = false; selected.live_status = "unknown";
+            OpenProfile.Enabled = LookupDiscovery.AccountPage(selected) != null;
             string suggestedName = selected.display_name ?? selected.account_handle ?? selected.room_id ?? "主播";
             if (!refresh) Name.Text = suggestedName;
             Display(selected);
@@ -616,8 +631,17 @@ internal static partial class LiveHub
                         Display(result); UpdateAdd(); Cancel.Enabled = false; Resolve.Enabled = true; Status.Text = result.verification_note;
                     });
                 }
-                catch (OperationCanceledException) { return; }
-                catch (Exception) { Ui(delegate { if (selections.Current(generation) && queries.Current(query)) { verifyCancel = null; Cancel.Enabled = false; Resolve.Enabled = true; Status.Text = "核验受阻，可点击重新解析房间。"; } }); }
+                catch (Exception ex)
+                {
+                    Ui(delegate
+                    {
+                        if (!selections.Current(generation) || !queries.Current(query)) return;
+                        verifyCancel = null; Cancel.Enabled = false; Resolve.Enabled = true;
+                        selected.verification_note = ex is OperationCanceledException
+                            ? "核验中断，可点击重新解析房间。" : "核验受阻，可点击重新解析房间。";
+                        Display(selected); UpdateAdd(); Status.Text = selected.verification_note;
+                    });
+                }
             });
         }
         private void Display(LookupCandidate candidate)
@@ -672,18 +696,20 @@ internal static partial class LiveHub
             {
                 var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(DpiLayout.S(12)), ColumnCount = 2, RowCount = 4 };
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, DpiLayout.S(80))); layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-                var fields = new ModernInput[3]; string[] labels = { "游戏/领域", "战队/身份", "外号/曾用名" };
+                string[] labels = LookupDiscovery.HintLabels;
+                var fields = new ModernInput[labels.Length];
                 for (int i = 0; i < fields.Length; i++) {
                     layout.RowStyles.Add(new RowStyle(SizeType.Absolute, DpiLayout.S(42)));
                     layout.Controls.Add(new ModernLabel { Text = labels[i], Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, i);
-                    fields[i] = new ModernInput(false) { Dock = DockStyle.Fill }; layout.Controls.Add(fields[i], 1, i);
+                    fields[i] = new ModernInput(false) { Dock = DockStyle.Fill, Text = LookupDiscovery.Hint(Input.Text, labels[i]) ?? "" };
+                    layout.Controls.Add(fields[i], 1, i);
                 }
                 var apply = new ModernButton { Text = "应用线索", Dock = DockStyle.Right, Width = DpiLayout.S(100) };
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.Controls.Add(apply, 1, 3); dialog.Controls.Add(layout); dialog.AcceptButton = apply;
                 apply.Click += delegate {
-                    string text = Input.Text.Trim();
-                    for (int i = 0; i < fields.Length; i++) if (!string.IsNullOrWhiteSpace(fields[i].Text)) text += " " + labels[i] + "：" + fields[i].Text.Trim();
+                    string text = LookupDiscovery.WithHints(Input.Text, Array.ConvertAll(fields, field => field.Text));
                     if (text.Length > 600) { MessageBox.Show(dialog, "线索总长度不能超过600字。"); return; }
+                    if (text == Input.Text.Trim()) { dialog.Close(); return; }
                     Input.Text = text; dialog.Close(); Status.Text = "线索已补充，可点击查询或 AI 重新搜索。";
                 };
                 dialog.HandleCreated += delegate { ModernTheme.ApplyWindowChrome(dialog); }; dialog.ShowDialog(Form);

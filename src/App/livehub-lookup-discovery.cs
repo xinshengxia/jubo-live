@@ -87,11 +87,22 @@ internal static partial class LiveHub
             if (AliasMatch(candidate.display_name, name)) return 3;
             return 4;
         }
-        internal static string SearchTerms(string text)
+        internal static readonly string[] HintLabels = { "游戏/领域", "战队/身份", "外号/曾用名" };
+        private static string NameBeforeHints(string text)
         {
             Match hint = Regex.Match(text ?? "", @"(?:^|\s)(?:游戏/领域|战队/身份|外号/曾用名)：");
-            if (!hint.Success) return text;
-            string name = text.Substring(0, hint.Index).Trim();
+            return hint.Success ? text.Substring(0, hint.Index).Trim() : (text ?? "").Trim();
+        }
+        internal static string WithHints(string text, string[] values)
+        {
+            string result = NameBeforeHints(text);
+            for (int i = 0; i < HintLabels.Length; i++)
+                if (!string.IsNullOrWhiteSpace(values[i])) result += " " + HintLabels[i] + "：" + values[i].Trim();
+            return result.Trim();
+        }
+        internal static string SearchTerms(string text)
+        {
+            string name = NameBeforeHints(text);
             if (name.Length > 0) return name;
             string alias = Hint(text, "外号/曾用名"); return string.IsNullOrWhiteSpace(alias) ? text : alias;
         }

@@ -44,6 +44,12 @@ internal static partial class HardeningTests
         }
         internal void Resize(int width, int height) { Width = width; Height = height; Call("Resize", width, height); }
         internal void Configure() { Call("ApplyConfig"); Resize(Width, Height); }
+        internal void SimulateClock(Func<DateTime> clock)
+        {
+            DateTime start = clock();
+            Set(Renderer, "Clock", clock);
+            Set(Renderer, "AdmissionClock", new Func<TimeSpan>(delegate { return clock() - start; }));
+        }
         internal void Draw() { Graphics.Clear(Color.Transparent); Call("Draw", Graphics); }
         internal void Step(float seconds)
         {
@@ -98,6 +104,8 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-渲染", "SC 四角局部遮挡与固定弹幕避让", TestDanmakuScPlacement);
         TestRunner.Add("弹幕-渲染", "顶部四分之一区域与 SC 持续共存", TestDanmakuScNarrowArea);
         TestRunner.Add("弹幕-渲染", "SC 卡片正文与关闭按钮各自命中", TestScCardClicks);
+        TestRunner.Add("弹幕-渲染", "按下与释放之间新留言不会被误关闭", TestScChangedTarget);
+        TestRunner.Add("弹幕-渲染", "快捷提示避开左下留言和固定弹幕", TestShortcutHintPlacement);
         TestRunner.Add("弹幕-渲染", "SC 角标只占实际区域且无编号留言可以逐条关闭", TestScBadgeAndAnonymousClicks);
         TestRunner.Add("弹幕-渲染", "局部提交边界覆盖滚动文字和 SC 实际像素", TestPaintBounds);
         TestRunner.Add("弹幕-渲染", "SC 部分遮挡保留全部滚动轨道和密集准入", TestDanmakuScPartialDensity);
@@ -228,6 +236,52 @@ internal static partial class HardeningTests
                 }
                 Check(buttons == 2 && bodies == 2, "两条 SC 各有正文与关闭按钮");
             }
+        }
+    }
+
+    private static void TestShortcutHintPlacement()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DanmakuScene.Set(scene.Config, "DisplayAreaPercent", 100);
+            DanmakuScene.Set(scene.Config, "ScCorner", "bl");
+            DanmakuScene.Set(scene.Config, "ScMode", "full");
+            scene.Configure(); scene.Add("底部", 4); scene.Draw();
+            object row = scene.Flying[0];
+            int y = (int)DanmakuScene.Number(row, "Y");
+            Rectangle hint = new Rectangle(12, y, 720, 20);
+            Rectangle moved = (Rectangle)scene.Call("PlaceShortcutHint", hint);
+            Check(moved.Bottom <= y && moved.X == hint.X, "提示上移不挤掉固定弹幕");
+            scene.Sc(1); scene.Draw();
+            RectangleF sc = (RectangleF)DanmakuScene.Get(scene.Renderer, "_scReserved");
+            Rectangle badge = new Rectangle(12, (int)sc.Bottom - 24, 180, 20);
+            moved = (Rectangle)scene.Call("PlaceShortcutHint", badge);
+            Check(moved.Bottom <= sc.Top, "左下角卡片上方保留提示");
+            scene.Call("ClearSuperChats"); scene.Draw();
+            Check((Rectangle)scene.Call("PlaceShortcutHint", badge) == badge, "留言移除后恢复原提示位置");
+        }
+    }
+
+    private static void TestScChangedTarget()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DanmakuScene.Set(scene.Config, "ScMode", "full");
+            DanmakuScene.Set(scene.Config, "ScCorner", "tr");
+            DanmakuScene.Set(scene.Config, "ScClickable", true);
+            scene.Configure(); scene.Sc(0); scene.Draw();
+            IList hits = (IList)DanmakuScene.Get(scene.Renderer, "_scHits");
+            object pressed = hits[1];
+            RectangleF rect = (RectangleF)DanmakuScene.Get(pressed, "Rect");
+            int x = (int)(rect.X + rect.Width / 2), y = (int)(rect.Y + rect.Height / 2);
+            scene.Draw();
+            Check(scene.Call("ConfirmScClick", pressed, x, y) != null, "正常重绘后仍能关闭按下的卡片");
+            scene.Sc(0); scene.Draw();
+            Check(scene.Call("ConfirmScClick", pressed, x, y) == null, "相同空编号的新卡片不会被旧点击关闭");
+            Check(scene.Call("ConfirmScClick", hits[0], x, y) == null, "从正文滑入关闭按钮不会误关");
+            DanmakuScene.Set(scene.Config, "ScCorner", "tl");
+            scene.Configure();
+            Check(scene.Call("HitTestSc", x, y) == null, "换角后旧命中区立即失效");
         }
     }
 
@@ -370,7 +424,7 @@ internal static partial class HardeningTests
             DateTime now = DateTime.UtcNow;
             foreach (DanmakuScene target in new DanmakuScene[] { baseline, scene })
             {
-                DanmakuScene.Set(target.Renderer, "Clock", new Func<DateTime>(delegate { return now; }));
+                target.SimulateClock(delegate { return now; });
                 DanmakuScene.Set(target.Config, "DisplayAreaPercent", 25);
                 DanmakuScene.Set(target.Config, "FontScalePercent", 80);
                 DanmakuScene.Set(target.Config, "ScCorner", corner);

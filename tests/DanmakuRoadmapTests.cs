@@ -15,9 +15,13 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-完善", "逆向、混排、缩放及高级文字降级", TestRoadmapDirections);
         TestRunner.Add("弹幕-完善", "准入洪水、队列上限和统计守恒", TestRoadmapAdmission);
         TestRunner.Add("弹幕-完善", "排队重复合并与限时释放", TestRoadmapQueuedMerge);
+        TestRunner.Add("弹幕-完善", "新帧入队前回收超时消息", TestAdmissionExpiryBeforeFrame);
+        TestRunner.Add("弹幕-完善", "系统校时不影响短队列", TestAdmissionClockJump);
+        TestRunner.Add("弹幕-完善", "修改限速和容量时保留准入间隔", TestAdmissionSettingsReload);
         TestRunner.Add("弹幕-完善", "类型、UID、高亮置顶与正则超时", TestRoadmapRules);
         TestRunner.Add("弹幕-完善", "安全区、独立透明度与描边", TestRoadmapAppearance);
         TestRunner.Add("弹幕-完善", "礼物新旧协议、连击和事件限流", TestRoadmapEvents);
+        TestRunner.Add("弹幕-完善", "礼物名称屏蔽与在屏事件规则重载", TestEventRuleReload);
         TestRunner.Add("弹幕-完善", "平台统计原位更新、到期和关闭释放", TestRoadmapStatus);
         TestRunner.Add("弹幕-完善", "文本缓存字节上限与借用寿命", TestRoadmapCacheBudget);
         TestRunner.Add("弹幕-完善", "更多设置离屏缩放与安全区预览", TestRoadmapSettings);
@@ -59,7 +63,7 @@ internal static partial class HardeningTests
     {
         using (DanmakuScene scene = new DanmakuScene(1280, 720))
         {
-            DateTime now = DateTime.UtcNow; DanmakuScene.Set(scene.Renderer, "Clock", new Func<DateTime>(delegate { return now; }));
+            DateTime now = DateTime.UtcNow; scene.SimulateClock(delegate { return now; });
             DanmakuScene.Set(scene.Config, "SmoothDanmaku", true); DanmakuScene.Set(scene.Config, "QueueWaitMs", 800);
             DanmakuScene.Set(scene.Config, "MaxOnScreen", 40); scene.Configure(); int received = 0;
             for (int frame = 0; frame < 300; frame++)
@@ -83,7 +87,7 @@ internal static partial class HardeningTests
     {
         using (DanmakuScene scene = new DanmakuScene(1280, 720))
         {
-            DateTime now = DateTime.UtcNow; DanmakuScene.Set(scene.Renderer, "Clock", new Func<DateTime>(delegate { return now; }));
+            DateTime now = DateTime.UtcNow; scene.SimulateClock(delegate { return now; });
             DanmakuScene.Set(scene.Config, "SmoothDanmaku", true); DanmakuScene.Set(scene.Config, "QueueWaitMs", 800);
             DanmakuScene.Set(scene.Config, "AdmissionPerSecond", 10); DanmakuScene.Set(scene.Config, "BlockDuplicate", true); scene.Configure();
             scene.Add("先来的", 1); for (int i = 0; i < 20; i++) scene.Add("排队合并", 1);
@@ -91,6 +95,77 @@ internal static partial class HardeningTests
             now = now.AddMilliseconds(150); scene.Call("Advance", now, 0.15f); scene.Draw();
             Check(scene.Flying.Count == 2 && ((string)DanmakuScene.Get(scene.Flying[1], "Label")).EndsWith("×20"), "准入后保留完整排队合并计数");
             AssertDanmakuScene(scene);
+        }
+    }
+    private static void TestAdmissionExpiryBeforeFrame()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow;
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "SmoothDanmaku", true);
+            DanmakuScene.Set(scene.Config, "AdmissionPerSecond", 5);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 120);
+            DanmakuScene.Set(scene.Config, "QueueCapacity", 1);
+            scene.Configure();
+            scene.Add("首条", 1); scene.Add("旧消息", 1);
+            now = now.AddMilliseconds(120);
+            scene.Add("新消息", 1);
+            Check(RoadmapCounter(scene, "Pending") == 1 && RoadmapCounter(scene, "QueueExpired") == 1
+                && RoadmapCounter(scene, "QueueFull") == 0, "到期项不应在帧开始拦截新消息");
+            now = now.AddMilliseconds(80); scene.Call("Advance", now, 0.2f);
+            Check(scene.Flying.Count == 2 && (string)DanmakuScene.Get(scene.Flying[1], "Label") == "新消息"
+                && RoadmapCounter(scene, "Pending") == 0, "新消息使用释放的队列位置如期显示");
+        }
+    }
+    private static void TestAdmissionClockJump()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow;
+            TimeSpan elapsed = TimeSpan.Zero;
+            DanmakuScene.Set(scene.Renderer, "Clock", new Func<DateTime>(delegate { return now; }));
+            DanmakuScene.Set(scene.Renderer, "AdmissionClock", new Func<TimeSpan>(delegate { return elapsed; }));
+            DanmakuScene.Set(scene.Config, "SmoothDanmaku", true);
+            DanmakuScene.Set(scene.Config, "AdmissionPerSecond", 5);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 300);
+            scene.Configure();
+            scene.Add("首条", 1); scene.Add("排队", 1);
+            now = now.AddHours(1); elapsed = TimeSpan.FromMilliseconds(100);
+            scene.Call("Advance", now, 0.1f);
+            Check(RoadmapCounter(scene, "Pending") == 1, "向前校时不会提前释放或丢弃排队项");
+            now = now.AddHours(-2); elapsed = TimeSpan.FromMilliseconds(200);
+            scene.Call("Advance", now, 0.1f);
+            Check(RoadmapCounter(scene, "Displayed") == 2 && RoadmapCounter(scene, "QueueExpired") == 0,
+                "向后校时不会冻结准入");
+        }
+    }
+    private static void TestAdmissionSettingsReload()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow; scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "SmoothDanmaku", true);
+            DanmakuScene.Set(scene.Config, "AdmissionPerSecond", 10);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 800);
+            scene.Configure();
+            scene.Add("首条", 1); scene.Add("排队一", 1); scene.Add("排队二", 1);
+            now = now.AddMilliseconds(50);
+            DanmakuScene.Set(scene.Config, "AdmissionPerSecond", 5);
+            DanmakuScene.Set(scene.Config, "QueueCapacity", 1);
+            scene.Configure();
+            scene.Call("Advance", now, 0.05f);
+            Check(RoadmapCounter(scene, "Pending") == 1 && RoadmapCounter(scene, "QueueFull") == 1
+                && RoadmapCounter(scene, "Displayed") == 1, "缩短队列后保持速率限制并统计移除项");
+            now = now.AddMilliseconds(150); scene.Call("Advance", now, 0.15f);
+            Check(scene.Flying.Count == 2 && (string)DanmakuScene.Get(scene.Flying[1], "Label") == "排队一",
+                "按新速率释放最早入队的弹幕");
+            scene.Add("缩短等待", 1);
+            now = now.AddMilliseconds(80);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 50);
+            scene.Configure();
+            Check(RoadmapCounter(scene, "Pending") == 0 && RoadmapCounter(scene, "QueueExpired") == 1,
+                "新等待预算按原入队时刻计算");
         }
     }
     private static void TestRoadmapRules()
@@ -230,6 +305,24 @@ internal static partial class HardeningTests
             Check(scene.Call("GetCounters") != null, "事件通道与普通弹幕统计独立可读");
             DanmakuScene.Set(scene.Config, "ShowGift", false); scene.Configure(); scene.Draw();
             Check(((IList)DanmakuScene.Get(scene.Renderer, "_events")).Count == 0, "关闭事件后立即释放提示占位");
+        }
+    }
+    private static void TestEventRuleReload()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DanmakuScene.Set(scene.Config, "ShowGift", true);
+            scene.Configure();
+            IList events = (IList)DanmakuScene.Get(scene.Renderer, "_events");
+            scene.Call("AddLiveEvent", RoadmapEvent("Gift", 101, "visible", 1, false));
+            Check(events.Count == 1, "规则变更前显示礼物");
+            DanmakuScene.Set(scene.Config, "BlockKeywords", new string[] { "合成礼物" });
+            scene.Configure(); scene.Draw();
+            Check(events.Count == 0 && ((RectangleF)DanmakuScene.Get(scene.Renderer, "_eventReserved")).IsEmpty,
+                "屏蔽后立即移除已有礼物行并释放占位");
+            scene.Call("AddLiveEvent", RoadmapEvent("Gift", 102, "filtered", 1, false));
+            Check(events.Count == 0 && (long)DanmakuScene.Get(scene.Renderer, "EventFiltered") == 1,
+                "仅有礼物名称没有正文的事件也执行屏蔽");
         }
     }
     private static void TestRoadmapStatus()

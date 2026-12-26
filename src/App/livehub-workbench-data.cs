@@ -1009,8 +1009,15 @@ internal static partial class LiveHub
                     StringBuilder safe = new StringBuilder(start > 0 ? "（仅显示日志末尾）\r\n" : "");
                     foreach (string line in text.Split('\n'))
                     {
-                        if (Regex.IsMatch(line, "cookie|authorization|bearer|api[-_ ]?key|password|private[-_ ]?key|sessionid|sessdata|dy_auth|udb_", RegexOptions.IgnoreCase)) safe.AppendLine("[已隐藏包含凭据字段的日志行]");
-                        else safe.AppendLine(Regex.Replace(line.TrimEnd('\r'), @"https?://[^\s\""<>]+", "[URL]", RegexOptions.IgnoreCase));
+                        const RegexOptions flags = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+                        const string marker = "cookie|authorization|bearer|api[-_ ]?key|access_key|password|private[-_ ]?key|sessionid|sessdata|dy_auth|udb_|secret";
+                        const string field = @"(?:token|\b(?:auth|session|csrf|jwt|sig|sign|passwd|bili_jct|acf_auth|acf_stk|ltp0|sid_guard|sid_tt))[""']?\s*[:=]";
+                        string cleaned = Regex.Replace(line.TrimEnd('\r'), @"(?:https?|wss?)://[^\s""<>]*", "[URL]", flags);
+                        // 音画异常记录保留播放器和中转计数，只屏蔽会话值。
+                        cleaned = Regex.Replace(cleaned, @"\bsession=\S+ platform=", "[会话] platform=");
+                        if (Regex.IsMatch(line, marker, flags) || Regex.IsMatch(cleaned, field, flags))
+                            safe.AppendLine("[已隐藏包含凭据字段的日志行]");
+                        else safe.AppendLine(cleaned);
                     }
                     return safe.Length == 0 ? "日志为空。" : safe.ToString();
                 }

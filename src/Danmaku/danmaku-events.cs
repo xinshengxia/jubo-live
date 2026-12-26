@@ -158,6 +158,19 @@ internal sealed partial class DanmakuRenderer
     { return item.Kind == LiveEventKind.Gift ? _config.ShowGift : item.Kind == LiveEventKind.Guard ? _config.ShowGuardEvents
         : item.Kind == LiveEventKind.Status ? _config.ShowLiveStats : item.Kind == LiveEventKind.Notice ? _config.ShowNotice : _config.ShowEnterMessage; }
     private static string Bounded(string value, int limit) { return value == null || value.Length <= limit ? value : value.Substring(0, limit); }
+    private bool EventBlocked(LiveEvent item)
+    {
+        return _rules.User(EventUser(item), _config.BlockUsers) || _rules.Any(item.Text, _config.BlockKeywords)
+            || (item.Kind == LiveEventKind.Gift && !string.IsNullOrEmpty(item.GiftName)
+                && _rules.Any(item.GiftName, _config.BlockKeywords));
+    }
+    private void ReconfigureLiveEvents()
+    {
+        _events.RemoveAll(row => !EventEnabled(row.Item) || EventBlocked(row.Item));
+        while (_events.Count > _config.EventMaxVisible) _events.RemoveAt(0);
+        foreach (string key in new List<string>(_liveStatus.Keys))
+            if (!_config.ShowLiveStats || _rules.Any(_liveStatus[key].Text, _config.BlockKeywords)) _liveStatus.Remove(key);
+    }
     public void AddLiveEvent(LiveEvent item)
     {
         if (item == null) return; EventReceived++;
@@ -168,7 +181,7 @@ internal sealed partial class DanmakuRenderer
         item.Text = Regex.Replace(item.Text, "</?[A-Za-z][^>]{0,256}>", "").Replace('\r', ' ').Replace('\n', ' ');
         item.EventId = Bounded(item.EventId, 128); item.ComboId = Bounded(item.ComboId, 128);
         item.GiftName = Bounded(item.GiftName, 128); item.GiftId = Bounded(item.GiftId, 64); item.Count = Math.Max(1, Math.Min(999999, item.Count));
-        if (_rules.User(EventUser(item), _config.BlockUsers) || _rules.Any(item.Text, _config.BlockKeywords)) { EventFiltered++; return; }
+        if (EventBlocked(item)) { EventFiltered++; return; }
         PruneEvents(Now);
         if (item.Kind == LiveEventKind.Status)
         {

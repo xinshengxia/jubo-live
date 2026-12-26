@@ -12,11 +12,25 @@ internal static partial class HardeningTests
         TestRunner.Add("主播查询改进", "全部平台取消阻止迟到结果和缓存写入", TestLookupAllCancellation);
         TestRunner.Add("主播查询改进", "有来源AI排序、冲突保留及稳定身份隔离", TestLookupReviewRanking);
         TestRunner.Add("主播查询改进", "曾用名归一化、公会前缀与粉丝账号隔离", TestLookupAliases);
+        TestRunner.Add("主播查询改进", "重复编辑线索替换旧值并保留名称", TestLookupEditHints);
         TestRunner.Add("主播查询改进", "账号保留、房间续查与收藏权限分阶段", TestLookupAccountStages);
         TestRunner.Add("主播查询改进", "刷新真实控件与独立来源摘录", TestLookupDiscoveryUi);
         TestRunner.Add("主播查询改进", "全平台结果筛选、迟到核验隔离及AI跨平台置顶", TestLookupResultFilters);
         TestRunner.Add("主播查询改进", "四平台粉丝量解析、核验更新与展示", TestLookupFollowers);
         TestRunner.Add("主播查询改进", "重播核验与部分平台分页重试", TestLookupStateAndCursors);
+    }
+    private static void TestLookupEditHints()
+    {
+        Type discovery = LookupType("LookupDiscovery");
+        string previous = "同名 主播 游戏/领域：旧游戏 战队/身份：旧身份 游戏/领域：重复";
+        string updated = (string)LookupCall(discovery, "WithHints", previous, new[] { " 新游戏 ", "", "曾用名" });
+        Check(updated == "同名 主播 游戏/领域：新游戏 外号/曾用名：曾用名"
+            && (string)LookupCall(discovery, "Hint", updated, "游戏/领域") == "新游戏"
+            && LookupCall(discovery, "Hint", updated, "战队/身份") == null, "修改和清空线索均不会留下旧值");
+        Check((string)LookupCall(discovery, "SearchTerms", updated) == "同名 主播", "平台搜索保留昵称中的空格");
+        string alias = (string)LookupCall(discovery, "WithHints", "外号/曾用名：旧别名", new[] { "", "", "新别名" });
+        Check(alias == "外号/曾用名：新别名" && (string)LookupCall(discovery, "SearchTerms", alias) == "新别名",
+            "仅有别名时编辑不把旧别名当作主昵称");
     }
     private static void TestLookupStateAndCursors()
     {

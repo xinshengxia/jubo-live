@@ -658,6 +658,7 @@ internal sealed class DanmakuOverlayForm : Form
             // ⚠️ 2026-09-28 新增：之前滚动条只是画出来的装饰、不参与命中，
             //    用户只能靠滚轮；现在可以按住拖动（用户要求「有个滚动条，我可以控制滚动看」）。
             POINT downPoint = MessagePoint(m.LParam);
+            _pressedSc = null;
             if (CanUseScInput() && (_config.ScClickable || _renderer.SuperChatScrollable)
                 && _renderer.ScBarMouseDown(downPoint.x, downPoint.y))
             {
@@ -666,6 +667,8 @@ internal sealed class DanmakuOverlayForm : Form
                 return;
             }
             _scBarDragged = false;
+            if (CanUseScInput() && _config.ScClickable)
+                _pressedSc = _renderer.HitTestSc(downPoint.x, downPoint.y);
         }
         else if (m.Msg == WmMouseMove)
         {
@@ -678,11 +681,13 @@ internal sealed class DanmakuOverlayForm : Form
         else if (m.Msg == WmLButtonUp)
         {
             bool wasBar = _scBarDragged || _renderer.ScBarDragging;
+            DanmakuRenderer.ScHit pressed = _pressedSc;
+            _pressedSc = null;
             _renderer.ScBarMouseUp();
             if (Capture) Capture = false;
             _scBarDragged = false;
             // 拖过滚动条就不要当点击 —— 否则松开手会顺手把 SC 关掉或切换形态
-            if (!wasBar && CanUseScInput() && _config.ScClickable) HandleScClick(MessagePoint(m.LParam));
+            if (!wasBar && CanUseScInput() && _config.ScClickable) HandleScClick(pressed, MessagePoint(m.LParam));
             return;
         }
         else if (m.Msg == WmSetCursor)
@@ -712,6 +717,7 @@ internal sealed class DanmakuOverlayForm : Form
 
     /// 本次按下是不是落在滚动条上（松开时据此**不**触发点击）
     private bool _scBarDragged;
+    private DanmakuRenderer.ScHit _pressedSc;
 
     /// 点 SC 面板：点在卡片右上角的 × 上就关掉那一条，点其它地方就切换形态。
     /// 插一条**测试用**的 SC 卡片。
@@ -741,9 +747,9 @@ internal sealed class DanmakuOverlayForm : Form
         return new POINT { x = (short)(packed & 0xffff), y = (short)((packed >> 16) & 0xffff) };
     }
 
-    private void HandleScClick(POINT point)
+    private void HandleScClick(DanmakuRenderer.ScHit pressed, POINT point)
     {
-        DanmakuRenderer.ScHit hit = _renderer.HitTestSc(point.x, point.y);
+        DanmakuRenderer.ScHit hit = _renderer.ConfirmScClick(pressed, point.x, point.y);
         if (hit == null) return;
         if (_renderer.DismissScHit(hit))
         {
@@ -967,6 +973,7 @@ internal sealed class DanmakuOverlayForm : Form
         if (hintChanged) UpdateShortcutHint(width, hintScale, margin);
         Rectangle hintBounds = _hintImage == null ? Rectangle.Empty :
             new Rectangle(margin, Math.Max(0, height - margin - _hintImage.Height), _hintImage.Width, _hintImage.Height);
+        if (composed) hintBounds = _renderer.PlaceShortcutHint(hintBounds);
         bool empty = blank && hintBounds.IsEmpty;
         int surfaceWidth = composed && empty ? 1 : width;
         int surfaceHeight = composed && empty ? 1 : ShotPath == null && hintBounds.IsEmpty ? _renderer.OverlaySurfaceHeight : height;
@@ -996,7 +1003,11 @@ internal sealed class DanmakuOverlayForm : Form
                 finally { _canvasGraphics.CompositingMode = CompositingMode.SourceOver; }
             }
             if (composed) _renderer.DrawFurnitureOnly(_canvasGraphics);
-            else _renderer.Draw(_canvasGraphics);
+            else
+            {
+                _renderer.Draw(_canvasGraphics);
+                hintBounds = _renderer.PlaceShortcutHint(hintBounds);
+            }
             if (_hintImage != null) _canvasGraphics.DrawImageUnscaled(_hintImage, hintBounds.Location);
             Rectangle next = Rectangle.Intersect(new Rectangle(0, 0, surfaceWidth, surfaceHeight), _renderer.PaintBounds);
             if (next.Width <= 0 || next.Height <= 0) next = Rectangle.Empty;
@@ -1098,6 +1109,7 @@ internal sealed class DanmakuOverlayForm : Form
 
     private void HideOverlay()
     {
+        _pressedSc = null;
         if (_composition != null)
         {
             try { _composition.Hide(); }

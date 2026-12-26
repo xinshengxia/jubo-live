@@ -84,7 +84,8 @@ internal static class LoginHealth
             string content = PlatformCredentialStorage.ReadText(active);
             if (content.Length > 2 * 1024 * 1024) throw new InvalidDataException();
             if (content.Length == 0) return evidence;
-            evidence.Stamp = Hash("login-check/3\n" + active + "\n" + content);
+            // Bili verdicts from before the account-id consistency check must be revalidated.
+            evidence.Stamp = Hash((netscape ? "login-check/4\n" : "login-check/3\n") + active + "\n" + content);
             evidence.Records = netscape ? CredentialCookies.ParseNetscape(content) : CredentialCookies.ParseStored(content);
             if (evidence.Records.Count == 0)
             {
@@ -123,7 +124,7 @@ internal static class LoginHealth
         try
         {
             Result result = new JavaScriptSerializer().Deserialize<Result>(ReadBounded(ResultPath(platform)));
-            if (result != null && result.Stamp == stamp && result.CheckedUtc > 0 && result.CheckedUtc <= DateTime.UtcNow.AddMinutes(1).Ticks
+            if (result != null && result.Stamp == stamp && result.CheckedUtc > 0 && result.CheckedUtc <= DateTime.UtcNow.Ticks
                 && Array.IndexOf(new[] { "valid", "invalid", "restricted", "network", "unknown" }, result.State) >= 0) return result;
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
@@ -182,7 +183,7 @@ internal static class LoginHealth
             Reply reply = Transport(platform, records);
             if (platform == "douyu" && reply.Status == 302 && DouyuAuthRedirect(reply.Location))
                 return NewResult("valid", "斗鱼官方SSO返回明确授权成功跳转，已确认当前会话。" );
-            Result result = Evaluate(platform, reply.Status, reply.Body);
+            Result result = EvaluateSession(platform, reply.Status, reply.Body, records);
             if (platform == "douyu" && result.State == "invalid" && LoginCapture.HasMarker(platform, records))
             {
                 bool sso = records.Exists(delegate(CookieRecord c) { return c.Name == "LTP0" && !c.Expired()
@@ -239,12 +240,16 @@ internal static class LoginHealth
         object value;
         return map != null && map.TryGetValue(key, out value) && value is bool && (bool)value == expected;
     }
-    private static bool Identity(IDictionary<string, object> map, string key)
+    private static long AccountNumber(IDictionary<string, object> map, string key)
     {
         object value; long number;
-        return map != null && map.TryGetValue(key, out value) && long.TryParse(Convert.ToString(value), out number) && number > 0;
+        return map != null && map.TryGetValue(key, out value) && long.TryParse(Convert.ToString(value), out number) && number > 0 ? number : 0;
     }
     internal static Result Evaluate(string platform, int status, string body)
+    {
+        return EvaluateSession(platform, status, body, null);
+    }
+    private static Result EvaluateSession(string platform, int status, string body, List<CookieRecord> records)
     {
         if (status == 401 || status == 403 || status == 429 || (status >= 300 && status < 400))
             return NewResult("restricted", "平台拒绝或限制检查请求，可能需要网页登录/验证；未判定 Cookie 已失效。" );
@@ -252,10 +257,11 @@ internal static class LoginHealth
         if (string.IsNullOrWhiteSpace(body)) return NewResult("restricted", "平台返回空内容，可能被网页验证拦截；请重新登录或稍后检测。" );
         // Only a fixed callback supplied by this client is accepted; no JavaScript is evaluated.
         string json = body.Trim();
-        if (json.StartsWith("livehubLoginCheck("))
+        if (json.StartsWith("livehubLoginCheck(", StringComparison.Ordinal))
         {
             json = json.Substring("livehubLoginCheck(".Length).TrimEnd(';', ' ', '\r', '\n');
-            if (json.EndsWith(")")) json = json.Substring(0, json.Length - 1);
+            if (!json.EndsWith(")", StringComparison.Ordinal)) return NewResult("unknown", "平台登录检查响应不完整，请稍后重试。");
+            json = json.Substring(0, json.Length - 1);
         }
         Dictionary<string, object> root;
         try { root = new JavaScriptSerializer { MaxJsonLength = 256 * 1024 }.Deserialize<Dictionary<string, object>>(json); }
@@ -265,12 +271,24 @@ internal static class LoginHealth
         bool valid = false, invalid = false;
         if (platform == "bili")
         {
-            valid = Code(root, "code", 0) && Flag(data, "isLogin", true) && Identity(data, "mid");
+            long mid = AccountNumber(data, "mid");
+            valid = Code(root, "code", 0) && Flag(data, "isLogin", true) && mid > 0;
             invalid = Code(root, "code", -101) || (Code(root, "code", 0) && Flag(data, "isLogin", false));
+            if (valid && records != null)
+            {
+                Uri endpoint = new Uri(Endpoint("bili"));
+                foreach (CookieRecord record in records)
+                {
+                    if (!CredentialCookies.ShouldSendToUri(record, endpoint) || record.Name != "DedeUserID") continue;
+                    long account;
+                    if (!long.TryParse(record.Value, out account) || account != mid)
+                        return NewResult("unknown", "B站会话与账号标识不一致，请重新扫码同步完整会话。");
+                }
+            }
         }
         else if (platform == "huya")
         {
-            valid = Flag(root, "isLogined", true) && Identity(root, "uid");
+            valid = Flag(root, "isLogined", true) && AccountNumber(root, "uid") > 0;
             invalid = Flag(root, "isLogined", false);
         }
         else if (platform == "douyu")
@@ -283,7 +301,7 @@ internal static class LoginHealth
         {
             var user = LiveHub.LookupData.Obj(root, "user");
             if (user == null && data != null) user = LiveHub.LookupData.Obj(data, "user");
-            valid = Code(root, "status_code", 0) && (Identity(user, "uid") || Identity(user, "uid_str"));
+            valid = Code(root, "status_code", 0) && (AccountNumber(user, "uid") > 0 || AccountNumber(user, "uid_str") > 0);
             object message;
             invalid = Code(root, "status_code", 8) && root.TryGetValue("status_msg", out message)
                 && (Convert.ToString(message) == "用户未登录" || Convert.ToString(message) == "用户未登陆");
@@ -383,7 +401,7 @@ internal static class LoginHealth
             case "saved": case "stale": break;
             default: return -1;
         }
-        if (result.CheckedUtc <= 0) return 0;
+        if (result.CheckedUtc <= 0 || result.CheckedUtc > now) return 0;
         long remaining = ManualIntervalSeconds * TimeSpan.TicksPerSecond - (now - result.CheckedUtc);
         return remaining <= 0 ? 0 : (int)Math.Ceiling((double)remaining / TimeSpan.TicksPerSecond);
     }

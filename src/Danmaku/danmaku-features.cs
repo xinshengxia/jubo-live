@@ -144,7 +144,7 @@ internal sealed class DanmakuRules
 internal sealed partial class DanmakuRenderer
 {
     private readonly DanmakuRules _rules = new DanmakuRules();
-    private void ResetFeatures() { _rules.Clear(); _nextAdmission = DateTime.MinValue; }
+    private void ResetFeatures() { _rules.Clear(); }
     private void DisposeFeatures() { _rules.Clear(); _admission.Clear(); _events.Clear(); _liveStatus.Clear(); if (_textAlpha != null) _textAlpha.Dispose(); }
     private System.Drawing.Imaging.ImageAttributes _textAlpha;
     private int _lastTextOpacity = -1;

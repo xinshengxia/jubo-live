@@ -14,6 +14,8 @@ internal static partial class HardeningTests
         TestRunner.Add("持久化", "多窗口历史合并与最近记录限额", TestConcurrentHistory);
         TestRunner.Add("持久化", "双进程收藏与历史保存互斥", delegate { TestPersistenceProcesses(launcher, self); });
         TestRunner.Add("持久化", "连续新增收藏的备份互不覆盖", TestLookupBackupUniqueness);
+        TestRunner.Add("持久化", "两个查找窗口并发收藏同一房间只新增一次", TestLookupAddOnce);
+        TestRunner.Add("持久化", "读取收藏和历史不阻止另一窗口原子保存", TestLibraryReaderSharing);
     }
 
     private static bool FavoriteHas(List<KeyValuePair<string, string>> entries, string room, string name)
@@ -38,6 +40,54 @@ internal static partial class HardeningTests
             string[] backups = Directory.GetFiles(dir, "*.bak");
             Check(backups.Length == 50 && File.ReadAllText(backups[0]).Length > 0, "快速连续保存为每次操作保留独立备份");
             Check(((List<KeyValuePair<string, string>>)Call("LoadFavorites")).Count == 50, "备份文件名冲突不会中断新增收藏");
+        }
+        finally { field.SetValue(null, old); Directory.Delete(dir, true); }
+    }
+
+    private static void TestLibraryReaderSharing()
+    {
+        string directory = ReviewDirectory();
+        try
+        {
+            string file = Path.Combine(directory, "library.json");
+            File.WriteAllText(file, "{\"旧\":\"1\"}");
+            using (var reader = new StreamReader((Stream)Call("OpenLibrarySnapshot", file)))
+            {
+                Call("AtomicWriteAllText", file, "{\"新\":\"2\"}");
+                Check(reader.ReadToEnd() == "{\"旧\":\"1\"}" && File.ReadAllText(file) == "{\"新\":\"2\"}",
+                    "已有读取保持原快照，新读取获得完整新内容");
+            }
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    private static void TestLookupAddOnce()
+    {
+        string dir = ReviewDirectory(); FieldInfo field = hub.GetField("Favorites", Flags); object old = field.GetValue(null);
+        try
+        {
+            string path = Path.Combine(dir, "favorites.json");
+            field.SetValue(null, path);
+            const string original = "[{\"name\":\"旧版记录\",\"room\":\"unknown:1\",\"extra\":\"保留\"}]";
+            File.WriteAllText(path, original);
+            var first = (List<KeyValuePair<string, string>>)Call("LoadFavorites");
+            var second = (List<KeyValuePair<string, string>>)Call("LoadFavorites");
+            object candidate = LookupCandidate("bili", "123", "456");
+            LookupSet(candidate, "verification", "verified"); LookupSet(candidate, "user_confirmed", true);
+            var a = System.Threading.Tasks.Task.Run(() => (bool)Call("SaveLookupFavorite", candidate, "名称甲", first));
+            var b = System.Threading.Tasks.Task.Run(() => (bool)Call("SaveLookupFavorite", candidate, "名称乙", second));
+            System.Threading.Tasks.Task.WaitAll(a, b);
+            string winner = a.Result ? "名称甲" : "名称乙";
+            Check(a.Result != b.Result && first.Count == 1 && second.Count == 1
+                && first[0].Key == winner && second[0].Key == winner,
+                "同房间只有先写入者成功，另一个窗口获取实际名称");
+            string[] backups = Directory.GetFiles(dir, "*.bak");
+            Check(backups.Length == 1 && File.ReadAllText(backups[0]) == original
+                && File.ReadAllText(path).Contains("保留") && File.ReadAllText(path).Contains(winner),
+                "不做重复备份，完整保存旧版记录和新增前的原件");
+            File.WriteAllText(path, "[]");
+            Check((bool)Call("SaveLookupFavorite", candidate, "重新收藏", first) && first[0].Key == "重新收藏",
+                "其他窗口删除后可从旧快照重新收藏");
         }
         finally { field.SetValue(null, old); Directory.Delete(dir, true); }
     }

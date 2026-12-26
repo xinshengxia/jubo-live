@@ -17,7 +17,11 @@ internal static partial class LiveHub
                     token.ThrowIfCancellationRequested();
                     LookupResult result;
                     try { result = SearchCore(platform, text, false, false, token, delegate { }, refresh); }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        result = new LookupResult { status = "blocked", error_code = "network", note = "平台查询中断，可重试。" };
+                    }
                     catch (Exception) { result = new LookupResult { status = "blocked", error_code = "network", note = "平台连接或响应异常；可刷新或打开官网。" }; }
                     token.ThrowIfCancellationRequested();
                     progress(Platforms.Name(platform) + (result.status == "blocked" ? "查询受阻" : "返回 " + result.candidates.Count + " 个候选") + "；其他平台继续查询…");

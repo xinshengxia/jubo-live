@@ -32,7 +32,11 @@ internal static partial class LiveHub
                         result.status = result.candidates.Count == 0 ? "empty" : "platform";
                         return result;
                     }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return new LookupResult { status = "blocked", error_code = "network", note = "平台分页查询中断，可重试本页。" };
+                    }
                     catch (LookupFailure ex) { return new LookupResult { status = "blocked", error_code = ex.Code, note = ex.Message }; }
                     catch (Exception) { return new LookupResult { status = "blocked", error_code = "network", note = "平台分页响应失败，可重试本页。" }; }
                 }, token);

@@ -78,8 +78,29 @@ internal static partial class HardeningTests
                 Check(browser.AutoScrollPosition.Y >= -4, "滚离首项后再按 Home 仍定位首项");
                 string opened = null;
                 browserType.GetEvent("OpenRequested").AddEventHandler(browser, (Action<string, string>)((room, player) => opened = room + "/" + player));
+                string deleted = null;
+                browserType.GetEvent("DeleteRequested").AddEventHandler(browser, (Action<string>)(room => deleted = room));
+                foreach (Keys modifier in new[] { Keys.Control, Keys.Alt, Keys.Control | Keys.Shift })
+                {
+                    press(modifier | Keys.Down);
+                    press(modifier | Keys.Delete);
+                    press(modifier | Keys.Enter);
+                    Check((bool)LookupCall(browser, "ProcessDialogKey", modifier | Keys.Enter),
+                        "修饰键回车不传给默认播放按钮");
+                }
+                press(Keys.Shift | Keys.Delete);
+                Check(opened == null && deleted == null && (int)LookupGet(browser, "SelectedIndex") == 0,
+                    "非约定组合键不切房、不播放、不触发删除");
+                press(Keys.Delete);
+                Check(deleted == "bili:1000", "单按 Delete 仍请求确认删除选中房间");
+                press(Keys.Enter);
+                Check(opened == "bili:1000/mpv", "Enter 对当前卡片发出 mpv 请求");
                 press(Keys.Shift | Keys.Enter);
                 Check(opened == "bili:1000/potplayer", "Shift+Enter 对当前卡片发出 PotPlayer 请求");
+                opened = null;
+                LookupSet(browser, "SelectedIndex", -1);
+                Check((bool)LookupCall(browser, "ProcessDialogKey", Keys.Enter) && opened == null,
+                    "没有选中卡片时回车不会触发输入框中的旧房间");
             }
         });
     }

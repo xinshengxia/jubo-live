@@ -18,6 +18,15 @@ internal static partial class HardeningTests
             File.WriteAllText(path + ".playback1", "v2 42 2 playing 1 400\n");
             Check((string)Call("ReadPlaybackPhase", args) == "playing" && (bool)args[2] && (int)args[3] == 400,
                 "读取播放器已确认起播及真实档位");
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            File.WriteAllText(path + ".metrics0", "v3 " + now + " 42 - - - - waiting - detached 2\n");
+            Check((string)Call("ReadPlaybackPhase", args) == "detached" && (bool)args[2] && (int)args[3] == 400,
+                "切换媒体状态槽尚未更新时使用本场新鲜的切离采样，保留原起播记录");
+            Check(!(bool)Call("MpvDetached", path, 43), "其他进程的切离采样不影响当前会话");
+            File.WriteAllText(path + ".metrics0", "v3 " + (now - 30) + " 42 - - - - waiting - detached 2\n");
+            Check(!(bool)Call("MpvDetached", path, 42), "过期切离采样不能覆盖当前播放状态");
+            File.WriteAllText(path + ".metrics0", "v3 " + now + " 42 - - - - waiting - detached 2");
+            Check(!(bool)Call("MpvDetached", path, 42), "未完整写入的切离采样不能覆盖当前播放状态");
             File.WriteAllText(path + ".playback0", "v2 42 3 retrying 1 400\n");
             Check((string)Call("ReadPlaybackPhase", args) == "retrying" && (bool)args[2],
                 "退出前快速切入重试仍保留起播确认");
@@ -55,7 +64,14 @@ internal static partial class HardeningTests
                 try
                 {
                     string path = (string)Call("SessionRoomStatePath", target);
-                    File.WriteAllText(path + ".playback0", "v2 " + child.Id + " 2 detached 0 0\n");
+                    File.WriteAllText(path + ".playback0", "v2 " + child.Id + " 2 loading 0 0\n");
+                    File.WriteAllText(path + ".metrics0", "v3 " + DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                        + " " + child.Id + " - - - - waiting - detached 2\n");
+                    using (Process pending = Process.GetProcessById(child.Id))
+                        Call("CancelPendingPlayer", target, "mpv", pending);
+                    Check(!child.WaitForExit(150), "阶段写入暂时失败，切离采样仍应保护替换媒体的播放器");
+                    File.Delete(path + ".metrics0");
+                    File.WriteAllText(path + ".playback0", "v2 " + child.Id + " 3 detached 0 0\n");
                     using (Process pending = Process.GetProcessById(child.Id))
                         Call("CancelPendingPlayer", target, "mpv", pending);
                     Check(!child.WaitForExit(150), "启动回调晚到时，取消不能终止已切换媒体的进程");

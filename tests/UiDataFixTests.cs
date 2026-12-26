@@ -13,6 +13,7 @@ internal static partial class HardeningTests
     {
         TestRunner.Add("界面与数据", "播放器路径写入保留无法解析的原文件及未知键", TestUiDataPathConfig);
         TestRunner.Add("界面与数据", "收藏备份读取最新磁盘快照，覆盖失败保留原文件", TestUiDataFavoriteExport);
+        TestRunner.Add("界面与数据", "收藏导出不能覆盖各平台登录文件与旁文件", TestUiDataFavoriteExportDestinations);
         TestRunner.Add("界面与数据", "历史保留事件时间、跨年排序及旧格式原顺序", TestUiDataHistoryClock);
         TestRunner.Add("界面与数据", "房态限速和失败重试下首次检查仍可遍历队尾", TestUiDataBadgeFairness);
         TestRunner.Add("界面与数据", "DPI 窗口四边约束适用于负坐标目标工作区", TestUiDataFitBounds);
@@ -82,6 +83,47 @@ internal static partial class HardeningTests
             Check(failed && File.ReadAllText(source).Contains("103"), "导出不能覆盖活动的收藏源文件");
         }
         finally { field.SetValue(null, old); Directory.Delete(directory, true); }
+    }
+
+    private static void TestUiDataFavoriteExportDestinations()
+    {
+        string directory = ReviewDirectory();
+        FieldInfo favorites = hub.GetField("Favorites", Flags), runtime = hub.GetField("RuntimeDir", Flags),
+            cookie = hub.GetField("Cookie", Flags);
+        object savedFavorites = favorites.GetValue(null), savedRuntime = runtime.GetValue(null), savedCookie = cookie.GetValue(null);
+        try
+        {
+            string source = Path.Combine(directory, "favorites.json");
+            favorites.SetValue(null, source);
+            runtime.SetValue(null, directory);
+            cookie.SetValue(null, Path.Combine(directory, "custom-bili.txt"));
+            File.WriteAllText(source, "{\"示例\":\"123\"}");
+            foreach (string name in new[] { "custom-bili.txt", "douyu-cookies.txt", "huya-cookies.txt", "douyin-cookies.txt" })
+            foreach (string suffix in new[] { "", ".json" })
+            {
+                string target = Path.Combine(directory, name + suffix);
+                File.WriteAllText(target, "原内容");
+                bool blocked = false;
+                try { Call("ExportFavoritesFile", Path.Combine(directory, ".", name.ToUpperInvariant() + suffix)); }
+                catch (TargetInvocationException ex) { blocked = ex.InnerException is IOException; }
+                Check(blocked && File.ReadAllText(target) == "原内容", "保护 " + name + suffix);
+            }
+            string unrelated = Path.Combine(directory, "settings.json");
+            Check((int)Call("ExportFavoritesFile", unrelated) == 1 && File.ReadAllText(unrelated).Contains("示例"),
+                "仅保护实际配置路径，允许另外目录的同名文件");
+            string custom = Path.Combine(directory, "library");
+            File.Copy(source, custom);
+            favorites.SetValue(null, custom);
+            Check((int)Call("ExportFavoritesFile", custom + ".json") == 1 && File.ReadAllText(custom) == File.ReadAllText(source),
+                "自定义无扩展名的收藏与同名 JSON 备份可并存");
+        }
+        finally
+        {
+            favorites.SetValue(null, savedFavorites);
+            runtime.SetValue(null, savedRuntime);
+            cookie.SetValue(null, savedCookie);
+            Directory.Delete(directory, true);
+        }
     }
 
     private static void TestUiDataHistoryClock()

@@ -92,5 +92,10 @@ internal static partial class HardeningTests
             Check(ReviewCall(hub, "DouyinStateFromRelay", text, now).ToString() == "Unknown", "无进度不能宣告直播或下播");
         Check(ReviewCall(hub, "DouyinStateFromRelay", live, now.AddSeconds(46)).ToString() == "Unknown", "陈旧进度仅记未知");
         Check(ReviewCall(hub, "DouyinStateFromRelay", live, now.AddSeconds(-2)).ToString() == "Unknown", "不接受未来进度");
+        object offline = Enum.Parse(ReviewCall(hub, "DouyinStateFromRelay", live, now).GetType(), "Offline");
+        Check(ReviewCall(hub, "DouyinStateAfterPoll", offline, live, now).ToString() == "Live",
+            "房态请求期间中转恢复出流，不被晚到的下播响应覆盖");
+        Check(ReviewCall(hub, "DouyinStateAfterPoll", offline, live, now.AddSeconds(46)).ToString() == "Offline",
+            "过期转发进度不覆盖平台房态");
     }
 }

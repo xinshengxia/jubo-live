@@ -885,16 +885,16 @@ internal static partial class HardeningTests
         Check(!(bool)accepts.Invoke(null, new object[] { 8 }), "中转策略：达到上限后拒绝新连接");
 
         MethodInfo exits = hub.GetMethod("RelayShouldExit", Flags);
-        DateTime started = new DateTime(2026, 9, 20, 12, 0, 0, DateTimeKind.Utc);
-        Check(!(bool)exits.Invoke(null, new object[] { false, 0, started, started, started.AddSeconds(119) }),
+        long started = 3000000000L;
+        Check(!(bool)exits.Invoke(null, new object[] { false, 0, started, started, started + 120000 }),
             "中转策略：没有连接来过时，120 秒内不退出");
-        Check((bool)exits.Invoke(null, new object[] { false, 0, started, started, started.AddSeconds(121) }),
+        Check((bool)exits.Invoke(null, new object[] { false, 0, started, started, started + 120001 }),
             "中转策略：空转超过 120 秒退出");
-        Check(!(bool)exits.Invoke(null, new object[] { true, 1, started, started.AddSeconds(1000), started.AddSeconds(2000) }),
+        Check(!(bool)exits.Invoke(null, new object[] { true, 1, started, started + 1000000, started + 2000000 }),
             "中转策略：还有活跃连接时永不退出");
-        Check(!(bool)exits.Invoke(null, new object[] { true, 0, started, started.AddSeconds(100), started.AddSeconds(279) }),
+        Check(!(bool)exits.Invoke(null, new object[] { true, 0, started, started + 100000, started + 280000 }),
             "中转策略：最后一个连接走后 180 秒内不退出（等 PotPlayer 重连）");
-        Check((bool)exits.Invoke(null, new object[] { true, 0, started, started.AddSeconds(100), started.AddSeconds(281) }),
+        Check((bool)exits.Invoke(null, new object[] { true, 0, started, started + 100000, started + 280001 }),
             "中转策略：闲置超过 180 秒退出");
     }
     // ----------------------------------------------------------------------------------------
@@ -1031,6 +1031,7 @@ internal static partial class HardeningTests
         TestRunner.Add("持久化", "收藏格式迁移", delegate { TestFavoritesMigration(); });
         TestRunner.Add("会话", "会话状态文件隔离与画质档", delegate { TestSessionAndQuality(); });
         TestRunner.Add("凭据", "Cookie Secure 标记", delegate { TestCookieSecureFlag(); });
+        TestRunner.Add("凭据", "B站二维码首次申请异步且可重试", TestBiliQrBackgroundRequest);
         TestRunner.Add("凭据", "B站旁文件保存失败不冒充登录保存成功", TestBiliSidecarSaveFailure);
         TestRunner.Add("供应链", "二维码 DLL 只信内置哈希", delegate { TestQrLibraryPinning(); });
         TestRunner.Add("解析", "抖音房间页解析", delegate { TestDouyinParse(); });

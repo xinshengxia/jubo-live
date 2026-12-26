@@ -269,17 +269,21 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
     /// 拉抖音表情字典。放在房间解析之前或之后都行 —— 它不依赖房间。
     private void FetchEmoticons()
     {
+        if (_stopping) return;
         try
         {
             string body;
+            using (var budget = new MetadataRequestBudget(_roomFetchStop.Token, 15000))
             using (HttpWebResponse response = LiveHub.OpenScopedGet(DouyinEmojiApi, 15000, UserAgent, "https://www.douyin.com/",
                 delegate(HttpWebRequest request, Uri uri)
                 {
+                    budget.Observe(request);
                     request.Accept = "application/json, text/plain, */*";
                     request.Headers["Accept-Language"] = "zh-CN,zh;q=0.9";
                 }))
             using (Stream stream = response.GetResponseStream())
                 body = Encoding.UTF8.GetString(DanmakuMessageLimits.ReadExpanded(stream));
+            if (_stopping) return;
 
             // 这里不做 wbi/签名 —— 实测直接 GET 就通（带 cookie）。若哪天要签名了，
             // 表现会是 status_code != 0 或 emoji_list 为空，那时再补。
@@ -302,6 +306,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
 
             EmoticonDictionary emoticons = new EmoticonDictionary();
             FillDouyinEmojiList(emoticons, list);
+            if (_stopping) return;
 
             if (emoticons.Count > 0)
             {
@@ -309,6 +314,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
                 DanmakuHost.Log("抖音表情字典 " + emoticons.Count + " 个｜有[微笑]="
                     + (emoticons.TryGet("[微笑]", out probeUrl) ? "是" : "否"));
                 Info("抖音表情字典 " + emoticons.Count + " 个");
+                if (_stopping) return;
                 _emoticons = emoticons;
                 Action handler = EmoticonsLoaded;
                 if (handler != null) handler();
@@ -321,6 +327,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
         }
         catch (Exception ex)
         {
+            if (_stopping) return;
             Diagnostics.Report("douyin-emoticon", ex);
             Info("抖音表情字典拉取失败，表情按文本显示");
         }
@@ -419,7 +426,9 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
 
     public void Run()
     {
-        FetchEmoticons();   // 表情字典：一次请求，失败只影响表情显示、不影响弹幕
+        if (_stopping) return;
+        // 字典就绪前用原始文本，慢请求不占用房间解析和弹幕握手时间。
+        System.Threading.Tasks.Task.Run(new Action(FetchEmoticons), _roomFetchStop.Token);
         int attempt = 0;
         while (!_stopping)
         {
@@ -427,6 +436,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
             try
             {
                 if (_roomId.Length == 0 && !FetchRoom()) { Sleep(10000); continue; }
+                if (_stopping) break;
                 Connect();
                 attempt = 0;
                 ReadLoop();
@@ -449,6 +459,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
     /// 与播放共用房间请求及结构化解析，保留本次响应的 ttwid 供握手使用。
     internal bool FetchRoom()
     {
+        if (_stopping) return false;
         try
         {
             _roomId = "";
@@ -456,6 +467,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
             _anchor = "";
             _ttwid = SavedTtwid(PlatformLogin.CookieHeaderForUri(new Uri("https://live.douyin.com/" + _webRid)));
             var result = LiveHub.FetchDouyinDanmakuRoom(_webRid, _roomFetchStop.Token);
+            if (_stopping) return false;
             LiveHub.DouyinRoom structured = result.Room;
             if (structured == null || string.IsNullOrEmpty(structured.RoomId))
             {
@@ -566,17 +578,23 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
         Exception last = null;
         for (int i = 0; i < Hosts.Length; i++)
         {
+            _roomFetchStop.Token.ThrowIfCancellationRequested();
             try
             {
                 Status("抖音：正在连接 " + Hosts[i] + " …");
+                _roomFetchStop.Token.ThrowIfCancellationRequested();
                 _socket = new ClientWebSocket();
                 // ⚠️ net48 里 Cookie 属于受限头，SetRequestHeader 会抛 ArgumentException —— 走 Options.Cookies
                 _socket.Options.Cookies = new CookieContainer();
                 _socket.Options.Cookies.Add(new Uri("https://live.douyin.com/"),
                     new Cookie("ttwid", _ttwid, "/", ".douyin.com"));
                 _socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-                using (CancellationTokenSource cts = new CancellationTokenSource(12000))
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(_roomFetchStop.Token))
+                {
+                    cts.CancelAfter(12000);
                     _socket.ConnectAsync(new Uri(BuildUrl(Hosts[i])), cts.Token).Wait();
+                }
+                _roomFetchStop.Token.ThrowIfCancellationRequested();
                 _lastFrameTick = Environment.TickCount;
                 _frameCount = 0;
                 _heartbeatWatch = new HeartbeatAckWatch(5000);
@@ -588,6 +606,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
             {
                 last = ex;
                 CloseQuietly();
+                _roomFetchStop.Token.ThrowIfCancellationRequested();
             }
         }
         throw new Exception("所有 webcast 节点都连不上（签名被拒或网络不通）：" + Describe(last));
@@ -657,6 +676,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
             try
             {
                 frame = DanmakuSocket.ReceiveMessage(socket, chunk);
+                if (_stopping) return;
                 if (frame == null)
                 {
                     Status("抖音：服务端关闭了连接");

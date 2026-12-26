@@ -19,6 +19,8 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
@@ -36,14 +38,8 @@ internal static partial class LiveHub
             MessageBox.Show("缺少二维码组件（zxing.dll）：\n" + QrLibrary, "B站扫码登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
-        var jar = new CookieContainer();
-        string qrKey;
-        string qrUrl;
-        if (!RequestQrCode(jar, out qrKey, out qrUrl))
-        {
-            MessageBox.Show("申请二维码失败，检查网络后重试。", "B站扫码登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return false;
-        }
+        CookieContainer jar = null;
+        string qrKey = null;
 
         Form dialog = new DpiForm();
         dialog.Text = "B站扫码登录";
@@ -59,72 +55,124 @@ internal static partial class LiveHub
         PictureBox picture = new PictureBox();
         picture.SetBounds(20, 16, 360, 360);
         picture.SizeMode = PictureBoxSizeMode.Zoom;
-        picture.Image = RenderQr(qrUrl);
         dialog.Controls.Add(picture);
         Label tip = new ModernLabel();
         tip.SetBounds(20, 386, 360, 44);
-        tip.Text = "用手机 B站 App 扫码，然后在手机上确认";
+        tip.Text = "正在申请二维码…";
         dialog.Controls.Add(tip);
         Label hint = new ModernLabel();
         hint.SetBounds(20, 430, 360, 20);
         hint.ForeColor = ModernTheme.TextSecondary;
         hint.Text = "登录信息只写入本机的 " + Path.GetFileName(Cookie);
         dialog.Controls.Add(hint);
+        Button refresh = new ModernButton();
+        refresh.Text = "刷新二维码";
+        refresh.Enabled = false;
+        refresh.SetBounds(88, 456, 108, 30);
+        dialog.Controls.Add(refresh);
         Button close = new ModernButton();
         close.Text = "关闭";
-        close.SetBounds(150, 456, 100, 30);
+        close.SetBounds(204, 456, 108, 30);
         close.Click += delegate { dialog.Close(); };
         dialog.Controls.Add(close);
+        dialog.CancelButton = close;
 
         bool saved = false;
+        var lifetime = new CancellationTokenSource();
+        CancellationToken token = lifetime.Token;
+        int failures = 0;
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         timer.Interval = 1500;
         bool finished = false;
+        Action clearQr = delegate
+        {
+            qrKey = null;
+            Image image = picture.Image;
+            picture.Image = null;
+            if (image != null) image.Dispose();
+        };
+        Func<Task> loadQr = async delegate
+        {
+            if (finished || dialog.IsDisposed) return;
+            timer.Stop();
+            refresh.Enabled = false;
+            clearQr();
+            failures = 0;
+            jar = new CookieContainer();
+            tip.ForeColor = ModernTheme.TextSecondary;
+            tip.Text = "正在申请二维码…";
+            var challenge = await RequestBiliQrAsync(jar, (address, current, origin) =>
+                HttpGetWithJar(address, current, origin, token), token);
+            if (finished || dialog.IsDisposed) return;
+            refresh.Enabled = true;
+            if (challenge == null)
+            {
+                tip.Text = "二维码申请失败，请检查网络后点「刷新二维码」。";
+                return;
+            }
+            try { picture.Image = RenderQr(challenge.Item2); }
+            catch (Exception)
+            {
+                tip.Text = "二维码显示失败，请检查二维码组件后重试。";
+                return;
+            }
+            qrKey = challenge.Item1;
+            tip.Text = "用手机 B站 App 扫码，然后在手机上确认";
+            timer.Start();
+        };
+        refresh.Click += async delegate { await loadQr(); };
         timer.Tick += async delegate
         {
-            timer.Stop();
-            if (finished) return;
-            string message = null;
-            string redirect = null;
-            int code = await System.Threading.Tasks.Task.Run(delegate { return PollQrCode(jar, qrKey, out message, out redirect); });
             if (finished || dialog.IsDisposed) return;
+            timer.Stop();
+            if (qrKey == null) return;
+            refresh.Enabled = false;
+            string redirect = null;
+            int code = await Task.Run(delegate { return PollQrCode(jar, qrKey, out redirect, token); });
+            if (finished || dialog.IsDisposed) return;
+            failures = code < 0 ? failures + 1 : 0;
             if (code == 0)
             {
-                timer.Stop();
+                clearQr();
                 string file = SaveCookieFile(jar, redirect);
                 saved = file != null;
+                refresh.Enabled = !saved;
                 tip.ForeColor = saved ? ModernTheme.Success : ModernTheme.Danger;
                 // 收紧失败（U 盘 / 共享盘）时必须说出来 —— 静默按「已保护」呈现是误导。
                 tip.Text = saved
-                    ? "登录成功，Cookie 已保存到 " + file
+                    ? "扫码已确认，登录信息已保存。"
                         + (CookieAcl == AclOutcome.Applied ? "" : "\r\n⚠ " + DescribeAcl(CookieAcl, CookieAclNote))
-                    : "扫码已确认，登录信息未完整保存，请重试";
+                    : "扫码已确认，保存未完成。请点「刷新二维码」重试。";
                 if (ShouldCloseBiliQr(file, CookieAcl)) dialog.Close();
                 return;
             }
             else if (code == 86038)
             {
-                // 二维码过期：自动换一张
-                string key = null, url = null;
-                bool refreshed = await System.Threading.Tasks.Task.Run(delegate { return RequestQrCode(jar, out key, out url); });
-                if (finished || dialog.IsDisposed) return;
-                if (refreshed)
-                {
-                    qrKey = key;
-                    Image previous = picture.Image;
-                    picture.Image = RenderQr(url);
-                    if (previous != null) previous.Dispose();
-                    tip.Text = "二维码已刷新，请重新扫码";
-                }
-                else tip.Text = "二维码已过期，且刷新失败，请关闭重试";
+                await loadQr();
+                return;
             }
             else if (code == 86090) tip.Text = "已扫码，请在手机上点确认";
             else if (code == 86101) tip.Text = "等待扫码…（用手机 B站 App 扫上面的二维码）";
-            else tip.Text = message == null || message.Length == 0 ? "等待扫码…" : message;
-            if (!finished) timer.Start();
+            else if (code < 0 && failures < 3) tip.Text = "暂时无法确认扫码状态，正在重试…";
+            else
+            {
+                clearQr();
+                tip.Text = "无法确认扫码状态。请检查网络后点「刷新二维码」。";
+                refresh.Enabled = true;
+                return;
+            }
+            refresh.Enabled = true;
+            timer.Start();
         };
-        dialog.Shown += delegate { timer.Start(); };
-        dialog.FormClosed += delegate { finished = true; timer.Dispose(); if (picture.Image != null) picture.Image.Dispose(); };
+        dialog.Shown += async delegate { await loadQr(); };
+        dialog.FormClosed += delegate
+        {
+            finished = true;
+            timer.Dispose();
+            lifetime.Cancel();
+            lifetime.Dispose();
+            clearQr();
+        };
         // 同启动器：DPI 缩放的唯一入口，必须在所有控件建完之后
         DpiLayout.ScaleTree(dialog);
         using (dialog) dialog.ShowDialog(owner);
@@ -133,22 +181,35 @@ internal static partial class LiveHub
 
     internal static bool ShowBiliLogin(IWin32Window owner) { return StartBiliQrLogin(owner); }
 
-    private static bool RequestQrCode(CookieContainer jar, out string qrKey, out string qrUrl)
+    private static Task<Tuple<string, string>> RequestBiliQrAsync(CookieContainer jar,
+        Func<string, CookieContainer, string, string> fetch, CancellationToken token)
+    {
+        return Task.Run(delegate
+        {
+            string key, url;
+            return !token.IsCancellationRequested && RequestQrCode(jar, out key, out url, fetch)
+                && !token.IsCancellationRequested ? Tuple.Create(key, url) : null;
+        });
+    }
+
+    private static bool RequestQrCode(CookieContainer jar, out string qrKey, out string qrUrl,
+        Func<string, CookieContainer, string, string> fetch = null)
     {
         qrKey = null;
         qrUrl = null;
         try
         {
-            HttpGetWithJar("https://www.bilibili.com/", jar, null);   // 预热：少了这步 B站不认这个 session
-            string json = HttpGetWithJar("https://passport.bilibili.com/x/passport-login/web/qrcode/generate", jar, "https://www.bilibili.com/");
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-            object codeValue, dataValue;
-            if (root == null || !root.TryGetValue("code", out codeValue) || Convert.ToInt32(codeValue) != 0) return false;
-            var data = root.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
+            if (fetch == null) fetch = (address, current, origin) => HttpGetWithJar(address, current, origin, CancellationToken.None);
+            fetch("https://www.bilibili.com/", jar, null);
+            string json = fetch("https://passport.bilibili.com/x/passport-login/web/qrcode/generate", jar, "https://www.bilibili.com/");
+            var data = BiliQrData(json);
             if (data == null) return false;
-            qrUrl = Field(data, "url");
-            qrKey = Field(data, "qrcode_key");
-            return qrUrl != null && qrKey != null;
+            object key, url;
+            if (!data.TryGetValue("url", out url) || !data.TryGetValue("qrcode_key", out key)
+                || !ValidBiliQr(url as string, key as string)) return false;
+            qrUrl = (string)url;
+            qrKey = (string)key;
+            return true;
         }
         catch (Exception)
         {
@@ -156,24 +217,61 @@ internal static partial class LiveHub
         }
     }
 
-    // 返回 data.code（0=成功，86101 未扫码，86090 已扫码待确认，86038 已过期）
-    private static int PollQrCode(CookieContainer jar, string qrKey, out string message, out string redirect)
+    private static bool ValidBiliQr(string address, string key)
     {
-        message = null;
+        Uri uri;
+        if (string.IsNullOrEmpty(key) || key.Length > 256 || string.IsNullOrEmpty(address) || address.Length > 4096
+            || address.IndexOfAny(new[] { '\r', '\n', '\t', '\0' }) >= 0
+            || !Uri.TryCreate(address, UriKind.Absolute, out uri) || uri.Scheme != "https"
+            || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0
+            || !(uri.Host == "passport.bilibili.com" && uri.AbsolutePath == "/h5-app/passport/login/scan"
+                || uri.Host == "account.bilibili.com" && uri.AbsolutePath == "/h5/account-h5/auth/scan-web")) return false;
+        foreach (char ch in key)
+            if (!(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch == '-' || ch == '_')) return false;
+        bool matched = false;
+        if (uri.Query.Length < 2) return false;
+        foreach (string pair in uri.Query.Substring(1).Split('&'))
+        {
+            string[] parts = pair.Split(new[] { '=' }, 2);
+            if (Uri.UnescapeDataString(parts[0]) != "qrcode_key") continue;
+            if (matched || parts.Length != 2 || Uri.UnescapeDataString(parts[1]) != key) return false;
+            matched = true;
+        }
+        return matched;
+    }
+
+    private static Dictionary<string, object> BiliQrData(string json)
+    {
+        var root = new JavaScriptSerializer { MaxJsonLength = 256 * 1024 }.Deserialize<Dictionary<string, object>>(json);
+        object code, data;
+        return root != null && root.TryGetValue("code", out code) && Convert.ToString(code) == "0"
+            && root.TryGetValue("data", out data) ? data as Dictionary<string, object> : null;
+    }
+
+    private static int BiliQrStatus(string json, out string redirect)
+    {
+        redirect = null;
+        var data = BiliQrData(json);
+        object value;
+        int code;
+        if (data == null || !data.TryGetValue("code", out value)
+            || !int.TryParse(Convert.ToString(value), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out code)) return -1;
+        if (code == 0) redirect = Field(data, "url");
+        return code;
+    }
+
+    // 返回 data.code（0=成功，86101 未扫码，86090 已扫码待确认，86038 已过期）
+    private static int PollQrCode(CookieContainer jar, string qrKey, out string redirect, CancellationToken token)
+    {
         redirect = null;
         try
         {
             string json = HttpGetWithJar(
-                "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=" + qrKey + "&source=main-fe-header",
-                jar, "https://www.bilibili.com/");
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-            object dataValue;
-            var data = root != null && root.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
-            if (data == null) return -1;
-            message = Field(data, "message");
-            redirect = Field(data, "url");
-            object codeValue;
-            return data.TryGetValue("code", out codeValue) ? Convert.ToInt32(codeValue) : -1;
+                "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=" + Uri.EscapeDataString(qrKey) + "&source=main-fe-header",
+                jar, "https://www.bilibili.com/", token);
+            token.ThrowIfCancellationRequested();
+            return BiliQrStatus(json, out redirect);
         }
         catch (Exception)
         {
@@ -181,8 +279,9 @@ internal static partial class LiveHub
         }
     }
 
-    private static string HttpGetWithJar(string url, CookieContainer jar, string referer)
+    private static string HttpGetWithJar(string url, CookieContainer jar, string referer, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
         request.CookieContainer = jar;
         request.Timeout = 8000;
@@ -190,14 +289,27 @@ internal static partial class LiveHub
         request.Proxy = null;
         request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
         if (referer != null) request.Referer = referer;
-        // 按域名自动带上对应平台的登录 cookie（扫码登录存下来的）。
-        // 没登录过就是空串，行为和以前完全一致。
-        string hostCookies = PlatformLogin.CookieHeaderForUri(new Uri(url));
-        if (hostCookies.Length > 0) request.Headers["Cookie"] = hostCookies;
         request.AllowAutoRedirect = false;
+        using (token.Register(request.Abort))
         using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-        using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            return reader.ReadToEnd();
+        {
+            // The warm-up needs only the response cookies, never the homepage body.
+            if (referer == null) return "";
+            if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > 256 * 1024) throw new InvalidDataException();
+            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            {
+                char[] buffer = new char[4096];
+                var text = new StringBuilder();
+                int count;
+                while ((count = reader.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (text.Length + count > 256 * 1024) throw new InvalidDataException();
+                    text.Append(buffer, 0, count);
+                }
+                return text.ToString();
+            }
+        }
     }
 
     // 用 ZXing.Net 生成二维码图片（反射加载，缺 dll 时上面已经提示过）

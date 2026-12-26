@@ -145,27 +145,14 @@ internal static partial class LiveHub
     }
 
     /// <summary>
-    /// 从本地文件导入：不存在 / 超过 16 MiB / 非 UTF-8 都抛明确异常，由界面显示。
+    /// 从本地文件导入：不存在 / 超过 16 MiB / 编码错误都抛明确异常，由界面显示。
     /// 文件只在调用方给定路径上读取，不碰真实收藏目录。
     /// </summary>
     internal static FavoritesImportResult ImportFavoritesFile(string path, IEnumerable<KeyValuePair<string, string>> existing)
     {
         if (string.IsNullOrEmpty(path)) throw new InvalidDataException("没有选择要导入的收藏文件。");
         if (!File.Exists(path)) throw new FileNotFoundException("收藏文件不存在：" + path, path);
-        long length = new FileInfo(path).Length;
-        if (length > FavoritesTransferMaxBytes)
-        {
-            throw new InvalidDataException("收藏文件过大（" + length + " 字节，最多 16 MiB）。");
-        }
-        string json;
-        try
-        {
-            json = File.ReadAllText(path, new UTF8Encoding(false, true));
-        }
-        catch (DecoderFallbackException)
-        {
-            throw new InvalidDataException("收藏文件不是有效的 UTF-8 文本。");
-        }
+        string json = ReadLibraryJson(path, FavoritesTransferMaxBytes, "收藏");
         return ImportFavoritesText(json, existing);
     }
 

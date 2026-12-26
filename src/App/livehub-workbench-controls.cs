@@ -907,9 +907,11 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
 
     protected override bool ProcessDialogKey(Keys keyData)
     {
-        if ((keyData & Keys.KeyCode) == Keys.Enter && Enabled && selectedIndex >= 0)
+        if ((keyData & Keys.KeyCode) == Keys.Enter)
         {
-            RequestOpen(selectedIndex, (keyData & Keys.Shift) != 0 ? "potplayer" : "mpv");
+            // Don't let a modified Enter or an empty list launch the form's default room.
+            if (keyData == Keys.Enter || keyData == (Keys.Shift | Keys.Enter))
+                RequestOpen(selectedIndex, keyData == Keys.Enter ? "mpv" : "potplayer");
             return true;
         }
         return base.ProcessDialogKey(keyData);
@@ -917,7 +919,12 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (!Enabled) { base.OnKeyDown(e); return; }
+        if (!Enabled || (e.Modifiers != Keys.None && e.KeyData != (Keys.Shift | Keys.Enter)))
+        {
+            if (e.KeyCode == Keys.Enter) e.Handled = e.SuppressKeyPress = true;
+            base.OnKeyDown(e);
+            return;
+        }
         int next = selectedIndex, step = cards ? columns : 1;
         bool handled = true;
         if (e.KeyCode == Keys.Enter) RequestOpen(selectedIndex, e.Shift ? "potplayer" : "mpv");

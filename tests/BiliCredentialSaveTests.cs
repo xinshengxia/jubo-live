@@ -2,9 +2,56 @@ using System;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 
 internal static partial class HardeningTests
 {
+    private static void TestBiliQrBackgroundRequest()
+    {
+        const string url = "https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=synthetic";
+        int caller = Thread.CurrentThread.ManagedThreadId, calls = 0;
+        var jar = new CookieContainer();
+        Func<string, CookieContainer, string, string> fetch = delegate(string address, CookieContainer current, string origin)
+        {
+            if (caller == Thread.CurrentThread.ManagedThreadId || current != jar) throw new InvalidOperationException();
+            calls++;
+            if (origin == null) return "";
+            return "{\"code\":0,\"data\":{\"qrcode_key\":\"synthetic\",\"url\":\"" + url + "\"}}";
+        };
+        var result = (Task<Tuple<string, string>>)Call("RequestBiliQrAsync", jar, fetch, CancellationToken.None);
+        Check(((IAsyncResult)result).AsyncWaitHandle.WaitOne(5000) && calls == 2 && result.Result != null && result.Result.Item1 == "synthetic"
+            && result.Result.Item2 == url, "二维码预热和首次申请在后台完成，共用本次独立会话");
+        fetch = delegate { throw new TimeoutException(); };
+        result = (Task<Tuple<string, string>>)Call("RequestBiliQrAsync", new CookieContainer(), fetch, CancellationToken.None);
+        Check(result.Wait(5000) && result.Result == null, "二维码申请超时返回可重试状态");
+        using (var cancel = new CancellationTokenSource())
+        {
+            fetch = delegate(string address, CookieContainer current, string origin)
+            {
+                if (origin == null) return "";
+                cancel.Cancel();
+                return "{\"code\":0,\"data\":{\"qrcode_key\":\"synthetic\",\"url\":\"" + url + "\"}}";
+            };
+            result = (Task<Tuple<string, string>>)Call("RequestBiliQrAsync", jar, fetch, cancel.Token);
+            Check(result.Wait(5000) && result.Result == null, "关闭后的迟到申请不再显示二维码");
+            fetch = delegate { calls++; return ""; };
+            result = (Task<Tuple<string, string>>)Call("RequestBiliQrAsync", jar, fetch, cancel.Token);
+            Check(result.Wait(5000) && result.Result == null && calls == 2, "已关闭的窗口不再发出预热或申请请求");
+        }
+        Check((bool)Call("ValidBiliQr", "https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&qrcode_key=synthetic&from=web", "synthetic"),
+            "支持当前账号扫码地址");
+        foreach (string address in new[] { url + "&qrcode_key=synthetic", url + "#fragment",
+            url.Replace("synthetic", "other"), url.Replace("https:", "http:"), url.Replace("passport.bilibili.com", "example.invalid") })
+            Check(!(bool)Call("ValidBiliQr", address, "synthetic"), "二维码必须绑定本次申请的官方地址与唯一标识");
+        foreach (string json in new[] { "{\"code\":-1,\"data\":{\"code\":0}}", "{\"data\":{\"code\":0}}",
+            "{\"code\":0,\"data\":{\"code\":null}}", "{\"code\":0,\"data\":{\"code\":false}}" })
+            Check((int)Call("BiliQrStatus", json, null) == -1, "缺失或含混的扫码结果不触发保存");
+        foreach (int code in new[] { 0, 86038, 86090, 86101 })
+            Check((int)Call("BiliQrStatus", "{\"code\":0,\"data\":{\"code\":" + code + "}}", null) == code,
+                "扫码检查保留官方明确状态");
+    }
+
     private static void TestBiliQrSessionValues(string path)
     {
         var empty = new CookieContainer();

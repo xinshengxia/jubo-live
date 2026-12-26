@@ -496,18 +496,17 @@ internal static partial class LiveHub
                 report.Add("GENERATE=" + ok);
                 if (ok)
                 {
-                    report.Add("QR-URL=" + url);
                     using (Image image = RenderQr(url))
                         image.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
-                    report.Add("QR-PNG=" + args[1]);
-                    string message, redirect;
-                    int code = PollQrCode(jar, key, out message, out redirect);
-                    report.Add("POLL-CODE=" + code + " MSG=" + (message ?? ""));
+                    report.Add("QR-PNG=written");
+                    string redirect;
+                    int code = PollQrCode(jar, key, out redirect, System.Threading.CancellationToken.None);
+                    report.Add("POLL-CODE=" + code);
                 }
             }
             catch (Exception ex)
             {
-                report.Add("ERROR=" + ex.GetType().Name + " " + ex.Message);
+                report.Add("ERROR=" + ex.GetType().Name);
             }
             File.WriteAllLines(args[2], report, new UTF8Encoding(false));
             Environment.Exit(0);
@@ -617,7 +616,7 @@ internal static partial class LiveHub
         }
 
         // 调试用：--play [mpv|potplayer] 平台:房间 输出文件 —— 走与 GUI **完全相同**的
-        // ResolvePlan + Launch（含中转端口握手），把计划写进文件并真的拉起播放器，不弹界面。
+        // ResolvePlan + Launch（含中转端口握手），仅写排障状态并真的拉起播放器，不弹界面。
         // 这是走本地中转那三端唯一可信的端到端自测路径（--plan 默认只算不启动）。
         // 单独跑一次抖音人机验证（开 Edge 窗口 → 用户过验证 → 收 cookie），便于验证和排障
     // 单独跑一次扫码登录（开浏览器窗口 → 用户扫码 → 收 cookie）
@@ -640,7 +639,7 @@ internal static partial class LiveHub
 
     if (args.Length >= 3 && args[0] == "--play")
         {
-            string playPlayer = args.Length == 4 ? args[1] : "mpv";
+            string playPlayer = args.Length == 4 && string.Equals(args[1], "potplayer", StringComparison.OrdinalIgnoreCase) ? "potplayer" : "mpv";
             string playSpec = args.Length == 4 ? args[2] : args[1];
             var playReport = new List<string>();
             int playExit = 0;
@@ -659,14 +658,14 @@ internal static partial class LiveHub
                     LaunchPlan playPlan = ResolvePlan(playTarget, playPlayer, true, true);
                     ProcessStartInfo playStart = Launch(playPlan);
                     playReport.Add("PLAYER=" + playPlayer);
-                    playReport.Add("FILE=" + playStart.FileName);
-                    playReport.Add("ARGS=" + playStart.Arguments);
+                    // --plan is the explicit raw plan export. Playback receipts must not contain signed URLs or local paths.
+                    playReport.Add("ARGS=omitted");
                     playReport.Add("RELAY=" + (playPlan.NeedsRelay ? "started" : "none"));
                     if (playTarget.PotStyleNotice != null) playReport.Add("STYLE=" + playTarget.PotStyleNotice);
                     request.Token.ThrowIfCancellationRequested();
                     using (Process playerProcess = StartResolvedPlayer(playTarget, playPlayer, playStart, request.Token))
                     {
-                        if (request.IsCancellationRequested && playerProcess != null) StopCapture(playerProcess);
+                        if (request.IsCancellationRequested) CancelPendingPlayer(playTarget, playPlayer, playerProcess);
                         request.Token.ThrowIfCancellationRequested();
                         ReleaseLaunchRelay(playTarget, playerProcess == null);
                         playReport.Add("PID=" + (playerProcess == null ? 0 : playerProcess.Id));
@@ -681,7 +680,7 @@ internal static partial class LiveHub
                 catch (Exception ex)
                 {
                     ReleaseLaunchRelay(playTarget, true);
-                    playReport.Add("ERROR=" + ex.GetType().Name + " " + ex.Message);
+                    playReport.Add("ERROR=" + ex.GetType().Name + " " + PlatformHealth.Classify(ex));
                     playExit = 1;
                 }
                 finally { launchCancellation = default(CancellationToken); }
