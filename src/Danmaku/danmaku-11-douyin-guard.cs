@@ -96,8 +96,19 @@ internal static class DouyinGuard
     /// 登录态有 `sessionid`，profile 会把它持久化，之后可以**静默自动续**，用户再也不用管。
     internal static bool IsLoggedIn(string cookies)
     {
-        return !string.IsNullOrEmpty(cookies)
-            && cookies.IndexOf("sessionid=", StringComparison.Ordinal) >= 0;
+        return HasCookie(cookies, "sessionid") || HasCookie(cookies, "sessionid_ss");
+    }
+
+    private static bool HasCookie(string cookies, string name)
+    {
+        if (string.IsNullOrEmpty(cookies)) return false;
+        foreach (string item in cookies.Split(';'))
+        {
+            int equals = item.IndexOf('=');
+            if (equals > 0 && string.Equals(item.Substring(0, equals).Trim(), name, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(item.Substring(equals + 1))) return true;
+        }
+        return false;
     }
 
     /// **静默重取**：用常驻的 Edge profile 在屏幕外开一次房间页，把 cookie 收回来。
@@ -185,7 +196,7 @@ internal static class DouyinGuard
         // **必须**有 ttwid —— 它是真正的设备 cookie，风控认它。
         // 踩过：只拿到 `__ac_referer=__ac_blank` 也算「有 cookie」，于是误判成功，
         // 存下一份完全没用的 cookie，下次照样被拦。
-        if (cookies.IndexOf("ttwid=", StringComparison.Ordinal) < 0) return false;
+        if (!HasCookie(cookies, "ttwid")) return false;
         if (!string.IsNullOrEmpty(title) && title.Contains("验证码中间页")) return false;
         // 标题拿不到（如静默重取时页面还没起完）时，只要 cookie 里已经有登录态就算过
         if (string.IsNullOrEmpty(title)) return IsLoggedIn(cookies);
@@ -194,7 +205,15 @@ internal static class DouyinGuard
 
     internal static bool PersistVerifiedCookies(string title, string cookies, string cookieJson)
     {
-        return Passed(title, cookies) && SaveCookies(cookies, cookieJson);
+        if (!Passed(title, cookies)) return false;
+        lock (PlatformLogin.CredentialGate)
+        {
+            // A device-only verification cannot replace a saved login or repair
+            // a protected file Windows could not open.
+            string state = LoginHealth.ReadLocal("douyin").State;
+            if ((state == "saved" || state == "unreadable") && !IsLoggedIn(cookies)) return false;
+            return SaveCookies(cookies, cookieJson);
+        }
     }
 
     /// 启动 Edge 让用户过验证码，成功后把 cookie 取回来。

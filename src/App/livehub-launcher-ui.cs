@@ -1747,7 +1747,8 @@ internal static partial class LiveHub
                         if (process.HasExited) session.Ended = true;
                         status.ForeColor = ModernTheme.TextSecondary;
                         status.Text = "播放器已启动，等待媒体 · " + PlatformName(target.Platform) + " " + target.Room
-                            + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）" + (target.PotStyleNotice ?? "");
+                            + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）" + (target.PotStyleNotice ?? "")
+                            + (target.DouyinViaCompanion ? " · 本次由 Rust 版解析抖音直播" : "");
                         RefreshSessions();
                     });
                 }

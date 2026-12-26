@@ -30,7 +30,7 @@ internal static class PlatformHealth
     internal static void RecordForRoom(string platform, string stage, string state, string explicitRoom)
     {
         if (LiveHub.Platforms.Get(platform) == null || (stage != "room" && stage != "playback" && stage != "danmaku" && stage != "login")) return;
-        if (Array.IndexOf(new string[] { "live", "replay", "unknown", "ready", "connecting", "retrying", "offline", "parse-error", "rate-limited", "timeout", "network-error", "http-error", "canceled", "auth-required", "saved-unverified", "save-failed", "logged-out", "cleanup-failed", "stopped", "error" }, state) < 0) return;
+        if (Array.IndexOf(new string[] { "live", "replay", "unknown", "ready", "connecting", "retrying", "offline", "parse-error", "rate-limited", "timeout", "network-error", "http-error", "canceled", "auth-required", "companion", "saved-unverified", "save-failed", "logged-out", "cleanup-failed", "stopped", "error" }, state) < 0) return;
         lock (Gate)
         {
             string key = Path.Combine(LiveHub.RuntimeDir ?? ".", "health-" + platform + "-" + stage + ".state.txt");
@@ -114,7 +114,7 @@ internal static class PlatformHealth
                             DateTime time = new DateTime(ticks, DateTimeKind.Utc);
                             state = StateText(parts[1], stage, platform.Id) + " · " + time.ToLocalTime().ToString("MM-dd HH:mm:ss");
                             if (parts.Length == 3 && parts[2].Length > 0) state += " · 房间 " + parts[2];
-                            if (DateTime.UtcNow - time > TimeSpan.FromMinutes(5) && (parts[1] == "live" || parts[1] == "replay" || parts[1] == "ready" || parts[1] == "connecting" || parts[1] == "retrying"))
+                            if (DateTime.UtcNow - time > TimeSpan.FromMinutes(5) && (parts[1] == "live" || parts[1] == "replay" || parts[1] == "ready" || parts[1] == "connecting" || parts[1] == "companion" || parts[1] == "retrying"))
                                 state += "（记录超过 5 分钟，待重新观测；不表示 Cookie 过期）";
                         }
                     }
@@ -135,6 +135,7 @@ internal static class PlatformHealth
             case "replay": return LiveHub.RoomStateLabel(platform, RoomStateKind.Replay);
             case "unknown": return "本次未查到状态";
             case "ready": return stage == "playback" ? "曾取得播放地址" : stage == "danmaku" ? "曾连接 / 收到弹幕" : "曾确认登录";
+            case "companion": return "已启动 Rust 版弹幕";
             case "connecting": return "解析 / 连接中";
             case "retrying": return "正在重试";
             case "offline": return stage == "room" ? "房间未开播" : "房间未开播";

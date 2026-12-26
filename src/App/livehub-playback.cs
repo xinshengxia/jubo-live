@@ -414,7 +414,7 @@ internal static partial class LiveHub
             if (allowSideEffects)
             {
                 string douyinTitle;
-                PrepareDouyinWithMediaTitle(target, out douyinTitle, out mediaTitle);   // 返回的直链交给中转自己按需重解析
+                PrepareDouyinWithMediaTitle(target, out douyinTitle, out mediaTitle);   // 首次解析的地址交给中转复用，失效或刷新时再解析
                 baseTitle = douyinTitle;
             }
             string baseFile = allowSideEffects ? WriteBaseHint(target, baseTitle) : null;

@@ -40,11 +40,29 @@ internal static partial class LiveHub
         try { if (File.Exists(statusFile)) File.Delete(statusFile); } catch (Exception) { }
         ProcessStartInfo psi = new ProcessStartInfo(exe, "--relay " + target.Platform + " " + target.Room + " 0 " + token
             + " " + NormalizeQuality(target.Quality) + (target.BufferMode == "follow" ? " follow" : "") + ChildProcessPathArguments());
-        psi.UseShellExecute = true;
+        // Transfer the one pre-resolved address through the child input pipe.
+        // It must not appear in process arguments, the environment or relay files.
+        string initial = target.Platform == "douyin" ? target.DouyinFirstAddress : null;
+        target.DouyinFirstAddress = null;
+        psi.UseShellExecute = initial == null;
+        if (initial != null)
+        {
+            psi.RedirectStandardInput = true;
+            psi.CreateNoWindow = true;
+            psi.EnvironmentVariables["JUBO_DOUYIN_FIRST"] = target.DouyinViaCompanion ? "companion" : "native";
+        }
         psi.WorkingDirectory = Path.GetDirectoryName(exe);
         Process relay = Process.Start(psi);
         try
         {
+            if (initial != null)
+            {
+                using (StreamWriter writer = relay.StandardInput)
+                {
+                    byte[] data = Encoding.UTF8.GetBytes(initial);
+                    writer.BaseStream.Write(data, 0, data.Length);
+                }
+            }
             DateTime deadline = DateTime.UtcNow.AddSeconds(35);
             while (DateTime.UtcNow < deadline)
             {
@@ -141,7 +159,13 @@ internal static partial class LiveHub
         long sequence = 0;
         while (!player.HasExited)
         {
-            RoomStateKind state = RoomState(platform, room);
+            RoomStateKind state;
+            if (platform == "douyin" && ConfiguredDouyinCompanion() != null)
+            {
+                state = DouyinStateFromRelay(ReadRelayDiagText(target), DateTime.UtcNow);
+                PlatformHealth.RecordRoomState(platform, room, state);
+            }
+            else state = RoomState(platform, room);
             if (player.HasExited) break;
             string marker = RoomStateFileText(platform, state).Split('|')[0];
             string snapshot = marker + "|" + (++sequence).ToString(CultureInfo.InvariantCulture) +
@@ -210,6 +234,14 @@ internal static partial class LiveHub
         if (target.DanmakuMode == "off") return;
         try
         {
+            if (target.DouyinViaCompanion && target.Platform == "douyin")
+            {
+                DanmakuConfig config = DanmakuConfig.Load(DanmakuHost.ConfigPath());
+                if (!ShouldShowDouyinCompanionOverlay(target.DanmakuMode, config)) return;
+                if (!StartDouyinCompanionOverlay(target, player))
+                    PlatformHealth.RecordForRoom("douyin", "danmaku", "stopped", target.Room);
+                return;
+            }
             if (target.DanmakuMode != "on")
             {
                 DanmakuConfig config = DanmakuConfig.Load(DanmakuHost.ConfigPath());
@@ -459,6 +491,13 @@ internal static partial class LiveHub
         int boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;   // 传 0 时这里是系统分配的端口
         bool startupOffline;
         var startup = Stopwatch.StartNew();
+        string initial = Environment.GetEnvironmentVariable("JUBO_DOUYIN_FIRST");
+        if (platform == "douyin" && RelaySessionId != null && (initial == "native" || initial == "companion"))
+        {
+            Environment.SetEnvironmentVariable("JUBO_DOUYIN_FIRST", null);
+            using (var input = Console.OpenStandardInput())
+                AcceptDouyinFirstAddress(input, room, initial == "companion");
+        }
         string upstream = ResolveRelayUrl(platform, room, false, out startupOffline);
         RelayLog("resolve_ms=" + startup.ElapsedMilliseconds);
         var firstAddress = new RelayFirstAddress(RelaySessionId == null && platform == "douyu" ? upstream : null);

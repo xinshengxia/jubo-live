@@ -1090,6 +1090,7 @@ internal static partial class HardeningTests
         RegisterReviewFixCases(launcher, self);
         RegisterCloseoutCases(launcher);
         RegisterDouyinRateLimitCases();
+        RegisterDouyinResolverCases();
         RegisterPlatformNetworkRegressionCases();
         RegisterFavoritesTransferCases();
         RegisterLoginHealthCases();

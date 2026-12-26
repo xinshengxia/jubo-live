@@ -19,6 +19,7 @@ internal static class LoginHealth
     internal sealed class Evidence
     {
         internal string Stamp, State, Reason;
+        internal bool CannotDecrypt;
         internal List<CookieRecord> Records = new List<CookieRecord>();
     }
     internal sealed class Reply
@@ -92,6 +93,12 @@ internal static class LoginHealth
             }
             evidence.Records = CredentialCookies.FilterByPlatform(evidence.Records, platform);
             evidence.State = "saved"; evidence.Reason = "已保存登录凭据，尚待平台确认；本地未到期不等于服务器仍认可。";
+        }
+        catch (CryptographicException)
+        {
+            evidence.CannotDecrypt = true;
+            evidence.State = "unreadable";
+            evidence.Reason = "当前 Windows 用户无法解密已保存的登录信息。请在「账号与登录」重新登录该平台。";
         }
         catch (Exception)
         {
