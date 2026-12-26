@@ -86,6 +86,15 @@ internal static partial class LiveHub
         return urls.Count == 0 ? null : urls[0];
     }
 
+    private static readonly Regex HuyaStreamKey = new Regex(
+        @"[{,]\s*(?:stream|""stream""|'stream')\s*:\s*\{", RegexOptions.CultureInvariant);
+
+    private static string HuyaStreamObject(string page, int config)
+    {
+        Match key = HuyaStreamKey.Match(page, config);
+        return key.Success ? ExtractJsonObject(page, key.Index + key.Length - 1) : null;
+    }
+
     private static List<string> BuildHuyaUrlsFromPage(string room, string quality, out string failureReason)
     {
         failureReason = null;
@@ -105,9 +114,7 @@ internal static partial class LiveHub
             observed = page;
             int config = page.IndexOf("hyPlayerConfig");
             if (config < 0) { ParserFailure("huya", observed); failureReason = "页面没有播放器配置"; return results; }
-            int streamAt = page.IndexOf("stream:", config, StringComparison.Ordinal);
-            if (streamAt < 0) { ParserFailure("huya", observed); failureReason = "页面没有流配置"; return results; }
-            string json = ExtractJsonObject(page, page.IndexOf('{', streamAt));
+            string json = HuyaStreamObject(page, config);
             if (json == null) { ParserFailure("huya", observed); failureReason = "页面流配置无法解析"; return results; }
 
             var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
@@ -120,7 +127,7 @@ internal static partial class LiveHub
             var list = first.TryGetValue("gameStreamInfoList", out listValue) ? AsArray(listValue) : null;
             if (list == null || list.Length == 0) { ParserFailure("huya", observed); failureReason = "页面没有可用的 FLV 直链"; return results; }
 
-            // 画质档：iBitRate=0 表示原画(source)，取最大的那档
+            // 原画优先使用 iBitRate=0，未列出原画时回退到最高转码档。
             var rates = new List<int>();
             object multiValue;
             var multi = first.TryGetValue("vMultiStreamInfo", out multiValue) ? AsArray(multiValue) : null;
@@ -158,8 +165,12 @@ internal static partial class LiveHub
                 string host = Field(stream, "sFlvUrl") ?? "";
                 if (host.IndexOf("hs.", StringComparison.OrdinalIgnoreCase) < 0) ordered.Add(stream);
             }
+            var seen = new HashSet<Tuple<string, string, string, string>>();
             foreach (var stream in ordered)
             {
+                // 同一线路每次签发的地址都可能不同，先去重再生成本次地址。
+                if (!seen.Add(Tuple.Create(Field(stream, "sFlvUrl"), Field(stream, "sStreamName"),
+                    Field(stream, "sFlvUrlSuffix"), Field(stream, "sFlvAntiCode")))) continue;
                 string url = BuildHuyaStreamUrl(stream, bestRate);
                 if (url != null) results.Add(url);
             }
@@ -233,9 +244,7 @@ internal static partial class LiveHub
             string page = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.PageBytes);
             int config = page.IndexOf("hyPlayerConfig");
             if (config < 0) return "(页面里没有 hyPlayerConfig)";
-            int streamAt = page.IndexOf("stream:", config, StringComparison.Ordinal);
-            if (streamAt < 0) return "(没有 stream:)";
-            string json = ExtractJsonObject(page, page.IndexOf('{', streamAt));
+            string json = HuyaStreamObject(page, config);
             if (json == null) return "(大括号配对失败)";
             var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
             object dataValue;

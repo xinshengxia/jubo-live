@@ -5,7 +5,9 @@ local options = mp.get_property_native("options/script-opts") or {}
 
 -- Recovery is enabled only for a launcher's per-session state file. Only the
 -- first playlist entry and its own replacements belong to this subscription.
+local detach_edge
 local function install_recovery(resolve_source)
+    local recovery_timer
     local enabled = type(options.live_title_state_file) == "string" and options.live_title_state_file ~= ""
     local origin, next_path, generation = nil, nil, 0
     local busy, stopped, failed = false, false, false
@@ -22,12 +24,12 @@ local function install_recovery(resolve_source)
     local function report(state)
         if enabled then mp.commandv("script-message", "livehub-retry-state", state) end
     end
-    local first_load_at, played = nil, false
+    local startup_tick, startup_elapsed, played = nil, 0, false
     local startup_limit = 50
     local original_idle = mp.get_property("idle")
     local owns_idle = enabled
     if enabled then
-        first_load_at = mp.get_time()
+        startup_tick = mp.get_time()
         mp.set_property("idle", "yes")
     end
 
@@ -39,10 +41,17 @@ local function install_recovery(resolve_source)
     end
 
     local function cancel()
+        if stopped then return end
         generation = generation + 1
         busy, stopped, failed = false, true, false
         due, next_path = nil, nil
+        if recovery_timer then recovery_timer:kill() end
+        if enabled and detach_edge then detach_edge() end
         report("detached")
+        if enabled and mp.remove_key_binding then
+            mp.remove_key_binding("reload")
+            mp.remove_key_binding("reload_legacy")
+        end
         restore_idle()
     end
 
@@ -64,6 +73,9 @@ local function install_recovery(resolve_source)
 
     local function reload(manual, lost_clock)
         local current = mp.get_property("path")
+        -- A queued refresh can arrive on either side of a playlist switch.
+        -- Never replace a new file with this session's stream.
+        if enabled and (stopped or (origin and current and current ~= origin)) then return end
         local path = current or (enabled and not stopped and origin)
         if not path or path == "" or busy then return end
         if not manual and (stopped or blocked() or mp.get_property_native("pause")) then return end
@@ -134,6 +146,7 @@ local function install_recovery(resolve_source)
     end)
 
     mp.register_event("end-file", function(event)
+        if stopped then return end
         if event.reason == "quit" then
             cancel()
         elseif event.reason == "stop" and not next_path then
@@ -148,23 +161,28 @@ local function install_recovery(resolve_source)
     mp.add_key_binding("Ctrl+j", "reload_legacy", function() reload(true) end)
     if not enabled then return end
 
-    mp.add_periodic_timer(1, function()
+    recovery_timer = mp.add_periodic_timer(1, function()
         if stopped then return end
         if hint(options.live_title_relay_file) == "OFFLINE-ENDED" then
             cancel()
             mp.commandv("quit")
             return
         end
-        if first_load_at and not played and not mp.get_property_native("pause") and (mp.get_time() - first_load_at >= startup_limit or
-            (failed and attempts >= 4)) then
-            cancel()
-            mp.commandv("quit", "2")
-            return
-        end
         local now = mp.get_time()
+        local paused = mp.get_property_native("pause")
+        if not played then
+            -- Count only active startup time, preserving the budget used before a pause.
+            if not paused then startup_elapsed = startup_elapsed + (now - startup_tick) end
+            startup_tick = now
+            if not paused and (startup_elapsed >= startup_limit or (failed and attempts >= 4)) then
+                cancel()
+                mp.commandv("quit", "2")
+                return
+            end
+        end
         if not last_tick or now - last_tick > 3 then missing_since = nil end
         last_tick = now
-        if busy or not origin or mp.get_property_native("pause") or mp.get_property_native("seeking") then
+        if busy or not origin or paused or mp.get_property_native("seeking") then
             missing_since, previous_pos = nil, nil
             return
         end
@@ -209,6 +227,7 @@ install_recovery(function(path, load) load(path) end)
 -- read-ahead duration nor the oldest packet in the seekable range measures
 -- live delay. Compare the relay's mapped video PTS with the same mpv clock.
 local function install_edge()
+    local edge_timer, detached
     local state, mode = options.live_title_state_file, options.live_resync_edge
     local pid = mp.get_property_number("pid")
     local managed = state and state ~= "" and pid and (mode == "follow" or mode == "manual")
@@ -252,6 +271,7 @@ local function install_edge()
             or mp.get_property_native("paused-for-cache")
     end
     local function jump()
+        if detached then return end
         if (managed and (not started or not session_ready())) or blocked() then
             mp.osd_message("请先恢复正常播放，再追到直播", 2)
             return
@@ -288,12 +308,21 @@ local function install_edge()
     end
     mp.add_key_binding(managed and "Ctrl+l" or nil, "jump_live", jump)
     mp.add_key_binding(nil, "auto_toggle", function()
-        if not managed then return end
+        if detached or not managed then return end
         automatic, held = not automatic, false
         release(mp.get_time())
         restore_buffer()
         mp.osd_message(automatic and "自动追直播已开启" or "自动追直播已关闭", 2)
     end)
+    detach_edge = function()
+        detached = true
+        if edge_timer then edge_timer:kill() end
+        if mp.remove_key_binding then
+            mp.remove_key_binding("jump_live")
+            mp.remove_key_binding("auto_toggle")
+        end
+        reset()
+    end
     if not managed then return end
 
     local function read(suffix)
@@ -379,7 +408,7 @@ local function install_edge()
         last_starved = now
     end)
 
-    mp.add_periodic_timer(mode == "follow" and 0.25 or 0.5, function()
+    edge_timer = mp.add_periodic_timer(mode == "follow" and 0.25 or 0.5, function()
         local now = mp.get_time()
         request()
         if buffer and last_starved and now - last_starved > 60 then restore_buffer() end

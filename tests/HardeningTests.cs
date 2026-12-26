@@ -927,6 +927,7 @@ internal static partial class HardeningTests
             return 0;
         }
         if (args.Length == 1 && args[0] == "--hang") { Thread.Sleep(5000); return 0; }
+        if (args.Length == 1 && args[0] == "--relay-test-player") { Console.ReadLine(); return 0; }
         // 有界子进程捕获的夹具：一条输出远超上限、一条返回非零退出码。
         if (args.Length == 1 && args[0] == "--emit-stdout-huge")
         {
@@ -1006,6 +1007,7 @@ internal static partial class HardeningTests
         TestRunner.Add("播放恢复", "进度停滞、时钟丢失与误操作保护", TestPlaybackIncidents);
         TestRunner.Add("播放恢复", "动态时移窗口与大流量边界", TestPotProgress);
         TestRunner.Add("播放恢复", "共享计数与并发探测隔离", TestRelayChannel);
+        TestRunner.Add("中转", "mpv 进程退出后本次中转及时退出", TestRelayPlayerLifetime);
         TestRunner.Add("播放恢复", "无人值守恢复条件和中止条件", TestPotResumeWatch);
         TestRunner.Add("播放恢复", "中转分块、进度计数及超时诊断", TestRelayFraming);
         TestRunner.Add("播放恢复", "采样归属、省资源选项与单会话重开", TestTelemetryAndOptions);

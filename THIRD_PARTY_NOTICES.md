@@ -58,3 +58,7 @@
 ## full 包的 mpv 运行时
 
 full 包内置 [shinchiro 20261210](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210) 的普通 x86_64 构建，源代码见 [mpv afd386480c](https://github.com/mpv-player/mpv/tree/afd386480c27e8556e9fdef503a9ca82ab754d4f) 和 [构建脚本](https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261210)（不使用 x86_64-v3 变体）。具体版本、对应上游提交及二进制 SHA-256 由 `deps.lock.json` 与包内 `manifest.json` 记录；版权和许可原文对应同一 mpv 上游提交。
+
+## mpv 统计与呈现反馈
+
+`assets/player-styles/mpv/scripts/stats.lua` 在运行时加载所选播放器内置的统计页。可选的 Windows 计时适配参考 mpv/MPlayer/mplayer2 作者和贡献者维护的 [mpv 源码](https://github.com/mpv-player/mpv/tree/afd386480c27e8556e9fdef503a9ca82ab754d4f) 中的帧记录、Lua 上下文与 D3D11 输出布局，以及 Microsoft DXGI 的帧统计接口。适配脚本没有复制 mpv 内置统计页源码。上游声明及 GPL、LGPL 原文见 `licenses/mpv-Copyright.txt`、`licenses/mpv-LICENSE.GPL.txt` 与 `licenses/mpv-LICENSE.LGPL.txt`。

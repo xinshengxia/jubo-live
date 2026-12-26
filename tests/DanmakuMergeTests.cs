@@ -12,6 +12,7 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-合并", "热度分档、封顶与实际剩余寿命", TestMergeGrowth);
         TestRunner.Add("弹幕-合并", "拥挤时缩小保留计数、SC 不压缩滚动弹幕", TestMergeFallback);
         TestRunner.Add("弹幕-合并", "有限归一化、原文保留与合并窗口", TestMergeNormalization);
+        TestRunner.Add("弹幕-合并", "配置变化后合并在屏弹幕并及时释放旧索引", TestMergeAfterReload);
         TestRunner.Add("弹幕-合并", "设置默认值、归一化与无窗口控件构造", TestMergeSettings);
         TestRunner.Add("弹幕-合并", "热度表情异步到位与实际寿命", TestMergeEmote);
         TestRunner.Add("弹幕-合并", "大字号粗描边不裁边", TestMergeStroke);
@@ -112,6 +113,34 @@ internal static partial class HardeningTests
             scene.Add("ABC 你好", 1);
             Check(scene.Flying.Count == 6, "超过自定义首条合并窗口后另建一条");
             AssertDanmakuScene(scene);
+        }
+    }
+
+    private static void TestMergeAfterReload()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DanmakuScene.Set(scene.Config, "BlockDuplicate", true);
+            DanmakuScene.Set(scene.Config, "DuplicateWindowMs", 5000);
+            scene.Configure();
+            scene.Add("repeat", 1);
+            DanmakuScene.Set(scene.Config, "OpacityPercent", 60);
+            scene.Configure();
+            scene.Add("repeat", 1);
+            Check(scene.Flying.Count == 1 && (int)DanmakuScene.Get(scene.Flying[0], "RepeatCount") == 2,
+                "修改透明度保留重复计数，不新增同屏副本");
+            object first = scene.Flying[0];
+            DanmakuScene.Set(first, "CreatedAt", DateTime.UtcNow.AddSeconds(-6));
+            scene.Add("repeat", 1);
+            Check(scene.Flying.Count == 2, "到达合并窗口后仍可建立新组");
+            DanmakuScene.Set(first, "X", -10000f);
+            scene.Step(0);
+            scene.Add("repeat", 1);
+            Check(scene.Flying.Count == 1 && (int)DanmakuScene.Get(scene.Flying[0], "RepeatCount") == 2,
+                "清除旧弹幕不会删除同文新组的索引");
+            scene.Step(20f);
+            Check(scene.Flying.Count == 0 && ((System.Collections.IDictionary)DanmakuScene.Get(scene.Renderer, "_recent")).Count == 0,
+                "离屏后不再持有弹幕或合并键");
         }
     }
 

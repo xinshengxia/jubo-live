@@ -206,12 +206,20 @@ internal sealed partial class DanmakuConfig
         return config;
     }
 
+    // A reader keeps its original file handle while an atomic replacement
+    // publishes a new version. Do not block the writer's rename.
+    private static string ReadConfigText(string path)
+    {
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        using (var reader = new StreamReader(file, Encoding.UTF8)) return reader.ReadToEnd();
+    }
+
     internal static bool TryLoad(string path, out DanmakuConfig config)
     {
         config = null;
         try
         {
-            string json = File.ReadAllText(path, Encoding.UTF8);
+            string json = ReadConfigText(path);
             config = new JavaScriptSerializer().Deserialize<DanmakuConfig>(json);
             if (config == null) throw new InvalidDataException("配置内容为空");
         }
@@ -289,6 +297,16 @@ internal sealed partial class DanmakuConfig
         return value;
     }
 
+    private static bool CanRetryConfigReplace(string path, string original, IOException error)
+    {
+        // Sharing violation, lock violation, or ERROR_UNABLE_TO_REMOVE_REPLACED.
+        // Never turn a failed replacement into deletion or an in-place write.
+        int code = error.HResult;
+        if (code != unchecked((int)0x80070020) && code != unchecked((int)0x80070021)
+            && code != unchecked((int)0x80070497)) return false;
+        return original != null && File.Exists(path) && ReadConfigText(path) == original;
+    }
+
     /// 存配置。**返回是否真的写成功** —— 以前这里吞掉一切，
     /// 于是「设置没保存上」和「保存成功」在界面上长得一模一样（评估报告 §5.9 点名的就是这处）。
     public bool Save(string path)
@@ -307,17 +325,29 @@ internal sealed partial class DanmakuConfig
                     try { acquired = mutex.WaitOne(5000); } catch (AbandonedMutexException) { acquired = true; }
                     if (!acquired) throw new IOException("配置正在被另一个进程保存");
                     DanmakuConfig merged = Snapshot();
-                    if (_savedSnapshot != null && string.Equals(_savedPath, fullPath, StringComparison.OrdinalIgnoreCase) && File.Exists(fullPath))
+                    string original = File.Exists(fullPath) ? ReadConfigText(fullPath) : null;
+                    if (_savedSnapshot != null && string.Equals(_savedPath, fullPath, StringComparison.OrdinalIgnoreCase) && original != null)
                     {
                         // 保存路径读取失败不能退回缺省值覆盖掉现有配置。
-                        merged = new JavaScriptSerializer().Deserialize<DanmakuConfig>(File.ReadAllText(fullPath, Encoding.UTF8));
+                        merged = new JavaScriptSerializer().Deserialize<DanmakuConfig>(original);
                         if (merged == null) throw new InvalidDataException("配置内容为空");
                         foreach (FieldInfo field in Fields)
                             if (!EqualField(field.GetValue(this), field.GetValue(_savedSnapshot)))
                                 field.SetValue(merged, CopyField(field.GetValue(this)));
                     }
                     merged.Normalize();
-                    LiveHub.AtomicWriteAllText(fullPath, new JavaScriptSerializer().Serialize(merged));
+                    string content = new JavaScriptSerializer().Serialize(merged);
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        try { LiveHub.AtomicWriteAllText(fullPath, content); break; }
+                        catch (IOException error)
+                        {
+                            if (attempt >= 4 || !CanRetryConfigReplace(fullPath, original, error)) throw;
+                            Thread.Sleep(10 << attempt);
+                            // An external editor may not participate in our named mutex.
+                            if (!File.Exists(fullPath) || ReadConfigText(fullPath) != original) throw;
+                        }
+                    }
                     CopyFrom(merged);
                     _savedPath = fullPath;
                     _savedSnapshot = Snapshot();
@@ -408,6 +438,7 @@ internal sealed class SuperChatItem
     public long Id;
     public int Price;
     public int DurationSec;        // 服务端给的展示秒数（time）
+    public double DisplayDurationSec; // 计入用户时长倍率的完整进度条长度
     public long StartTime;
     public long EndTime;
     public bool Restored;
@@ -436,4 +467,6 @@ internal sealed class SuperChatItem
     // 缓存在卡片自己身上，缩放变了（CachedScale）才重量。
     public float CachedHeight;
     public float CachedScale;
+    public string[] CachedLines;
+    public int CachedImageRevision;
 }

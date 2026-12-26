@@ -110,10 +110,6 @@ internal static partial class LiveHub
         {
             openAlConfig = RequireMpvOpenAlConfiguration();
             RequireMpvOpenAl(plan.FileName);
-            string stats = Path.Combine(PlayerStyleDirectory(), "mpv", "scripts", "stats.lua");
-            if (File.Exists(stats) && arguments.IndexOf("load-stats-overlay", StringComparison.OrdinalIgnoreCase) < 0
-                && arguments.IndexOf("stats.lua", StringComparison.OrdinalIgnoreCase) < 0)
-                arguments = "--load-stats-overlay=no " + QuoteWindowsArg("--script=" + stats.Replace('\\', '/')) + " " + arguments;
             if (style.CustomMpvStyle)
             {
                 string directory = Path.Combine(PlayerStyleDirectory(), "mpv");
@@ -336,6 +332,14 @@ internal static partial class LiveHub
         return string.Join("/", chain.ToArray());
     }
 
+    // Only the launcher constructs this plan. A title, media URL or profile
+    // path containing "stats.lua" must not be mistaken for a script option.
+    private static string WithBundledStats(string arguments, string script)
+    {
+        if (!File.Exists(script)) return arguments;
+        return "--load-stats-overlay=no " + QuoteWindowsArg("--script=" + script.Replace('\\', '/')) + " " + arguments;
+    }
+
     // mpv 的**纯计划**：只做网络解析与拼参数，不起任何进程。
     // 端口不在这里分配——命令行里放 {relay-port} 占位符，由 Launch 阶段在中转真的绑定端口后回填。
     private static LaunchPlan ResolveMpvPlan(Target target, bool allowNetwork, bool allowSideEffects)
@@ -452,6 +456,7 @@ internal static partial class LiveHub
         }
         string metricsScript = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "playback", "session-metrics.lua");
         plan.Arguments = QuoteWindowsArg("--script=" + metricsScript.Replace('\\', '/')) + " " + plan.Arguments;
+        plan.Arguments = WithBundledStats(plan.Arguments, Path.Combine(PlayerStyleDirectory(), "mpv", "scripts", "stats.lua"));
         AddMpvMediaTitle(plan, mediaTitle, allowSideEffects);
         return plan;
     }

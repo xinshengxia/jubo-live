@@ -36,11 +36,11 @@ internal sealed partial class DanmakuRenderer
                 + "\r\n事件（接收 / 显示 / 合并 / 屏蔽 / 限流）：" + EventReceived + " / " + EventDisplayed + " / " + EventMerged + " / " + EventFiltered + " / " + EventDropped;
         }
     }
-    private string MergeKey(DanmakuItem item)
+    private string MergeKey(DanmakuItem item, int? originalMode = null)
     {
         string text = item.Text ?? "";
         if (_config.NormalizeDuplicateText) text = NormalizeMergeText(text);
-        return item.Mode + "\u0001" + item.Color + "\u0001" + (item.FontSize > 0 ? item.FontSize : 25)
+        return (originalMode ?? item.Mode) + "\u0001" + item.Color + "\u0001" + (item.FontSize > 0 ? item.FontSize : 25)
             + "\u0001" + item.AdvancedText + "\u0001" + BuildLabel(item, false) + "\u0001" + text
             + "\u0001" + (item.IsEmoticon ? item.EmoticonUrl : "");
     }

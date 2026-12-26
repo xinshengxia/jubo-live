@@ -422,7 +422,7 @@ internal sealed class DanmakuOverlayForm : Form
         string report = null;
         lock (_gate)
         {
-            if (message is DanmakuItem && !_renderer.DanmakuVisible) return;
+            if (message is DanmakuItem && (_userHidden || !_renderer.DanmakuVisible)) return;
             if (_inbox.Add(message, ArrivalClock()))
             {
                 _inboxDropped++;
@@ -750,9 +750,8 @@ internal sealed class DanmakuOverlayForm : Form
     {
         DanmakuRenderer.ScHit hit = _renderer.HitTestSc(point.x, point.y);
         if (hit == null) return;
-        if (hit.DismissId != 0)
+        if (_renderer.DismissScHit(hit))
         {
-            _renderer.RemoveSuperChat(hit.DismissId);
             _renderer.ShowTransient("已关闭这条 SC");
             return;
         }
@@ -1578,7 +1577,7 @@ internal sealed class DanmakuOverlayForm : Form
             DanmakuItem danmaku = message as DanmakuItem;
             if (danmaku != null)
             {
-                if (!_renderer.DanmakuVisible) continue;
+                if (_userHidden || !_renderer.DanmakuVisible) continue;
                 if (_config.DanmakuDelayMs > 0 || _pendingDanmaku.Count > 0)
                 {
                     PendingDanmaku pending;
@@ -1634,16 +1633,31 @@ internal sealed class DanmakuOverlayForm : Form
                 _configReloadFailed = true;
                 return; // 不推进成功时间戳，解锁后即使 mtime 不变也会重试。
             }
-            _renderer.ShortcutFontScale = null;
-            _renderer.ShortcutScMode = null;
-            _renderer.ShortcutDanmaku = null;
-            CopyInto(_config, fresh);
+            ApplyReloadedConfig(fresh);
             ApplyConfigAndHotkeys();
             ShowShortcutFeedback("设置已更新");
             _lastConfigWrite = stamp;
             _configReloadFailed = false;
         }
         catch (Exception ex) { Diagnostics.Report("配置热重载", ex); }
+    }
+
+    // F7–F10 are session overrides. An unrelated settings change must not
+    // undo them, especially when the user has hidden a busy chat or an SC.
+    private void ApplyReloadedConfig(DanmakuConfig fresh)
+    {
+        lock (_gate)
+        {
+            if (_config.FontScalePercent != fresh.FontScalePercent) _renderer.ShortcutFontScale = null;
+            if (_config.ScMode != fresh.ScMode)
+            {
+                if (_renderer.EffectiveScMode != "off") _resumeScMode = _renderer.EffectiveScMode;
+                _renderer.ShortcutScMode = null;
+            }
+            if (_config.Enabled != fresh.Enabled) _renderer.ShortcutDanmaku = null;
+            CopyInto(_config, fresh);
+            DiscardHiddenDanmaku();
+        }
     }
 
     private static void CopyInto(DanmakuConfig target, DanmakuConfig source)
@@ -1675,17 +1689,35 @@ internal sealed class DanmakuOverlayForm : Form
     }
 
     // ------------------------------------------------------------------ 交互
+    // Called on the overlay thread with the inbox gate held. SC, deletes and
+    // other events continue to run while normal chat is hidden.
+    private void DiscardHiddenDanmaku()
+    {
+        if (!_userHidden && _renderer.DanmakuVisible) return;
+        _inbox.ClearDanmaku();
+        _pendingDanmaku.Clear();
+        _renderer.ClearAdmissionQueue();
+    }
+
     private void ToggleDanmaku()
     {
-        _config.Enabled = !_renderer.DanmakuVisible;
-        _renderer.ShortcutDanmaku = null;
+        lock (_gate)
+        {
+            _config.Enabled = !_renderer.DanmakuVisible;
+            _renderer.ShortcutDanmaku = null;
+            DiscardHiddenDanmaku();
+        }
         ShowShortcutFeedback(_config.Enabled ? "弹幕已开启" : "弹幕已关闭");
         SaveConfig();
     }
 
     private void ToggleOverlay()
     {
-        _userHidden = !_userHidden;
+        lock (_gate)
+        {
+            _userHidden = !_userHidden;
+            DiscardHiddenDanmaku();
+        }
         ShowShortcutFeedback(_userHidden ? "覆盖层已隐藏" : "覆盖层已显示");
     }
 
@@ -1706,12 +1738,7 @@ internal sealed class DanmakuOverlayForm : Form
         lock (_gate)
         {
             _renderer.ShortcutDanmaku = !_renderer.DanmakuVisible;
-            if (!_renderer.DanmakuVisible) _inbox.ClearDanmaku();
-        }
-        if (!_renderer.DanmakuVisible)
-        {
-            _pendingDanmaku.Clear();
-            _renderer.ClearAdmissionQueue();
+            DiscardHiddenDanmaku();
         }
         ShowShortcutFeedback(_renderer.DanmakuVisible ? "弹幕已显示" : "弹幕已隐藏（F9 恢复）");
     }
@@ -2048,11 +2075,14 @@ internal sealed class DanmakuOverlayForm : Form
         }));
         menu.Items.Add(new ToolStripMenuItem("重新加载设置", null, delegate
         {
-            DanmakuConfig fresh = DanmakuConfig.Load(_configPath);
-            _renderer.ShortcutScMode = null;
-            _renderer.ShortcutDanmaku = null;
-            CopyInto(_config, fresh);
-            _renderer.ApplyConfig();
+            DanmakuConfig fresh;
+            if (!DanmakuConfig.TryLoad(_configPath, out fresh))
+            {
+                ShowShortcutFeedback("弹幕设置读取失败，保留上次设置");
+                return;
+            }
+            ApplyReloadedConfig(fresh);
+            ApplyConfigAndHotkeys();
             ShowShortcutFeedback("设置已更新");
         }));
         menu.Items.Add(new ToolStripMenuItem("退出弹幕", null, delegate { Close(); }));

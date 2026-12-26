@@ -494,17 +494,21 @@ internal static partial class LiveHub
         DateTime lastClient = DateTime.UtcNow;
         int[] active = new int[1];
         bool served = false;
+        bool watchingMpv = false;
         long lastFlow = -1;
         while (true)
         {
             long now = PlaybackMs();
             if (now / 500 != lastFlow)
             {
+                bool? exited = channel.MpvExited();
+                if (exited == true) { RelayLog("本次 mpv 已退出，中转结束"); break; }
+                watchingMpv = exited.HasValue;
                 ownership.Startup.Expire();
                 channel.Write(ownership, now);
                 lastFlow = now / 500;
             }
-            if (RelayShouldExit(served, active[0], started, lastClient, DateTime.UtcNow)) break;
+            if (!watchingMpv && RelayShouldExit(served, Volatile.Read(ref active[0]), started, lastClient, DateTime.UtcNow)) break;
             if (!listener.Pending()) { Thread.Sleep(served ? 60 : 15); continue; }
             // PotPlayer 会先开一个连接探测、再开一个正式播放；必须并发服务，否则第二个连接被堵住（表现为有码率但黑屏）
             TcpClient client = listener.AcceptTcpClient();
@@ -537,8 +541,8 @@ internal static partial class LiveHub
                 finally
                 {
                     try { client.Close(); } catch (Exception) { }
-                    Interlocked.Decrement(ref active[0]);
                     lastClient = DateTime.UtcNow;
+                    Interlocked.Decrement(ref active[0]);
                 }
             });
             worker.IsBackground = true;
@@ -559,6 +563,34 @@ internal static partial class LiveHub
     private delegate string RelayResolver(out bool offline);
     private static bool relayWaitAfterOffline = true;
     private static volatile bool relayTerminalOffline;
+
+    // Each worker already has a thread-local cancellation token understood by
+    // the platform requests and fallback tools. Disconnect only this caller.
+    private static string ResolveRelayForPlayer(TcpClient client, RelayResolver resolve, out bool offline)
+    {
+        var previous = CurrentPlaybackCancellation;
+        using (var source = previous.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(previous, CancellationToken.None)
+            : new CancellationTokenSource())
+        using (var monitor = new System.Threading.Timer(delegate
+        {
+            if (!relayTerminalOffline && !ClientGone(client)) return;
+            try { source.Cancel(); }
+            catch (ObjectDisposedException) { } // The resolver finished during this timer tick.
+            catch (AggregateException ex) { Diagnostics.Report("中转取流取消", ex); }
+        }, null, 150, 150))
+        {
+            launchCancellation = source.Token;
+            try { return resolve(out offline); }
+            catch (OperationCanceledException)
+            {
+                if (!source.IsCancellationRequested || previous.IsCancellationRequested) throw;
+                offline = false;
+                return null;
+            }
+            finally { launchCancellation = previous; }
+        }
+    }
 
     private static void Pump(TcpClient client, string platform, string room, RelayResolver resolveUpstream)
     {
@@ -636,7 +668,8 @@ internal static partial class LiveHub
             if (ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
             bool offline = false;
             RelayInput warm = reconnects == 0 ? ownership.Startup.Take(pot) : null;
-            string upstream = warm != null ? warm.Url : resolveUpstream(out offline);
+            string upstream = warm != null ? warm.Url : ResolveRelayForPlayer(client, resolveUpstream, out offline);
+            if (warm == null && relayTerminalOffline) { flow.State("ended"); return; }
             if (warm == null && ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
             if (upstream == null && offline)
             {
@@ -665,7 +698,8 @@ internal static partial class LiveHub
                 {
                     if (ClientGone(client)) { RelayLog("播放器断开，结束"); return; }
                     if (!WaitRelayRetry(client, Math.Max(200, RelayRetrySeconds * 1000))) return;
-                    upstream = resolveUpstream(out offline);
+                    upstream = ResolveRelayForPlayer(client, resolveUpstream, out offline);
+                    if (relayTerminalOffline || ClientGone(client)) return;
                 }
                 consecutiveOutage.Restart();
                 if (upstream == null) continue;
@@ -724,10 +758,8 @@ internal static partial class LiveHub
                     }
                     else
                     {
-                        byte[] flvHeader = new byte[13];
-                        if (!ReadExactly(input, flvHeader, flvHeader.Length)
-                            || flvHeader[0] != 'F' || flvHeader[1] != 'L' || flvHeader[2] != 'V'
-                            || flvHeader[3] != 1 || flvHeader[8] != 9)
+                        byte[] flvHeader = ReadRelayFlvHeader(input);
+                        if (flvHeader == null)
                             throw new InvalidDataException("上游没有有效的 FLV 文件头");
                         // 播放器可能在等首包时就断开（实测 PotPlayer 约 1 秒没数据就重连）：
                         // 这里和下面转发 tag 一样按「播放器断开」处理，直接结束这条连接，

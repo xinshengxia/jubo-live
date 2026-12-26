@@ -98,6 +98,7 @@ internal static partial class HardeningTests
         TestRunner.Add("弹幕-渲染", "SC 四角局部遮挡与固定弹幕避让", TestDanmakuScPlacement);
         TestRunner.Add("弹幕-渲染", "顶部四分之一区域与 SC 持续共存", TestDanmakuScNarrowArea);
         TestRunner.Add("弹幕-渲染", "SC 卡片正文与关闭按钮各自命中", TestScCardClicks);
+        TestRunner.Add("弹幕-渲染", "SC 角标只占实际区域且无编号留言可以逐条关闭", TestScBadgeAndAnonymousClicks);
         TestRunner.Add("弹幕-渲染", "局部提交边界覆盖滚动文字和 SC 实际像素", TestPaintBounds);
         TestRunner.Add("弹幕-渲染", "SC 部分遮挡保留全部滚动轨道和密集准入", TestDanmakuScPartialDensity);
         TestRunner.Add("弹幕-渲染", "窗口缩放与热设置保持穿屏进度", TestDanmakuResizePlacement);
@@ -227,6 +228,40 @@ internal static partial class HardeningTests
                 }
                 Check(buttons == 2 && bodies == 2, "两条 SC 各有正文与关闭按钮");
             }
+        }
+    }
+
+    private static void TestScBadgeAndAnonymousClicks()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            DanmakuScene.Set(scene.Config, "ScClickable", true);
+            DanmakuScene.Set(scene.Config, "ScMode", "badge");
+            scene.Sc(0); scene.Sc(0);
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            DanmakuScene.Set(cards[1], "Message", "短");
+            foreach (string corner in new[] { "tl", "tr", "bl", "br" })
+            {
+                DanmakuScene.Set(scene.Config, "ScCorner", corner);
+                scene.Configure(); scene.Draw();
+                IList hits = (IList)DanmakuScene.Get(scene.Renderer, "_scHits");
+                RectangleF hit = (RectangleF)DanmakuScene.Get(hits[0], "Rect");
+                Check(hit.Width < 160 && hit.Height < 45 && hit == (RectangleF)DanmakuScene.Get(scene.Renderer, "_scReserved"),
+                    "角标占位与实际点击区相同 " + corner);
+                float margin = corner.EndsWith("l") ? hit.Left : scene.Width - hit.Right;
+                Check(Math.Abs(margin - 10f) < 0.1f && scene.Canvas.GetPixel((int)(hit.X + hit.Width / 2), (int)(hit.Y + hit.Height / 2)).A > 0,
+                    "角标贴在所选角落 " + corner);
+                Check(scene.Call("HitTestSc", corner.EndsWith("l") ? 205 : 1075, (int)hit.Y + 5) == null,
+                    "透明区域不抢播放器鼠标 " + corner);
+            }
+            DanmakuScene.Set(scene.Config, "ScMode", "full");
+            scene.Configure(); scene.Draw();
+            object first = cards[0];
+            object close = ((IList)DanmakuScene.Get(scene.Renderer, "_scHits"))[1];
+            Check((bool)scene.Call("DismissScHit", close) && cards.Count == 1 && object.ReferenceEquals(first, cards[0]),
+                "相同空编号的留言仅关闭命中的一条");
+            scene.Call("RemoveSuperChat", 0L);
+            Check(cards.Count == 1, "无编号的撤回不影响其他留言");
         }
     }
 

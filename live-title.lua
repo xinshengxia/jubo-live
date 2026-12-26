@@ -56,7 +56,16 @@ local function stripTimestamp(s)
     return s
 end
 
+local detached, ownedMedia, ownedWindow = false, nil, nil
+local previousWindow = mp.get_property("title")
+if stateFile and previousWindow and (previousWindow == mp.get_property("force-media-title")
+        or previousWindow == readText(baseFile)) then
+    -- Static launcher titles can be present even before the first frame.
+    ownedWindow, previousWindow = previousWindow, nil
+end
+
 local function updateMediaTitle()
+    if detached then return end
     local live = readText(mediaFile) or readText(baseFile)
     if live then
         live = live:match("^[^\r\n]*")
@@ -65,7 +74,10 @@ local function updateMediaTitle()
         if live == "" or live == "-" or live:find("live.flv", 1, true) or live:match("^https?://") then live = "直播" end
     end
     local title = live .. " " .. os.date("%Y-%m-%d %H:%M")
-    if mp.get_property("media-title") ~= title then mp.set_property("force-media-title", title) end
+    if mp.get_property("media-title") ~= title then
+        mp.set_property("force-media-title", title)
+        ownedMedia = title
+    end
 end
 
 local function trackBitrateKbps()
@@ -200,14 +212,16 @@ local function applyTitle()
     if not last then return end
     local full = last
     if suffix ~= "" then full = last .. "  " .. suffix end
-    if mp.get_property("title") ~= full then mp.set_property("title", full) end
+    if mp.get_property("title") ~= full then
+        mp.set_property("title", full)
+        ownedWindow = full
+    end
 end
 
 updateMediaTitle()
 mp.register_event("file-loaded", updateMediaTitle)
 
-local timer
-timer = mp.add_periodic_timer(2, function()
+local timer = mp.add_periodic_timer(2, function()
     updateMediaTitle()
     local title = buildTitle()
     if title and title ~= last then
@@ -220,7 +234,7 @@ end)
 -- 下播 / 重连提示：启动器负责「房间是否在播」，中转负责「连接状态」，这里只负责显示。
 -- 窗口标题变成 <主播 - 标题> · ... [已下播]，屏幕上再弹一条提示，免得让人以为是自己播坏了。
 local notice = nil
-mp.add_periodic_timer(2, function()
+local notices = mp.add_periodic_timer(2, function()
     local room = readText(stateFile, 512) or ""
     local relay = readText(relayFile, 512) or ""
     local want = ""
@@ -263,3 +277,20 @@ mp.add_periodic_timer(2, function()
         notice = text
     end
 end)
+
+-- Only resync knows whether a new file is our own retry or a user switch.
+-- Leave titles set by other scripts or the new playlist entry untouched.
+if stateFile then
+    mp.register_script_message("livehub-retry-state", function(state)
+        if state ~= "detached" or detached then return end
+        detached = true
+        timer:kill()
+        notices:kill()
+        if ownedMedia and mp.get_property("force-media-title") == ownedMedia then
+            mp.set_property("force-media-title", "")
+        end
+        if ownedWindow and mp.get_property("title") == ownedWindow then
+            mp.set_property("title", previousWindow or "${media-title}")
+        end
+    end)
+end

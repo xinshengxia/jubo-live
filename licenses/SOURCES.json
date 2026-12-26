@@ -1,4 +1,35 @@
 {
+  "presentationFeedback": {
+    "repository": "mpv-player/mpv",
+    "revision": "afd386480c27e8556e9fdef503a9ca82ab754d4f",
+    "module": "assets/player-styles/mpv/scripts/stats.lua",
+    "usage": "Runtime loading of built-in stats; reference for optional in-process frame timing and D3D11 layout. No bundled copy of the built-in stats source.",
+    "upstreamPaths": [
+      "player/lua.c",
+      "player/core.h",
+      "player/lua/stats.lua",
+      "video/out/vo.c",
+      "video/out/vo_gpu_next.c",
+      "video/out/d3d11/context.c"
+    ],
+    "licenses": [
+      {
+        "path": "licenses/mpv-Copyright.txt",
+        "upstreamPath": "Copyright",
+        "sha256": "BFE9EE4CCEABCB8ECBFADF208D04156F73D801E6A57369A5606BB8341E204A23"
+      },
+      {
+        "path": "licenses/mpv-LICENSE.GPL.txt",
+        "upstreamPath": "LICENSE.GPL",
+        "sha256": "EDAEF632CBB643E4E7A221717A6C441A4C1A7C918E6E4D56DEBC3D8739B233F6"
+      },
+      {
+        "path": "licenses/mpv-LICENSE.LGPL.txt",
+        "upstreamPath": "LICENSE.LGPL",
+        "sha256": "72B672113D642CBB8EF5DCC76938DB801983C56E50B1400AB930F1A64D6DC8D9"
+      }
+    ]
+  },
   "schema": "livehub-third-party-sources/1",
   "reviewedOn": "2026-11-07",
   "scope": "License verification snapshots, not assertions of the original adoption revisions",

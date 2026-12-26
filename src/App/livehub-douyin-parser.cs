@@ -69,35 +69,51 @@ internal static partial class LiveHub
         return sb.ToString().Substring(0, 21);
     }
 
-    // 线性扫描 self.__pace_f.push([<数字>,"<JSON 字符串>"，返回字符串字面量（含引号）。
-    // 不依赖结尾是 "]) 还是 ")]，也不怕负载里有转义引号。
-    private static List<string> ExtractPacePayloads(string html)
+    // self 和 window 可以指向同一队列。只识别 push 的开头，字符串的结尾交给
+    // 线性扫描器处理，避免依赖页面尾部的括号样式或改写标题等 JSON 字段。
+    private static readonly Regex DouyinFlightHead = new Regex(
+        @"\b(?:self|window)\.__(pace|next)_f\.push\(\[\s*([0-9]+)\s*,\s*""", RegexOptions.CultureInvariant);
+
+    private static IEnumerable<KeyValuePair<string, string>> DouyinFlightChunks(string html)
     {
-        var payloads = new List<string>();
-        if (string.IsNullOrEmpty(html)) return payloads;
-        const string marker = "self.__pace_f.push([";
-        int index = 0;
-        while (index < html.Length)
+        if (string.IsNullOrEmpty(html) || html.Length > DouyinMaxPageBytes) yield break;
+        var serializer = new JavaScriptSerializer { MaxJsonLength = DouyinMaxPageBytes };
+        for (int index = 0; index < html.Length;)
         {
-            index = html.IndexOf(marker, index, StringComparison.Ordinal);
-            if (index < 0) break;
-            int cursor = index + marker.Length;
-            int quote = html.IndexOf('"', cursor);
-            if (quote < 0) break;
-            string head = html.Substring(cursor, quote - cursor).Trim();
-            bool isNumber = head.Length >= 2 && head[head.Length - 1] == ',';
-            if (isNumber)
-                for (int i = 0; i < head.Length - 1; i++)
-                    if (!char.IsDigit(head[i])) { isNumber = false; break; }
-            // 形如 push([0]) 的负载没有字符串参数：跳过这个 marker 本身即可，
-            // 不能跳到 quote 之后——那个引号属于下一个负载。
-            if (!isNumber) { index = index + marker.Length; continue; }
+            Match match = DouyinFlightHead.Match(html, index);
+            if (!match.Success) yield break;
+            int quote = match.Index + match.Length - 1;
             int end = FindJsonStringEnd(html, quote);
-            if (end < 0) break;
-            payloads.Add(html.Substring(quote, end - quote + 1));
+            if (end < 0) yield break;
             index = end + 1;
+            string text;
+            try { text = serializer.Deserialize<string>(html.Substring(quote, index - quote)); }
+            catch (Exception) { continue; }
+            // 仅类型 1 是可连续拼接的文本，其他类型只保留单独解析的兼容行为。
+            string channel = match.Groups[2].Value == "1" ? match.Groups[1].Value : "";
+            if (text != null) yield return new KeyValuePair<string, string>(channel, text);
         }
-        return payloads;
+    }
+
+    // Flight 用换行分隔记录。一次 push 可能装下多条记录，也可能只装下半条。
+    // 旧页面会连续推送不带行尾的完整 JSON，继续优先尝试原始负载。
+    private static IEnumerable<string> DouyinRoomPayloads(string html)
+    {
+        var pace = new StringBuilder();
+        var next = new StringBuilder();
+        foreach (var chunk in DouyinFlightChunks(html))
+        {
+            if (chunk.Value.Contains("roomStore")) yield return chunk.Value;
+            if (chunk.Key == "pace") pace.Append(chunk.Value);
+            if (chunk.Key == "next") next.Append(chunk.Value);
+        }
+        foreach (var channel in new[] { pace, next })
+            using (var reader = new StringReader(channel.ToString()))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                    if (line.Contains("roomStore")) yield return line;
+            }
     }
 
     private static int FindJsonStringEnd(string text, int quote)
@@ -131,19 +147,11 @@ internal static partial class LiveHub
         return null;
     }
 
-    // 纯函数：给页面 HTML 返回房间信息（离线测试直接调它）
-    internal static DouyinRoom ParseDouyinRoom(string html)
+    private static IEnumerable<Dictionary<string, object>> DouyinRoomEntries(string html)
     {
-        var serializer = new JavaScriptSerializer();
-        foreach (string literal in ExtractPacePayloads(html))
+        var serializer = new JavaScriptSerializer { MaxJsonLength = DouyinMaxPageBytes };
+        foreach (string payload in DouyinRoomPayloads(html))
         {
-            string payload;
-            try { payload = serializer.Deserialize(literal, typeof(string)) as string; }
-            catch (Exception) { continue; }
-            if (payload == null) continue;
-            // 只认 roomStore 这一个关键标记：streamStore 在部分页面变体里并不存在，
-            // 多要求一个键只会在抖音改版时更早失效（加固：少假设、多容错）。
-            if (payload.IndexOf("roomStore", StringComparison.Ordinal) < 0) continue;
             string json = Regex.Replace(payload, @"^\w+:", "");      // 去掉 flight 前缀，如 "7:"
             object parsed;
             try { parsed = serializer.DeserializeObject(json); }
@@ -157,27 +165,35 @@ internal static partial class LiveHub
             {
                 var entry = item as Dictionary<string, object>;
                 if (entry == null) continue;
-                var room = NestedDict(NestedDict(NestedDict(entry, "state"), "roomStore"), "roomInfo");
-                room = NestedDict(room, "room");
-                if (room == null) continue;
-                var info = new DouyinRoom();
-                int status;
-                info.Status = int.TryParse(Field(room, "status"), out status) ? status : 0;
-                info.RoomId = Field(room, "id_str");
-                info.Title = Field(room, "title");
-                // Lookup and playback page variants label the anchor as owner or anchor.
-                var owner = NestedDict(room, "owner") ?? NestedDict(room, "anchor");
-                info.Owner = Field(owner, "nickname");
-                info.OwnerId = Field(owner, "id_str") ?? Field(owner, "id");
-                info.OwnerSecUid = Field(owner, "sec_uid");
-                info.OwnerWebRid = Field(owner, "web_rid");
-                info.OwnerAvatar = DouyinAvatar(owner);
-                var flv = NestedDict(NestedDict(room, "stream_url"), "flv_pull_url");
-                if (flv != null)
-                    foreach (var pair in flv)
-                        if (pair.Value != null) info.FlvUrls[pair.Key.ToUpperInvariant()] = pair.Value.ToString();
-                return info;
+                var info = NestedDict(NestedDict(NestedDict(entry, "state"), "roomStore"), "roomInfo");
+                if (info != null) yield return info;
             }
+        }
+    }
+
+    internal static DouyinRoom ParseDouyinRoom(string html)
+    {
+        foreach (var entry in DouyinRoomEntries(html))
+        {
+            var room = NestedDict(entry, "room");
+            if (room == null) continue;
+            var info = new DouyinRoom();
+            int status;
+            info.Status = int.TryParse(Field(room, "status"), out status) ? status : 0;
+            info.RoomId = Field(room, "id_str");
+            info.Title = Field(room, "title");
+            // Lookup and playback page variants label the anchor as owner or anchor.
+            var owner = NestedDict(room, "owner") ?? NestedDict(room, "anchor");
+            info.Owner = Field(owner, "nickname");
+            info.OwnerId = Field(owner, "id_str") ?? Field(owner, "id");
+            info.OwnerSecUid = Field(owner, "sec_uid");
+            info.OwnerWebRid = Field(owner, "web_rid");
+            info.OwnerAvatar = DouyinAvatar(owner);
+            var flv = NestedDict(NestedDict(room, "stream_url"), "flv_pull_url");
+            if (flv != null)
+                foreach (var pair in flv)
+                    if (pair.Value != null) info.FlvUrls[pair.Key.ToUpperInvariant()] = pair.Value.ToString();
+            return info;
         }
         return null;
     }
@@ -187,30 +203,13 @@ internal static partial class LiveHub
     // 这里单独判一次「是不是空壳页」，好把「临时限流」和「页面改版」区分开（2026-10-26 新增）。
     internal static bool DouyinPageMissingRoom(string html)
     {
-        var serializer = new JavaScriptSerializer();
-        foreach (string literal in ExtractPacePayloads(html))
+        bool shell = false;
+        foreach (var info in DouyinRoomEntries(html))
         {
-            string payload;
-            try { payload = serializer.Deserialize(literal, typeof(string)) as string; }
-            catch (Exception) { continue; }
-            if (payload == null || payload.IndexOf("roomStore", StringComparison.Ordinal) < 0) continue;
-            string json = Regex.Replace(payload, @"^\w+:", "");
-            object parsed;
-            try { parsed = serializer.DeserializeObject(json); }
-            catch (Exception) { continue; }
-            var single = parsed as Dictionary<string, object>;
-            object[] items = single != null ? new object[] { single } : AsArray(parsed);
-            if (items == null) continue;
-            foreach (object item in items)
-            {
-                var entry = item as Dictionary<string, object>;
-                if (entry == null) continue;
-                var roomInfo = NestedDict(NestedDict(NestedDict(entry, "state"), "roomStore"), "roomInfo");
-                if (roomInfo == null) continue;
-                if (NestedDict(roomInfo, "room") == null) return true;
-            }
+            if (NestedDict(info, "room") != null) return false;
+            shell = true;
         }
-        return false;
+        return shell;
     }
 
     // 画质优先级：FULL_HD1（原画）→ HD1 → SD1 → SD2

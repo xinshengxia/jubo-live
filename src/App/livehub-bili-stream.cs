@@ -47,10 +47,17 @@ internal static partial class LiveHub
 
     internal static List<BiliStreamCandidate> BiliPlaybackCandidates(Dictionary<string, object> root, bool flvOnly)
     {
+        return BiliCandidatesForQuality(root, flvOnly, 0);
+    }
+
+    private static List<BiliStreamCandidate> BiliCandidatesForQuality(Dictionary<string, object> root, bool flvOnly, int requestedQn)
+    {
         var candidates = new List<BiliStreamCandidate>();
         if (Field(root, "code") != "0") return candidates;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var play = NestedDict(NestedDict(NestedDict(root, "data"), "playurl_info"), "playurl");
+        // 先匹配档位，再占用八条线路的预算，否则较早的低清 CDN 会挤掉请求档。
+        foreach (bool exact in requestedQn > 0 ? new[] { true, false } : new[] { false })
         foreach (string preferred in flvOnly ? new[] { "flv" } : new[] { "flv", "fmp4", "ts" })
         foreach (string codecName in new[] { "avc", "hevc" })
         foreach (var stream in BiliRows(play, "stream"))
@@ -60,13 +67,17 @@ internal static partial class LiveHub
             foreach (var codec in BiliRows(format, "codec"))
             {
                 string path = Field(codec, "base_url");
-                if (Field(codec, "codec_name") != codecName || string.IsNullOrEmpty(path) || !path.StartsWith("/")) continue;
+                if (Field(codec, "codec_name") != codecName || string.IsNullOrEmpty(path)
+                    || !path.StartsWith("/", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)
+                    || path.Length == 1 || path[1] == '?' || path.Contains("#")) continue;
                 int quality;
                 int.TryParse(Field(codec, "current_qn"), out quality);
+                if ((requestedQn > 0 && quality == requestedQn) != exact) continue;
                 foreach (var route in BiliRows(codec, "url_info"))
                 {
                     Uri host;
-                    if (!Uri.TryCreate(Field(route, "host"), UriKind.Absolute, out host) || host.AbsolutePath != "/") continue;
+                    if (!Uri.TryCreate(Field(route, "host"), UriKind.Absolute, out host) || host.AbsolutePath != "/"
+                        || host.Query.Length != 0 || host.Fragment.Length != 0 || host.UserInfo.Length != 0) continue;
                     string url = host.GetLeftPart(UriPartial.Authority) + path + Field(route, "extra");
                     if (IsSafeRemoteHttpUrl(url) && seen.Add(url))
                     {
@@ -105,13 +116,11 @@ internal static partial class LiveHub
             string canonical = Field(data, "room_id"), state = Field(data, "live_status");
             if (Field(init, "code") != "0" || (state != "1" && state != "2") || !Regex.IsMatch(canonical ?? "", @"\A[0-9]{1,20}\z")) return unavailable;
             int qn = quality == "smooth" ? 250 : quality == "high" ? 400 : 10000;
-            List<BiliStreamCandidate> candidates = BiliPlaybackCandidates(
+            List<BiliStreamCandidate> candidates = BiliCandidatesForQuality(
                 BiliPlaybackJson("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + canonical
-                + "&protocol=0,1&format=0,1,2&codec=0,1&platform=web&ptype=8&qn=" + qn, cookies), flvOnly);
+                + "&protocol=0,1&format=0,1,2&codec=0,1&platform=web&ptype=8&qn=" + qn, cookies), flvOnly, qn);
             foreach (var candidate in candidates) candidate.CanonicalRoom = canonical;
-            var exact = candidates.FindAll(delegate(BiliStreamCandidate candidate) { return candidate.Quality == qn; });
-            exact.AddRange(candidates.FindAll(delegate(BiliStreamCandidate candidate) { return candidate.Quality != qn; }));
-            return exact;
+            return candidates;
         }
         catch (WebException) { CurrentPlaybackCancellation.ThrowIfCancellationRequested(); return unavailable; }
         catch (InvalidDataException) { return unavailable; }

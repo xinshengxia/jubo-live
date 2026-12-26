@@ -117,6 +117,11 @@ internal static partial class HardeningTests
         object huyaReplay = Enum.Parse(hub.Assembly.GetType("HuyaLiveState"), "Replay");
         Check(huyaState != null && Equals(huyaState.GetMethod("ParseApiStatus", BindingFlags.NonPublic | BindingFlags.Static)
             .Invoke(null, new object[] { "REPLAY" }), huyaReplay), "虎牙：手机接口 REPLAY 映射独立重播态");
+        foreach (string page in new[] { "<div data-class='liveStatus-off'>", "<div class='other-liveStatus-off'>",
+            "<div class='liveStatus-off-icon'>", "<script>var template = '<div class=\"liveStatus-off\">';</script>",
+            "<!-- <span class='liveStatus-off'></span> -->" })
+            Check(CallStatic(huyaState, "Parse", page).ToString() == "Unknown",
+                "虎牙非状态标记不会让直播提前进入下播等待");
         string huyaDanmaku = System.IO.File.ReadAllText(System.IO.Path.Combine(SourceRoot, "src", "Danmaku", "danmaku-9-huya.cs"));
         Check(huyaDanmaku.Contains("LiveHub.CheckRoomState(\"huya\"") && huyaDanmaku.Contains("FromRoomState"),
             "虎牙弹幕：复用平台四态判据，不再只看网页 liveStatus-on");
@@ -152,6 +157,34 @@ internal static partial class HardeningTests
         object mobileBili = Call("Parse", "http://live.bilibili.com/h5/7777?from=share", "douyin");
         Check(mobileBili != null && (string)LookupGet(mobileBili, "Url") == "https://live.bilibili.com/7777", "Parse：B站 H5 分享链接归一为 HTTPS 房间地址");
         Check(Call("Parse", "https://live.bilibili.com/h5", "bili") == null, "Parse：缺少 H5 房间号时提示无效");
+        foreach (string room in new[] { "7777", "sample_room-1" })
+        {
+            string url = "https://m.huya.com/" + room + "?from=share";
+            object mobile = Call("Parse", url, "bili");
+            Check(mobile != null && (string)LookupGet(mobile, "Url") == "https://www.huya.com/" + room,
+                "虎牙移动链接归一到原平台的房间号或别名");
+            Check(Call("FavoriteShareLink", "分享 " + url + "，来看直播") != null, "虎牙移动链接也能从分享文案识别");
+        }
+        object mobileLookup = LookupCall(LookupType("LookupData"), "Direct", "bili", "https://m.huya.com/7777");
+        Check(mobileLookup != null && (string)LookupGet(mobileLookup, "Platform") == "huya", "主播查找识别虎牙移动房间");
+        Check(Call("FavoriteShareLink", "分享 https://m.douyu.com/sample_room-1（直播）") != null
+            && Call("FavoriteShareLink", "分享 https://www.douyin.com/7777") != null
+            && Call("FavoriteShareLink", "分享 https://www.douyu.com/search/?kw=sample") == null,
+            "分享文案和直接粘贴支持相同的斗鱼别名与抖音数字房间，排除搜索页");
+        Check((string)LookupGet(Call("Parse", "HUYA: example_room-1", "bili"), "Room") == "example_room-1",
+            "平台前缀后的空格不进入房间名");
+        foreach (string invalid in new[] { "bili:１２３", "douyin:１２３", "https://www.huya.com/search?hsk=fixture",
+            "https://www.douyu.com/search/?kw=fixture", "https://www.douyu.com/betard/7777",
+            "https://m.huya.com/g/example", "https://m.huya.com.example.invalid/7777" })
+            Check(Call("Parse", invalid, "bili") == null, "非房间链接与无效数字不送入取流");
+        Check(Call("Parse", "https://www.huya.com/search_room", "bili") != null
+            && Call("Parse", "https://www.douyu.com/user7777", "bili") != null, "别名中包含页面名称时仍可播放");
+        foreach (string fake in new[] { "https://example.invalid/v.douyin.com/Fake/",
+            "https://example.invalid/?next=https://v.douyin.com/Fake/", "https://user@v.douyin.com/Fake/",
+            "https://v.douyin.com:8888/Fake/" })
+            Check(LookupCall(LookupType("LookupData"), "Share", fake) == null, "不从其他地址或非标准短链截取抖音分享");
+        Check((string)LookupCall(LookupType("LookupData"), "Share", "复制 v.iesdouyin.com/Fixture/，看直播")
+            == "https://v.iesdouyin.com/Fixture/", "保留无协议的正常抖音分享");
 
         // ---- ④ 真实启动计划里的 NeedsRelay 必须与表一致 ----
         TestPlatformAdapterPlanConsistency(adapterType, byId);

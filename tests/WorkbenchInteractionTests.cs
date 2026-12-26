@@ -11,6 +11,148 @@ using System.Web.Script.Serialization;
 
 internal static partial class HardeningTests
 {
+    private static void TestWorkbenchPreviewLifetime()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            object ui = form.Tag;
+            var input = (Control)LookupGet(ui, "input");
+            var preview = (System.Windows.Forms.Timer)LookupGet(ui, "previewTimer");
+            var watch = (System.Windows.Forms.Timer)LookupGet(ui, "watchTimer");
+            input.Text = "701231";
+            int version = (int)LookupGet(ui, "previewToken");
+            Check(preview.Enabled, "输入有效房间后安排一次预览");
+            WorkbenchShowPage(form, "players");
+            Check(!preview.Enabled && version != (int)LookupGet(ui, "previewToken"), "切离房间页后停掉预览并丢弃旧回调");
+            WorkbenchShowPage(form, "favorites");
+            LookupCall(((IDictionary)LookupGet(ui, "platformButtons"))["bili"], "OnClick", EventArgs.Empty);
+            Check(input.Text == "701231", "重复点击已选平台仍保留输入");
+            input.Text = "701232";
+            form.Dispose();
+            Check(!preview.Enabled && !watch.Enabled, "释放主窗同时释放房间预览和轮询定时器");
+        });
+    }
+
+    private static void TestWorkbenchPendingWrites()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form); IntPtr handle = form.Handle;
+            object ui = form.Tag;
+            string path = (string)hub.GetField("History", ReviewStatic).GetValue(null);
+            var writes = (SemaphoreSlim)LookupGet(ui, "historyWrites");
+            Action<string> record = delegate(string room)
+            {
+                LookupCall(ui, "RecordPlaybackHistory", Call("Parse", "bili:" + room, "bili"));
+                LookupPumpUntil(delegate { return writes.CurrentCount == 1; }, 5000);
+                Check(writes.CurrentCount == 1, "历史写入完成 " + room);
+            };
+            using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                record("701241");
+                var recent = (IList)LookupGet(ui, "currentHistory");
+                Check((string)LookupGet(recent[0], "Room") == "701241", "临时写入失败时保留本次记录");
+            }
+            File.WriteAllText(path, "{\"bili\":[{\"Room\":\"701243\",\"Name\":\"其他实例\"}]}");
+            record("701242");
+            var saved = (IList)((IDictionary)Call("LoadHistory"))["bili"];
+            Check(saved.Count == 3 && (string)LookupGet(saved[0], "Room") == "701242"
+                && (string)LookupGet(saved[1], "Room") == "701241" && (string)LookupGet(saved[2], "Room") == "701243",
+                "下次保存重试未落盘记录，合并并发修改，不恢复已移除的旧历史");
+
+            var status = (Control)LookupGet(ui, "status");
+            var next = (IList)Call("CreateFavoritesUpdate", LookupGet(ui, "favorites"));
+            next.Add(new KeyValuePair<string, string>("合成新增", "701244"));
+            System.Threading.Tasks.Task save = null;
+            Call("WithDataWriteLock", hub.GetField("Favorites", ReviewStatic).GetValue(null), (Action)delegate
+            {
+                save = (System.Threading.Tasks.Task)LookupCall(ui, "CommitFavorites", next, "收藏", "已收藏 合成新增");
+            });
+            WorkbenchShowPage(form, "players");
+            status.Text = "新的播放器设置提示";
+            LookupPumpUntil(delegate { return save.IsCompleted; }, 5000);
+            Check(save.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && !(bool)LookupGet(ui, "favoritesTransferBusy")
+                && ((IList)LookupGet(ui, "currentFavorites")).Count == 2, "后台保存后收藏列表和按钮状态更新");
+            Check(status.Text == "新的播放器设置提示", "迟到的收藏成功提示不覆盖其他操作");
+        });
+    }
+
+    private static void TestWorkbenchCloseWithWrites()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form); IntPtr handle = form.Handle;
+            object ui = form.Tag;
+            var writes = (SemaphoreSlim)LookupGet(ui, "historyWrites");
+            string historyPath = (string)hub.GetField("History", ReviewStatic).GetValue(null);
+            using (File.Open(historyPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                LookupCall(ui, "RecordPlaybackHistory", Call("Parse", "bili:701291", "bili"));
+                LookupPumpUntil(delegate { return writes.CurrentCount == 1; }, 5000);
+                Check(writes.CurrentCount == 1, "退出前模拟历史临时不可写");
+            }
+            File.WriteAllText(historyPath, "{\"bili\":[{\"Room\":\"701292\",\"Name\":\"外部记录\"}]}");
+            var next = (IList)Call("CreateFavoritesUpdate", LookupGet(ui, "favorites"));
+            next.Add(new KeyValuePair<string, string>("退出保存", "701293"));
+            System.Threading.Tasks.Task save = null;
+            bool deferred = false;
+            Call("WithDataWriteLock", hub.GetField("Favorites", ReviewStatic).GetValue(null), (Action)delegate
+            {
+                save = (System.Threading.Tasks.Task)LookupCall(ui, "CommitFavorites", next, "收藏", "已收藏");
+                form.Close(); form.Close();
+                deferred = !form.IsDisposed;
+            });
+            LookupPumpUntil(delegate { return form.IsDisposed && save.IsCompleted; }, 5000);
+            Check(deferred && form.IsDisposed && save.IsCompleted, "连续关窗只等一轮，完成后正常退出");
+            Check((string)Call("FavoriteName", Call("Parse", "bili:701293", "bili"), Call("LoadFavorites")) == "退出保存",
+                "退出前正在保存的收藏已写入");
+            var history = (IList)((IDictionary)Call("LoadHistory"))["bili"];
+            Check(history.Count == 2 && (string)LookupGet(history[0], "Room") == "701291"
+                && (string)LookupGet(history[1], "Room") == "701292", "退出补写失败的播放记录且不覆盖其他实例的变更");
+        });
+    }
+    private static void TestWorkbenchCloseBound()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form); IntPtr handle = form.Handle;
+            var writes = (SemaphoreSlim)LookupGet(form.Tag, "historyWrites");
+            writes.Wait();
+            try
+            {
+                form.Close();
+                Check(!form.IsDisposed, "有在途写入时短暂延后退出");
+                LookupPumpUntil(delegate { return form.IsDisposed; }, 5000);
+                Check(form.IsDisposed, "即使写入一直卡住，退出等待也有上限");
+            }
+            finally { writes.Release(); }
+        });
+    }
+    private static void TestWorkbenchSessionIdentity()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form);
+            var sessions = (IList)LookupGet(form.Tag, "sessions");
+            var list = (ListView)LookupGet(form.Tag, "sessionsList");
+            IntPtr handle = list.Handle;
+            Type type = LookupType("PlaybackSession");
+            object target = Call("Parse", "bili:701251", "bili");
+            LookupSet(target, "MonitorRoom", false);
+            sessions.Add(NewWorkbenchSession(type, target, "mpv", true));
+            LookupCall(form.Tag, "RefreshSessions");
+            object replacement = NewWorkbenchSession(type, target, "mpv", true);
+            sessions[0] = replacement;
+            LookupCall(form.Tag, "RefreshSessions");
+            Check(ReferenceEquals(list.Items[0].Tag, replacement), "同一房间相同文字的新会话不再引用旧会话");
+            var row = list.Items[0]; row.Selected = true; row.Focused = true;
+            LookupSet(replacement, "Ended", false);
+            LookupCall(form.Tag, "RefreshSessions");
+            Check(ReferenceEquals(row, list.Items[0]) && row.Selected && row.Focused && row.SubItems[2].Text == "等待媒体",
+                "只更新状态文字时保留行、选择和键盘焦点");
+        });
+    }
+
     private static void TestWorkbenchAvatarPlatforms()
     {
         object verifier = LookupNew("LookupVerifier");

@@ -24,18 +24,29 @@ internal static class HuyaRoomState
         return HuyaLiveState.Unknown;
     }
 
+    // Ignore templates in comments, scripts and styles. Only a complete class
+    // token on an element can confirm that playback should wait for a restart.
+    private static readonly Regex RoomClass = new Regex(
+        @"<!--.*?(?:-->|\z)|<(?:script|style)\b.*?(?:</(?:script|style)\s*>|\z)"
+        + @"|<[a-z][a-z0-9:-]*\b[^<>]*?\sclass\s*=\s*(?:""([^""]*)""|'([^']*)')",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+
     internal static HuyaLiveState Parse(string html)
     {
-        Match state = Regex.Match(html ?? "", @"\bclass\s*=\s*[""'][^""']*\bliveStatus-(on|replay|off)\b",
-            RegexOptions.IgnoreCase);
-        if (!state.Success) return HuyaLiveState.Unknown;
-        switch (state.Groups[1].Value.ToLowerInvariant())
+        foreach (Match match in RoomClass.Matches(html ?? ""))
         {
-            case "on": return HuyaLiveState.Live;
-            case "off": return HuyaLiveState.Offline;
-            case "replay": return HuyaLiveState.Replay;
-            default: return HuyaLiveState.Unknown;
+            string classes = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+            foreach (string name in classes.Split((char[])null, System.StringSplitOptions.RemoveEmptyEntries))
+            {
+                switch (name.ToLowerInvariant())
+                {
+                    case "livestatus-on": return HuyaLiveState.Live;
+                    case "livestatus-off": return HuyaLiveState.Offline;
+                    case "livestatus-replay": return HuyaLiveState.Replay;
+                }
+            }
         }
+        return HuyaLiveState.Unknown;
     }
 
     internal static string Suffix(HuyaLiveState state)

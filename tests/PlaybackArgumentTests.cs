@@ -48,6 +48,14 @@ internal static partial class HardeningTests
         {
             foreach (string field in fields) previous[field] = hub.GetField(field, ReviewStatic).GetValue(null);
             string title = Path.Combine(dir, "title,a=b.lua"), resync = Path.Combine(dir, "resync.lua");
+            string stats = Path.Combine(dir, "stats.lua");
+            string label = "--title=\"stats.lua --load-stats-overlay=no\"";
+            Check((string)Call("WithBundledStats", label, stats) == label, "缺少外部统计脚本时保留内置统计");
+            File.WriteAllText(stats, "-- fixture");
+            string[] statsArgs = ParseCommandLine("mpv.exe " + (string)Call("WithBundledStats", label, stats));
+            Check(statsArgs.Length == 4 && statsArgs[1] == "--load-stats-overlay=no"
+                && statsArgs[2] == "--script=" + stats.Replace('\\', '/') && statsArgs[3] == "--title=stats.lua --load-stats-overlay=no",
+                "标题中的统计选项文本不影响真正的统计脚本路径");
             string ytdlp = Path.Combine(dir, "yt-dlp.exe"), cookie = Path.Combine(dir, "cookies,a=b.txt");
             foreach (string file in new[] { title, resync, ytdlp, cookie }) File.WriteAllText(file, "synthetic");
             hub.GetField("Mpv", ReviewStatic).SetValue(null, typeof(HardeningTests).Assembly.Location);
@@ -211,6 +219,13 @@ internal static partial class HardeningTests
             && (string)Call("PotRoomTitle", "主播", "主播", "备用") == "主播"
             && (string)Call("PotRoomTitle", null, "标题", "备用") == "标题"
             && (string)Call("PotRoomTitle", " ", null, "备用") == "备用", "PotPlayer 主播与房间标题回退");
+        string rocket = "\U0001F680";
+        string prefix = new string('播', 239);
+        string intact = prefix.Substring(1) + rocket;
+        Check((string)Call("SafeTitle", prefix + rocket) == prefix
+            && (string)Call("SafeTitle", intact + "尾部") == intact
+            && (string)Call("SafeTitle", "  普通\n标题 " + rocket + "  ") == "普通 标题 " + rocket,
+            "播放器标题不截断表情的代理对，保留普通中文与完整表情");
 
         string previous = Environment.GetEnvironmentVariable("ALSOFT_DRIVERS");
         string previousConfig = Environment.GetEnvironmentVariable("ALSOFT_CONF");
@@ -237,6 +252,17 @@ internal static partial class HardeningTests
             string probeMessage = ExpectMpvAudioError("RequireMpvOpenAl", missingPlayer);
             Check(probeMessage != null && probeMessage.Contains("无法检查") && probeMessage.Contains("mpv"),
                 "能力探测在播放器无法启动时给出可操作错误");
+            FieldInfo cancellation = hub.GetField("launchCancellation", ReviewStatic);
+            object previousCancellation = cancellation.GetValue(null);
+            bool cancelled = false;
+            try
+            {
+                cancellation.SetValue(null, new System.Threading.CancellationToken(true));
+                Call("RequireMpvOpenAl", missingPlayer);
+            }
+            catch (TargetInvocationException error) { cancelled = error.InnerException is OperationCanceledException; }
+            finally { cancellation.SetValue(null, previousCancellation); }
+            Check(cancelled, "取消探测时保留取消信号，不误报播放器或 OpenAL 损坏");
             Check(Environment.GetEnvironmentVariable("ALSOFT_DRIVERS") == "synthetic-parent-backend"
                 && Environment.GetEnvironmentVariable("ALSOFT_CONF") == "synthetic-parent-config.ini",
                 "能力探测失败也不修改启动器或系统环境");

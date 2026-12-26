@@ -7,7 +7,7 @@ local function trial(mode)
     local now, t, pid = 100, 0, 17
     local events, props, watchers, binds, files, ticks = {}, {}, {}, {}, {}, {}
     local mp = {}
-    local env = { p=props, files=files, keys=binds, seeks={}, notices={}, rates={} }
+    local env = { p=props, files=files, keys=binds, ticks=ticks, seeks={}, notices={}, rates={} }
     props["options/script-opts"] = {live_title_state_file="session", live_resync_edge=mode}
     props.path, props.pid, props.speed, props["time-pos"] = "synthetic", pid, 1, 10
     props["demuxer-start-time"],props["options/rebase-start-time"] = 3000,true
@@ -23,7 +23,11 @@ local function trial(mode)
         table.insert(events[name],cb)
     end
     function mp.add_key_binding(_,name,cb) binds[name]=cb end
-    function mp.add_periodic_timer(duration,cb) ticks[duration]=cb end
+    function mp.remove_key_binding(name) binds[name]=nil end
+    function mp.add_periodic_timer(duration,cb)
+        ticks[duration]=cb
+        return {kill=function() ticks[duration]=nil end}
+    end
     function mp.observe_property(k,_,cb) watchers[k]=cb end
     function mp.osd_message(txt) table.insert(env.notices,txt) end
     function mp.commandv(name,where,how,accuracy)
@@ -61,7 +65,7 @@ local function trial(mode)
                 local pts=props["time-pos"]+(props["options/rebase-start-time"] and 3000 or 0)+lag
                 files["session.edge"]=string.format("v1 %d %s %d\n",now*1000,source or "1 1 0", math.floor(pts*1000+.5))
             end
-            ticks[interval]()
+            if ticks[interval] then ticks[interval]() end
         end
     end
     os.time=function() return math.floor(now) end
@@ -123,8 +127,15 @@ assert(e.p.speed==1 and #e.seeks==0)
 e=trial("follow");e.advance(8,5);e.advance(4,nil);assert(e.p.speed==1)
 e=trial("follow");e.advance(8,5);e.advance(2,7,"1 2 1");assert(e.p.speed==1)
 e=trial("follow");e.advance(8,5);e.p["demuxer-cache-duration"]=1.1;e.advance(.25,5);assert(e.p.speed==1)
-e=trial("follow");e.advance(8,5);e.p.path="other";e.emit("start-file");e.emit("file-loaded");e.emit("playback-restart")
-e.advance(90,5);e.keys.jump_live();assert(e.p.speed==1 and #e.seeks==0)
+for _,mode in ipairs({"follow","manual"}) do
+    e=trial(mode);e.advance(8,5)
+    local jump,toggle=e.keys.jump_live,e.keys.auto_toggle
+    e.p.path="other";e.emit("start-file");e.emit("file-loaded");e.emit("playback-restart")
+    e.jump(17,2);e.advance(90,5);jump();toggle()
+    assert(not e.keys.jump_live and not e.keys.auto_toggle,"release live-only bindings")
+    assert(not next(e.ticks) and e.files["session.jump"],"stop consuming old session requests")
+    assert(e.p.speed==1 and #e.seeks==0 and #e.notices==0,"queued keys must not affect a replacement file")
+end
 e=trial("follow");e.p["audio-pitch-correction"]=false;e.advance(10,5);assert(#e.rates==0)
 e=trial("follow");e.p["options/rebase-start-time"]=false;e.advance(9,4);assert(e.p.speed==1.03)
 e=trial("manual");e.jump(18);e.advance(.5);e.jump(17,2);e.advance(.5);e.jump(17,1,9);e.advance(.5)

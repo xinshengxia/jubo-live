@@ -3,9 +3,11 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Net.Sockets;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 internal static partial class LiveHub
 {
@@ -137,15 +139,28 @@ internal static partial class LiveHub
         }
     }
 
-    // A single writer in the relay process and read-only observers in this
-    // Windows session. No media, title, URL or credentials enter the mapping.
+    // The relay owns the flow frame. A separate tail is used only once by the
+    // launcher. No media, title, URL or credentials enter the mapping.
     // Sampling on the accept loop also covers a stalled upstream read or write.
     private sealed class RelayChannel : IDisposable
     {
         private const int Capacity = 512;
+        // Preserve the entire original frame for old readers. The tail holds
+        // the relay PID, then the published player PID and its creation time.
+        private const int PlayerPid = Capacity + 4, PlayerCreated = Capacity + 8, TotalCapacity = Capacity + 16;
         private MemoryMappedFile mapping;
         private MemoryMappedViewAccessor view;
         private int revision;
+        private SafeWaitHandle player;
+        private bool watchUnavailable;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(SafeWaitHandle process, out long created, out long exited,
+            out long kernel, out long user);
+        [DllImport("kernel32.dll")]
+        private static extern uint WaitForSingleObject(SafeWaitHandle handle, uint milliseconds);
 
         private static string Name(string id) { return @"Local\JuboLive-Cs-Flow1-" + id; }
 
@@ -154,11 +169,73 @@ internal static partial class LiveHub
             if (string.IsNullOrEmpty(sessionId)) return;
             try
             {
-                mapping = MemoryMappedFile.CreateNew(Name(sessionId), Capacity);
+                mapping = MemoryMappedFile.CreateNew(Name(sessionId), TotalCapacity);
                 view = mapping.CreateViewAccessor();
+                using (var relay = Process.GetCurrentProcess()) view.Write(Capacity, relay.Id);
             }
             catch (IOException ex) { Dispose(); Diagnostics.Report("创建中转计数", ex); }
             catch (UnauthorizedAccessException ex) { Dispose(); Diagnostics.Report("共享中转计数", ex); }
+        }
+
+        internal static void RegisterMpv(Target target, Process process)
+        {
+            Process relay = target.PendingRelay;
+            if (!target.Relayed || relay == null || string.IsNullOrEmpty(target.SessionId)) return;
+            try
+            {
+                if (relay.HasExited) return;
+                using (var map = MemoryMappedFile.OpenExisting(Name(target.SessionId), MemoryMappedFileRights.ReadWrite))
+                using (var writer = map.CreateViewAccessor(0, TotalCapacity, MemoryMappedFileAccess.ReadWrite))
+                {
+                    if (writer.ReadInt32(Capacity) != relay.Id || writer.ReadInt32(PlayerPid) != 0) return;
+                    writer.Write(PlayerCreated, process.HasExited ? 0L : process.StartTime.ToFileTimeUtc());
+                    Thread.MemoryBarrier();
+                    writer.Write(PlayerPid, process.Id); // Commit only after the timestamp is visible.
+                }
+            }
+            catch (Exception ex) { Diagnostics.Report("登记中转播放器", ex); }
+        }
+
+        // null keeps the previous idle policy for standalone relays, PotPlayer
+        // and unavailable watches. Keep a read-only handle so PID reuse cannot
+        // attach this session to a later process.
+        internal bool? MpvExited()
+        {
+            if (view == null || watchUnavailable) return null;
+            if (player == null)
+            {
+                int pid = view.ReadInt32(PlayerPid);
+                if (pid <= 0) return null;
+                Thread.MemoryBarrier();
+                long expected = view.ReadInt64(PlayerCreated);
+                if (expected == 0) return true;
+                const uint synchronize = 0x00100000, queryLimited = 0x1000;
+                var candidate = OpenProcess(synchronize | queryLimited, false, pid);
+                if (candidate.IsInvalid)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    candidate.Dispose();
+                    if (error == 87) return true; // PID no longer exists.
+                    watchUnavailable = true;
+                    return null;
+                }
+                long created, exited, kernel, user;
+                if (!GetProcessTimes(candidate, out created, out exited, out kernel, out user))
+                {
+                    candidate.Dispose();
+                    watchUnavailable = true;
+                    return null;
+                }
+                if (created != expected) { candidate.Dispose(); return true; }
+                player = candidate;
+            }
+            uint state = WaitForSingleObject(player, 0);
+            if (state == 0) return true;
+            if (state == 258) return false; // WAIT_TIMEOUT
+            player.Dispose();
+            player = null;
+            watchUnavailable = true;
+            return null;
         }
 
         internal void Write(RelayOutputOwnership ownership, long now)
@@ -203,6 +280,7 @@ internal static partial class LiveHub
 
         public void Dispose()
         {
+            if (player != null) { player.Dispose(); player = null; }
             if (view != null) { view.Dispose(); view = null; }
             if (mapping != null) { mapping.Dispose(); mapping = null; }
         }

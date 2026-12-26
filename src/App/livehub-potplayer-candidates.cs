@@ -52,7 +52,11 @@ internal static partial class LiveHub
         target.PotBiliCandidates = null;
         cancel.ThrowIfCancellationRequested();
         Process process = Process.Start(start);
-        if (process != null && player == "mpv") FollowDefaultAudioDevice(process, target);
+        if (process != null && player == "mpv")
+        {
+            RelayChannel.RegisterMpv(target, process);
+            FollowDefaultAudioDevice(process, target);
+        }
         if (process == null || player != "potplayer" || choices == null || choices.Count < 2) return process;
         try
         {

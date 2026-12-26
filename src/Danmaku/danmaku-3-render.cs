@@ -197,11 +197,35 @@ internal sealed class DanmakuTextCache
 
     internal static string LimitText(string text, int length)
     {
-        if (text == null) return "";
+        if (text == null || length <= 0) return "";
         if (text.Length <= length) return text;
-        int end = Math.Max(1, length - 1);
-        if (char.IsHighSurrogate(text[end - 1])) end--;
+        int end = 0;
+        while (end < length - 1)
+        {
+            int next = NextElementEnd(text, end);
+            if (next >= length) break;
+            end = next;
+        }
         return text.Substring(0, end) + "…";
+    }
+
+    // .NET Framework StringInfo handles surrogate pairs and combining marks.
+    // Keep flag pairs, skin tones and joined emoji together as well.
+    internal static int NextElementEnd(string text, int start)
+    {
+        int end = start + StringInfo.GetNextTextElement(text, start).Length;
+        if (end == start + 2 && char.IsSurrogatePair(text, start)
+            && EmojiSheet.IsRegionalIndicator(char.ConvertToUtf32(text, start))
+            && end < text.Length && char.IsSurrogatePair(text, end)
+            && EmojiSheet.IsRegionalIndicator(char.ConvertToUtf32(text, end))) end += 2;
+        while (end < text.Length)
+        {
+            if (char.IsSurrogatePair(text, end) && EmojiSheet.IsSkinTone(char.ConvertToUtf32(text, end))) end += 2;
+            else if (text[end] == '\u200D' && end + 1 < text.Length)
+                end += 1 + StringInfo.GetNextTextElement(text, end + 1).Length;
+            else break;
+        }
+        return end;
     }
 
     private static void ReleaseAll(SharedBitmap[] images)
@@ -598,6 +622,8 @@ internal sealed class DanmakuImageCache : IDisposable
     private readonly LinkedList<Failure> _negativeOrder = new LinkedList<Failure>();
     private readonly Dictionary<string, LinkedListNode<Failure>> _failures = new Dictionary<string, LinkedListNode<Failure>>();
     private long _requestCount;
+    private int _revision;
+    internal int Revision { get { lock (_gate) { return _revision; } } }
 
     /// 缓存里的图片数（测试用）
     public int Count { get { lock (_gate) { return _items.Count; } } }
@@ -713,6 +739,7 @@ internal sealed class DanmakuImageCache : IDisposable
             }
             SharedBitmap shared = new SharedBitmap(bitmap);
             _items[url] = shared;
+            unchecked { _revision++; }
             _positions[url] = _order.AddLast(url);
             _cacheBytes += (long)bitmap.Width * bitmap.Height * 4;
             while (_order.Count > Capacity || _cacheBytes > MaxCacheBytes)
@@ -944,6 +971,8 @@ internal sealed class FlyingDanmaku
     public float FontSize;
     public bool EmoteSettled;  // 图片已全部就位（或本来就没表情）→ 不必再检查
     public DateTime CreatedAt;
+    public string RecentKey;
+    public int OriginalMode;
     public int RepeatCount = 1;
     public bool VisualDirty;
     public float AppliedMergeScale = 1f;
@@ -1000,6 +1029,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         _textCache.Emoticons = emoticons;
         _textCache.Clear();
         foreach (FlyingDanmaku flying in _flying) flying.VisualDirty = true;
+        foreach (SuperChatItem item in _superChats) item.CachedHeight = 0f;
     }
 
     // Normal danmaku and live event bands are laid out inside _areaHeight. Paid cards
@@ -1040,7 +1070,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     internal bool DanmakuVisible { get { return ShortcutDanmaku ?? _config.Enabled; } }
     internal int? ShortcutFontScale { get; set; }
     internal int EffectiveFontScale { get { return ShortcutFontScale ?? _config.FontScalePercent; } }
-    internal void ClearAdmissionQueue() { _admission.Clear(); }
+    internal void ClearAdmissionQueue() { _admission.Clear(); _nextAdmission = DateTime.MinValue; }
     public int SuperChatActiveCount { get { return _superChats.Count; } }
     public float UiScale { get { return _uiScale; } }
 
@@ -1068,6 +1098,14 @@ internal sealed partial class DanmakuRenderer : IDisposable
         for (int i = _flying.Count - 1; i >= 0; i--)
             if ((!ShortcutDanmaku.HasValue && !_config.Enabled) || IsBlockedByRules(_flying[i].Source))
             { ForgetFlying(i); _stats.ReflowRemoved++; }
+        // A settings change can alter visible prefixes and normalization.
+        // Reindex survivors oldest first, retaining their original deadlines.
+        foreach (FlyingDanmaku flying in _flying)
+        {
+            flying.RecentKey = _config.BlockDuplicate ? MergeKey(flying.Source, flying.OriginalMode) : null;
+            if (flying.RecentKey != null) _recent[flying.RecentKey] = flying;
+        }
+        foreach (AdmissionItem pending in _admission) pending.Key = MergeKey(pending.Item);
     }
 
     private int _displayDpi = 96;
@@ -1170,6 +1208,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         if (_flying.Count >= _config.MaxOnScreen) return false;
         FlyingDanmaku flying = new FlyingDanmaku();
         flying.Source = item;
+        flying.OriginalMode = item.Mode;
         flying.CreatedAt = Now;
         flying.RepeatCount = count;
         flying.Fixed = item.Mode == 4 || item.Mode == 5;
@@ -1193,15 +1232,10 @@ internal sealed partial class DanmakuRenderer : IDisposable
         flying.VisualDirty = count > 1;
         _flying.Add(flying);
         if (flying.DensityScale < 1f) _stats.Shrunk++;
-        _recent[key] = flying;
-        // 仅保留当前在屏弹幕的引用，避免长期运行积攒不同文本。
-        if (_recent.Count > 800)
+        if (_config.BlockDuplicate)
         {
-            List<string> expired = new List<string>();
-            foreach (KeyValuePair<string, FlyingDanmaku> entry in _recent)
-                if (entry.Value.Handle == null || (Now - entry.Value.CreatedAt).TotalMilliseconds >= _config.DuplicateWindowMs)
-                    expired.Add(entry.Key);
-            foreach (string oldKey in expired) _recent.Remove(oldKey);
+            flying.RecentKey = key;
+            _recent[key] = flying;
         }
         return true;
     }
@@ -1465,9 +1499,20 @@ internal sealed partial class DanmakuRenderer : IDisposable
 
     public void AddSuperChat(SuperChatItem item)
     {
-        if (_scSeen.Contains(item.Id) || (item.Restored && (_superChats.Count >= SuperChatHardCap
-            || item.ExpiresAt <= Now))) return;
+        DateTime now = Now;
+        if (_scSeen.Contains(item.Id) || item.ExpiresAt <= now
+            || (item.Restored && _superChats.Count >= SuperChatHardCap)) return;
         if (item.Id != 0 && _superChats.Exists(sc => sc.Id == item.Id)) return;
+        if (item.DisplayDurationSec <= 0)
+        {
+            // Scale the original lifetime, never the remaining time at delivery.
+            // Reconnects and F10 must not reset the start of the progress bar.
+            int duration = Math.Max(1, Math.Min(3600, item.DurationSec));
+            int scale = Math.Max(20, Math.Min(400, _config.ScDurationScalePercent));
+            item.DisplayDurationSec = Math.Max(0.5, Math.Min(3600, duration * scale / 100.0));
+            item.ExpiresAt = item.ExpiresAt.AddSeconds(item.DisplayDurationSec - duration);
+            if (item.ExpiresAt <= now) return;
+        }
         RememberSc(item.Id);
         int index = item.Restored ? _superChats.FindIndex(sc => sc.StartTime > item.StartTime) : -1;
         if (index < 0) _superChats.Add(item);
@@ -1485,6 +1530,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
 
     public void RemoveSuperChat(long id)
     {
+        if (id == 0) return;
         RememberSc(id);
         for (int i = _superChats.Count - 1; i >= 0; i--)
             if (_superChats[i].Id == id) _superChats.RemoveAt(i);
@@ -1678,8 +1724,13 @@ internal sealed partial class DanmakuRenderer : IDisposable
         _flying.Remove(flying);
     }
 
-    private static void ReleaseHandle(FlyingDanmaku flying)
+    private void ReleaseHandle(FlyingDanmaku flying)
     {
+        // A newer repetition may already own this key after the merge window.
+        FlyingDanmaku current;
+        if (flying.RecentKey != null && _recent.TryGetValue(flying.RecentKey, out current)
+            && object.ReferenceEquals(current, flying)) _recent.Remove(flying.RecentKey);
+        flying.RecentKey = null;
         if (flying.Handle != null)
         {
             flying.Handle.Release();
@@ -1747,6 +1798,22 @@ internal sealed partial class DanmakuRenderer : IDisposable
         return bottom ? Math.Max(6f, height - margin - badgeHeight) : 12f;
     }
 
+    // Store the actual lines as well as their height. Re-measuring every
+    // prefix of a long message on every frame churns the shared bitmap cache.
+    private void EnsureScLayout(SuperChatItem item, float x, float width, float scale, Graphics measure)
+    {
+        bool inline = _textCache.ShowEmoticons && _textCache.Emoticons != null && item.Message != null
+            && (item.Message.IndexOf('[') >= 0 || item.Message.IndexOf('［') >= 0);
+        int revision = inline ? _imageCache.Revision : 0;
+        if (item.CachedHeight > 0f && Math.Abs(item.CachedScale - scale) <= 0.001f
+            && item.CachedImageRevision == revision) return;
+        item.CachedLines = null;
+        item.CachedHeight = EffectiveScMode == "compact" ? MeasureScCompact(item, width, scale)
+            : MeasureScFull(item, x, width, scale, measure);
+        item.CachedScale = scale;
+        item.CachedImageRevision = revision;
+    }
+
     // 与 DrawSuperChats 共用测量缓存和四角/滚动阈值规则。只保留实际可见卡片区域，
     // 关闭点击不影响避让；折叠、移角、删除和到期会在下一次调度/绘制前更新。
     private RectangleF MeasureScReservation()
@@ -1758,19 +1825,13 @@ internal sealed partial class DanmakuRenderer : IDisposable
         bool bottom = _config.ScCorner == "br" || _config.ScCorner == "bl";
         float x = left ? margin : _width - width - margin;
         if (EffectiveScMode == "badge")
-            return new RectangleF(x - 4f, ScBadgeY(bottom, _height, margin, 40f * scale) - 12f,
-                width + 8f, 12f + 40f * scale);
+            return ScBadgeBounds(MeasureGraphics(), scale, false);
         float gap = 4f * scale, total = 0f, cap = 0f;
         Graphics measure = MeasureGraphics();
         for (int k = 0; k < _superChats.Count; k++)
         {
             SuperChatItem item = _superChats[_superChats.Count - 1 - k];
-            if (item.CachedHeight <= 0f || Math.Abs(item.CachedScale - scale) > 0.001f)
-            {
-                item.CachedHeight = EffectiveScMode == "compact" ? MeasureScCompact(item, width, scale)
-                    : MeasureScFull(item, x, width, scale, measure);
-                item.CachedScale = scale;
-            }
+            EnsureScLayout(item, x, width, scale, measure);
             total += item.CachedHeight + gap;
             if (k < _config.ScMaxStack) cap = total;
         }
@@ -1807,12 +1868,8 @@ internal sealed partial class DanmakuRenderer : IDisposable
         if (EffectiveScMode == "badge")
         {
             _scScrollable = false;
-            // ⚠️ 2026-09-28 修：这里原来把 Y 写死成 12f，于是「左下/右下」的角标也贴在画面顶部 ——
-            //    四个角只有左右生效。现在按 bottom 取上边距或下边距。
-            float badgeH = 40f * scale;
-            float badgeY = ScBadgeY(bottom, _height, margin, badgeH);
-            DrawScBadge(g, x, badgeY, width, scale);
-            if (_config.ScClickable) AddScHit(new RectangleF(x, badgeY - 12f, width, 12f + badgeH), 0);
+            RectangleF badge = ScBadgeBounds(g, scale, true);
+            if (_config.ScClickable) AddScHit(badge, null);
             return;
         }
 
@@ -1827,13 +1884,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         for (int k = 0; k < count; k++)
         {
             SuperChatItem item = _superChats[count - 1 - k];
-            if (item.CachedHeight <= 0f || Math.Abs(item.CachedScale - scale) > 0.001f)
-            {
-                item.CachedHeight = EffectiveScMode == "compact"
-                    ? MeasureScCompact(item, width, scale)
-                    : MeasureScFull(item, x, width, scale, measure);
-                item.CachedScale = scale;
-            }
+            EnsureScLayout(item, x, width, scale, measure);
             heights[k] = item.CachedHeight;
             total += heights[k] + gap;
         }
@@ -1885,7 +1936,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
                 if (EffectiveScMode == "compact") DrawScCompact(g, item, x, cursor, width, scale);
                 else DrawScFull(g, item, x, cursor, width, scale, measure);
                 if (_config.ScClickable || _scScrollable)
-                    AddScHit(RectangleF.Intersect(new RectangleF(x, cursor, width, h), viewport), 0);
+                    AddScHit(RectangleF.Intersect(new RectangleF(x, cursor, width, h), viewport), null);
                 if (_config.ScClickable)
                 {
                     float closeSize = 16f * scale;
@@ -1895,7 +1946,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
                     // HitTestSc walks backwards, so the close button wins over its card.
                     RectangleF close = new RectangleF(closeX - 3f * scale, closeY - 3f * scale,
                         closeSize + 6f * scale, closeSize + 6f * scale);
-                    AddScHit(RectangleF.Intersect(close, viewport), item.Id);
+                    AddScHit(RectangleF.Intersect(close, viewport), item);
                 }
             }
             cursor += h + gap;
@@ -1940,7 +1991,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     /// 光标是否落在滚动条上（轨道或滑块都算）—— 覆盖层用它决定「放不放行给自己」。
     public bool HitTestScBar(int x, int y)
     {
-        if (_scBarThumb.Height <= 0f) return false;
+        if (!_scScrollable || _superChats.Count == 0 || EffectiveScMode == "off" || _scBarThumb.Height <= 0f) return false;
         // 横向再放宽 4px：8px 的条对鼠标还是偏细，给它一点容错
         RectangleF hit = _scBarTrack;
         hit.X -= 4f; hit.Width += 8f;
@@ -2032,19 +2083,29 @@ internal sealed partial class DanmakuRenderer : IDisposable
         return _measureGraphics;
     }
 
-    private void DrawScBadge(Graphics g, float x, float y, float width, float scale)
+    // The visible pill, mouse target and fixed-message obstacle must agree.
+    private RectangleF ScBadgeBounds(Graphics g, float scale, bool paint)
     {
         SuperChatItem newest = _superChats[_superChats.Count - 1];
         string text = "SC ×" + _superChats.Count + "  " + Shorten(newest.Message, 12);
+        float margin = 10f * scale;
+        bool left = _config.ScCorner == "tl" || _config.ScCorner == "bl";
+        bool bottom = _config.ScCorner == "bl" || _config.ScCorner == "br";
         using (Font font = new Font(_config.FontFamily, 13f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (SolidBrush brush = new SolidBrush(newest.MessageFontColor))
         {
+            text = FitScText(g, text, font, _width - 4f * margin);
             SizeF size = g.MeasureString(text, font);
             float w = size.Width + 20 * scale, h = size.Height + 10 * scale;
-            IncludePaint(x + width - w, y, w, h);
-            using (GraphicsPath path = Rounded(new RectangleF(x + width - w, y, w, h), h / 2f))
+            float x = left ? margin : _width - margin - w;
+            float y = ScBadgeY(bottom, _height, margin, h);
+            RectangleF bounds = new RectangleF(x, y, w, h);
+            if (!paint) return bounds;
+            IncludePaint(x, y, w, h);
+            using (GraphicsPath path = Rounded(bounds, h / 2f))
             using (SolidBrush back = new SolidBrush(newest.BackgroundBottomColor)) g.FillPath(back, path);
-            g.DrawString(text, font, brush, x + width - w + 10 * scale, y + 5 * scale);
+            using (SolidBrush brush = new SolidBrush(newest.MessageFontColor))
+                g.DrawString(text, font, brush, x + margin, y + 5 * scale);
+            return bounds;
         }
     }
 
@@ -2074,15 +2135,16 @@ internal sealed partial class DanmakuRenderer : IDisposable
         using (SolidBrush nameBrush = new SolidBrush(ReadableTextColor(item.NameColor, item.BackgroundColor)))
         using (SolidBrush bodyBrush = new SolidBrush(ReadableTextColor(item.BackgroundBottomColor, item.BackgroundColor)))
         {
-            string head = (item.UserName == null ? "" : item.UserName) + " " + item.Price + "元 ";
+            float reserved = _config.ScClickable ? 22f * scale : 0f;
+            float available = width - (textX - x) - pad * 2 - reserved;
+            string price = " " + item.Price + "元 ";
+            string head = FitScText(g, item.UserName, headFont, available * 0.6f - g.MeasureString(price, headFont).Width) + price;
             SizeF headSize = g.MeasureString(head, headFont);
             float lineY = y + (height - headSize.Height) / 2f;
             g.DrawString(head, headFont, nameBrush, textX, lineY);
             // 右边要给 × 关闭按钮留位置，否则正文会被压在叉下面
-            float reserved = _config.ScClickable ? 22f * scale : 0f;
-            float room = width - (textX - x) - headSize.Width - pad * 2 - reserved;
-            int maxChars = Math.Max(4, (int)(room / (12f * scale * 0.62f)));
-            g.DrawString(Shorten(item.Message, maxChars), bodyFont, bodyBrush, textX + headSize.Width, lineY);
+            string body = FitScText(g, item.Message, bodyFont, available - headSize.Width);
+            g.DrawString(body, bodyFont, bodyBrush, textX + headSize.Width, lineY);
         }
         return height;
     }
@@ -2113,8 +2175,10 @@ internal sealed partial class DanmakuRenderer : IDisposable
         layout.ProgressGap = 4f * scale;                 // .sc 的 margin-bottom
         layout.ProgressMargin = 10f * scale;
         layout.TextX = x + layout.PadX + (_config.ScShowAvatar ? layout.Avatar + 6f * scale : 0f);
-        layout.TextWidth = Math.Max(30f, x + width - layout.PadX - layout.TextX);
-        layout.Lines = WrapLinesRich(item.Message, layout.TextWidth, layout.FontSize);
+        layout.TextWidth = Math.Max(30f, width - 2f * layout.PadX);
+        if (item.CachedLines == null)
+            item.CachedLines = WrapLinesRich(item.Message, layout.TextWidth, layout.FontSize);
+        layout.Lines = item.CachedLines;
         layout.ContentHeight = Math.Max(38f * scale, layout.Lines.Length * layout.LineHeight + layout.PadY * 2);
         layout.CardHeight = layout.TopHeight + layout.ContentHeight;
         layout.TotalHeight = layout.CardHeight + layout.ProgressGap + layout.ProgressHeight + layout.ProgressMargin;
@@ -2162,7 +2226,8 @@ internal sealed partial class DanmakuRenderer : IDisposable
         using (Font priceFont = new Font(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
         using (Font bodyFont = new Font(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
         {
-            string userName = item.UserName == null ? "" : item.UserName;
+            float rightInset = _config.ScClickable ? 26f * scale : padX;
+            string userName = FitScText(g, item.UserName, nameFont, x + width - layout.TextX - rightInset);
 
             // One antialiased perimeter. Two opaque or translucent fills on top
             // of one another would leave a dark seam at fractional scale.
@@ -2195,7 +2260,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
                 new RectangleF(x, progressY, width, layout.ProgressHeight), layout.ProgressHeight / 2f))
             using (SolidBrush track = new SolidBrush(Color.White)) g.FillPath(track, path);
             float remain = (float)Math.Max(0, (item.ExpiresAt - Now).TotalSeconds);
-            float total = Math.Max(1f, item.DurationSec);
+            float total = (float)item.DisplayDurationSec;
             float ratio = Math.Min(1f, remain / total);
             if (ratio > 0.001f)
             {
@@ -2239,7 +2304,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
                         format.Alignment = StringAlignment.Center;
                         format.LineAlignment = StringAlignment.Center;
                         string initial = item.UserName != null && item.UserName.Length > 0
-                            ? item.UserName.Substring(0, 1) : "?";
+                            ? item.UserName.Substring(0, DanmakuTextCache.NextElementEnd(item.UserName, 0)) : "?";
                         g.DrawString(initial, font, brush, new RectangleF(x, y, size, size), format);
                     }
                 }
@@ -2296,7 +2361,8 @@ internal sealed partial class DanmakuRenderer : IDisposable
     public sealed class ScHit
     {
         public RectangleF Rect;
-        public long DismissId;      // 0 = 点它是切换形态；非 0 = 点它是关掉这条 SC
+        public long DismissId;      // Platform ID, if present.
+        public SuperChatItem DismissItem; // A null target means cycle the display mode.
     }
 
     private readonly List<ScHit> _scHits = new List<ScHit>();
@@ -2306,16 +2372,27 @@ internal sealed partial class DanmakuRenderer : IDisposable
     /// 返回命中的区域；没命中返回 null（调用方据此决定要不要放行给下面的播放器）。
     public ScHit HitTestSc(int x, int y)
     {
+        if (_superChats.Count == 0 || EffectiveScMode == "off") return null;
         for (int i = _scHits.Count - 1; i >= 0; i--)
             if (_scHits[i].Rect.Contains(x, y)) return _scHits[i];
         return null;
     }
 
-    private void AddScHit(RectangleF rect, long dismissId)
+    internal bool DismissScHit(ScHit hit)
     {
+        if (hit.DismissItem == null) return false;
+        RememberSc(hit.DismissId);
+        _superChats.Remove(hit.DismissItem);
+        return true;
+    }
+
+    private void AddScHit(RectangleF rect, SuperChatItem item)
+    {
+        if (rect.Width <= 0f || rect.Height <= 0f) return;
         ScHit hit = new ScHit();
         hit.Rect = rect;
-        hit.DismissId = dismissId;
+        hit.DismissItem = item;
+        hit.DismissId = item == null ? 0 : item.Id;
         _scHits.Add(hit);
     }
 
@@ -2335,40 +2412,22 @@ internal sealed partial class DanmakuRenderer : IDisposable
 
     private static string Shorten(string text, int max)
     {
-        if (text == null) return "";
-        text = text.Replace("\r", " ").Replace("\n", " ");
-        if (text.Length <= max) return text;
-        return text.Substring(0, Math.Max(1, max - 1)) + "…";
+        return DanmakuTextCache.LimitText(text, max).Replace("\r", " ").Replace("\n", " ");
     }
 
-    /// 按宽度折行（对应 CSS 的 word-break: break-word），返回每一行。
-    /// 不设行数上限会和 B站 一样把卡片撑很高，所以留一个 8 行的兜底，免得一条超长留言把整个画面盖住。
-    private static string[] WrapLines(string text, float width, Font font, Graphics g)
+    private static string FitScText(Graphics g, string text, Font font, float width)
     {
-        if (text == null) text = "";
-        string flat = text.Replace("\r", "").Replace("\n", " ");
-        List<string> lines = new List<string>();
-        StringBuilder current = new StringBuilder();
-        for (int i = 0; i < flat.Length; i++)
+        if (width <= 0f || string.IsNullOrEmpty(text)) return "";
+        text = Shorten(text, 512);
+        if (g.MeasureString(text, font).Width <= width) return text;
+        int low = 0, high = text.Length - 1;
+        while (low < high)
         {
-            // ⚠️ 代理对**不能拆** —— 逐码元累加会把 emoji 的高低位代理劈到两行，
-            //    劈开的高位代理单独渲染必然是豆腐块。踩过（SC 卡片上看到一个「口」）。
-            if (char.IsHighSurrogate(flat[i]) && i + 1 < flat.Length && char.IsLowSurrogate(flat[i + 1]))
-            {
-                current.Append(flat[i]).Append(flat[i + 1]);
-                i++;
-            }
-            else current.Append(flat[i]);
-            if (g.MeasureString(current.ToString(), font).Width >= width)
-            {
-                lines.Add(current.ToString());
-                current.Length = 0;
-                if (lines.Count >= 8) return lines.ToArray();
-            }
+            int mid = low + (high - low + 1) / 2;
+            if (g.MeasureString(Shorten(text, mid), font).Width <= width) low = mid;
+            else high = mid - 1;
         }
-        if (current.Length > 0) lines.Add(current.ToString());
-        if (lines.Count == 0) lines.Add("");
-        return lines.ToArray();
+        return Shorten(text, low);
     }
 
     /// 走文字缓存量一行有多宽（借出 → 量 → 立刻还，不留租约）。
@@ -2384,26 +2443,40 @@ internal sealed partial class DanmakuRenderer : IDisposable
     /// （详见 danmaku-7-emoji.cs 顶部），所以量宽和画都必须走 _textCache。
     private string[] WrapLinesRich(string text, float width, float fontSize)
     {
-        if (text == null) text = "";
-        string flat = text.Replace("\r", "").Replace("\n", " ");
+        string flat = DanmakuTextCache.LimitText(text, 1024).Replace("\r", "").Replace("\n", " ");
         List<string> lines = new List<string>();
-        StringBuilder current = new StringBuilder();
-        for (int i = 0; i < flat.Length; i++)
+        int start = 0;
+        var ends = new List<int>();
+        while (start < flat.Length && lines.Count < 8)
         {
-            if (char.IsHighSurrogate(flat[i]) && i + 1 < flat.Length && char.IsLowSurrogate(flat[i + 1]))
+            ends.Clear();
+            int end = start;
+            while (end < flat.Length)
             {
-                current.Append(flat[i]).Append(flat[i + 1]);
-                i++;
+                int next;
+                string[] urls;
+                if (!_textCache.ShowEmoticons || _textCache.Emoticons == null || !EmoticonDictionary.IsOpening(flat[end])
+                    || !_textCache.Emoticons.TryMatchImagesAt(flat, end, out urls, out next))
+                    next = DanmakuTextCache.NextElementEnd(flat, end);
+                if (MeasureWidth(flat.Substring(start, next - start), fontSize) > width) break;
+                end = next;
+                ends.Add(end);
             }
-            else current.Append(flat[i]);
-            if (MeasureWidth(current.ToString(), fontSize) >= width)
+            if (end == start || (lines.Count == 7 && end < flat.Length))
             {
-                lines.Add(current.ToString());
-                current.Length = 0;
-                if (lines.Count >= 8) return lines.ToArray();
+                string tail = flat.Substring(start, end - start) + "…";
+                while (ends.Count > 0 && MeasureWidth(tail, fontSize) > width)
+                {
+                    ends.RemoveAt(ends.Count - 1);
+                    end = ends.Count == 0 ? start : ends[ends.Count - 1];
+                    tail = flat.Substring(start, end - start) + "…";
+                }
+                if (MeasureWidth(tail, fontSize) <= width) lines.Add(tail);
+                break;
             }
+            lines.Add(flat.Substring(start, end - start));
+            start = end;
         }
-        if (current.Length > 0) lines.Add(current.ToString());
         if (lines.Count == 0) lines.Add("");
         return lines.ToArray();
     }

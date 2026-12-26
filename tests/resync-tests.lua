@@ -27,6 +27,7 @@ local function fixture(in_session, fail_first)
         osd_message=function(text) state.message=text end,
         register_event=function(k,fn) callbacks[k]=fn end,
         add_key_binding=function(_,key,fn) bindings[key]=fn end,
+        remove_key_binding=function(key) bindings[key]=nil end,
         add_periodic_timer=function(_,fn) ticks[#ticks+1]=fn;return {kill=function() end} end,
         commandv=function(command,path)
             if command == "quit" then state.quit_requested = (state.quit_requested or 0) + 1; return end
@@ -61,7 +62,7 @@ local function fixture(in_session, fail_first)
     function state:stop() callbacks["end-file"]({reason="stop"}); props.path=nil end
     function state:change() callbacks["end-file"]({reason="stop"}); props.path="next-local-file"; callbacks["start-file"](); callbacks["file-loaded"]() end
     function state:quit() callbacks.shutdown() end
-    function state:manual() bindings.reload() end
+    state.manual, state.legacy, state.bindings = bindings.reload, bindings.reload_legacy, bindings
     return state
 end
 
@@ -71,10 +72,23 @@ local ok,err=pcall(function()
     s:tick(4);assert(#s.loads==1 and s.props.path, "recover from failure before first file-loaded")
     s=fixture(true,true);s.remaining_errors=20;s:tick(55)
     assert(#s.loads==4 and s.quit_requested==1 and s.props.idle=="no","startup failure has bounded retries")
+    s=fixture(true,true);s.props.pause=true;s:tick(80)
+    assert(#s.loads==0 and not s.quit_requested,"pause suspends startup retries")
+    s.props.pause=false;s:tick(4)
+    assert(#s.loads==1 and s.props.path and not s.quit_requested,"manual pause must not consume the startup timeout")
+    s=fixture(true,true);write(relay_file,"VERIFICATION");s:tick(30)
+    s.props.pause=true;s:tick(80);s.props.pause=false;s:tick(19)
+    assert(not s.quit_requested,"startup must retain the remaining active time")
+    s:tick(1);assert(s.quit_requested==1,"pause must not reset the startup budget")
     s=fixture(true);write(relay_file,"OFFLINE-ENDED");s:tick(100)
     assert(#s.loads==0 and s.quit_requested==1 and s.props.idle=="no","confirmed terminal ends the owned playback")
     s=fixture(false);s:eof();s:tick(100);assert(#s.loads==0 and s.props.idle=="no","normal mpv file must not auto-reload")
     s:manual();assert(#s.loads==1,"ordinary explicit binding remains available")
+    s=fixture(true);s.props.path="pending-file";s:manual()
+    assert(#s.loads==0,"ignore a queued refresh before the new start-file")
+    s:change();s:manual();s:legacy()
+    assert(not s.bindings.reload and not s.bindings.reload_legacy,"release both session shortcuts")
+    assert(#s.loads==0 and s.props.path=="next-local-file","detached refresh must leave the new playlist alone")
     s=fixture(true);s:eof();s.props.pause=true;s:tick(60);assert(#s.loads==0,"respect explicit pause")
     s:manual();assert(#s.loads==1 and s.props.pause,"manual refresh preserves deliberate pause")
     s.props.pause=false;s:eof();s:tick(4);assert(#s.loads==2 and not s.props.pause,"resume after clean EOF")

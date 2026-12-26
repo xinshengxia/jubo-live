@@ -159,8 +159,18 @@ internal static partial class LiveHub
         }
         internal static string Share(string text)
         {
-            Match m = Regex.Match(text ?? "", @"(?<![A-Za-z0-9./_-])(?:https?://)?v\.(?:douyin|iesdouyin)\.com/[A-Za-z0-9_-]+/?", RegexOptions.IgnoreCase);
-            return m.Success ? "https://" + Regex.Replace(m.Value, @"^https?://", "", RegexOptions.IgnoreCase) : null;
+            // Parse the whole URL, not a short-link substring inside another URL.
+            foreach (Match match in SharedRoomLinks.Matches(text ?? ""))
+            {
+                string url = match.Value.TrimEnd(',', ';', '.', '!', '?');
+                if (!url.Contains("://")) url = "https://" + url;
+                Uri uri;
+                if (Uri.TryCreate(url, UriKind.Absolute, out uri) && uri.IsDefaultPort && uri.UserInfo.Length == 0
+                    && (uri.Host == "v.douyin.com" || uri.Host == "v.iesdouyin.com")
+                    && Regex.IsMatch(uri.AbsolutePath, @"^/[A-Za-z0-9_-]{1,128}/?$"))
+                    return "https://" + uri.Host + uri.AbsolutePath;
+            }
+            return null;
         }
         internal static string DouyinHandleInput(string text)
         {

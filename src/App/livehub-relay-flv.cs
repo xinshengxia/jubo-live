@@ -75,6 +75,23 @@ internal static partial class LiveHub
         return true;
     }
 
+    // 首连和重连必须按相同的 DataOffset 定位首个 tag。扩展字段完整转发，
+    // 只有在 PreviousTagSize0 也读完并通过校验后才交给播放器。
+    private static byte[] ReadRelayFlvHeader(Stream input)
+    {
+        byte[] header = new byte[9];
+        if (!ReadExactly(input, header, header.Length)
+            || header[0] != 'F' || header[1] != 'L' || header[2] != 'V'
+            || header[3] != 1 || (header[4] & ~5) != 0) return null;
+        int offset = (header[5] << 24) | (header[6] << 16) | (header[7] << 8) | header[8];
+        if (offset < 9 || offset > 4096) return null;
+        Array.Resize(ref header, offset + 4);
+        if (!ReadExactly(input, header, 9, header.Length - 9)) return null;
+        for (int i = offset; i < header.Length; i++)
+            if (header[i] != 0) return null;
+        return header;
+    }
+
     // 重连时只丢弃 FLV 文件头与可选的首个 script tag。若读取不完整则重试上游，
     // 不把残缺 tag 接入已在播放的流。
     private static bool TrySkipFlvPreamble(Stream input, out byte[] firstTagHeader)
@@ -89,11 +106,8 @@ internal static partial class LiveHub
         flags = 0;
         try
         {
-            byte[] header = new byte[13];      // FLV header(9) + PreviousTagSize(4)
-            if (!ReadExactly(input, header, 13)) return false;
-            if (header[0] != 'F' || header[1] != 'L' || header[2] != 'V' || header[3] != 1
-                || header[5] != 0 || header[6] != 0 || header[7] != 0 || header[8] != 9)
-                return false;
+            byte[] header = ReadRelayFlvHeader(input);
+            if (header == null) return false;
             flags = header[4];
             for (int tagIndex = 0; tagIndex < 8; tagIndex++)
             {

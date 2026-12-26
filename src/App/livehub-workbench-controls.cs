@@ -682,7 +682,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             int textWidth = Math.Max(0, right - textLeft);
             int stateWidth = Math.Min(Px(100), Math.Max(0, textWidth / 3));
             DrawText(g, item.Name, boldFont, new Rectangle(textLeft, box.Top + Px(10), Math.Max(0, textWidth - stateWidth - Px(6)), Px(23)), ModernTheme.Text);
-            DrawState(g, item, new Rectangle(right - stateWidth, box.Top + Math.Max(0, (box.Height - Px(20)) / 2), stateWidth, Px(20)), false);
+            DrawState(g, item, new Rectangle(right - stateWidth, box.Top + Px(10), stateWidth, Px(23)), false);
             DrawText(g, item.Meta, smallFont, new Rectangle(textLeft, box.Top + Px(36), textWidth, Px(18)), ModernTheme.TextSecondary);
             DrawText(g, "房间 " + (item.Room ?? ""), smallFont, new Rectangle(textLeft, box.Top + Px(57), textWidth, Px(18)), ModernTheme.TextSecondary);
         }
@@ -919,8 +919,12 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         }
         else if (e.KeyCode == Keys.Home) next = 0;
         else if (e.KeyCode == Keys.End) next = items.Count - 1;
-        else if (e.KeyCode == Keys.Up) next = selectedIndex < 0 ? 0 : selectedIndex - step;
-        else if (e.KeyCode == Keys.Down) next = selectedIndex < 0 ? 0 : selectedIndex + step;
+        else if (e.KeyCode == Keys.Up) next = selectedIndex < step ? Math.Max(0, selectedIndex) : selectedIndex - step;
+        else if (e.KeyCode == Keys.Down)
+        {
+            if (selectedIndex < 0) next = 0;
+            else if (selectedIndex / step < (items.Count - 1) / step) next = selectedIndex + step;
+        }
         else if (e.KeyCode == Keys.Left) next = selectedIndex < 0 ? 0 : selectedIndex - 1;
         else if (e.KeyCode == Keys.Right) next = selectedIndex < 0 ? 0 : selectedIndex + 1;
         else if (e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown)
@@ -932,7 +936,8 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         else handled = false;
         if (handled)
         {
-            if (items.Count > 0 && next != selectedIndex) SelectIndex(Math.Max(0, Math.Min(items.Count - 1, next)), true);
+            if (items.Count > 0 && e.KeyCode != Keys.Enter && e.KeyCode != Keys.Delete)
+                SelectIndex(Math.Max(0, Math.Min(items.Count - 1, next)), true);
             e.Handled = e.SuppressKeyPress = true;
         }
         base.OnKeyDown(e);
@@ -942,23 +947,21 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     {
         if (index < -1 || index >= items.Count) index = -1;
         bool changed = index != selectedIndex;
-        if (!changed) return;
         selectedIndex = index;
+        // The wheel can move the viewport without changing the selection.
         if (scroll && index >= 0 && index < layouts.Count)
         {
             Rectangle bounds = layouts[index].Bounds;
             int top = -AutoScrollPosition.Y, next = top;
-            if (bounds.Top < top) next = bounds.Top;
-            else if (bounds.Bottom > top + ClientSize.Height) next = Math.Max(0, bounds.Bottom - ClientSize.Height);
+            if (bounds.Top < top) next = Math.Max(0, bounds.Top - Px(2));
+            else if (bounds.Bottom > top + ClientSize.Height) next = Math.Max(0, bounds.Bottom + Px(2) - ClientSize.Height);
             if (next != top) AutoScrollPosition = new Point(0, next);
         }
+        if (!changed) return;
         UpdateAccessibleDescription();
         Invalidate();
-        if (changed)
-        {
-            if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.Selection, index + 1);
-            Action<string> handler = SelectionChanged; if (handler != null) handler(SelectedRoomKey);
-        }
+        if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.Selection, index + 1);
+        Action<string> handler = SelectionChanged; if (handler != null) handler(SelectedRoomKey);
     }
 
     private void RequestOpen(int index, string player)

@@ -143,8 +143,10 @@ internal static partial class LiveHub
         try
         {
             // 走共享的有界捕获：并排空两路管道、超时自己杀子进程，且只保留前 64 KiB。
-            help = RunCaptureBounded(executable, MpvAudioProbeArgs, 3000, MpvAudioProbeMaxChars, out exitCode, out truncated);
+            help = CaptureProcessOutput(new ProcessStartInfo(executable, MpvAudioProbeArgs),
+                3000, MpvAudioProbeMaxChars, out exitCode, out truncated, measureAfterStart: true);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception error)
         {
             throw new InvalidOperationException("无法检查 " + Path.GetFileName(executable)

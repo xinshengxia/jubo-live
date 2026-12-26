@@ -37,6 +37,22 @@ internal static partial class HardeningTests
         stream["format"] = new[] { formats[0] };
         Check(Call("BiliPlaybackUrl", root, true) == null && Call("BiliPlaybackUrl", root, false) != null,
             "分片流走直连，不交给 FLV 中转");
+        var empty = BiliFixtureFormat("flv", "https://198.18.0.4");
+        ((Dictionary<string, object>[])empty["codec"])[0]["base_url"] = "/";
+        stream["format"] = new[] { empty, formats[2] };
+        Check((string)Call("BiliPlaybackUrl", root, true) == "https://198.18.0.1/live?fixture=1",
+            "B站跳过没有媒体路径的 CDN 根目录");
+        var crowded = new List<Dictionary<string, object>>();
+        for (int n = 1; n <= 8; n++) crowded.Add(BiliFixtureFormat("flv", "https://198.18.1." + n));
+        var exact = BiliFixtureFormat("flv", "https://198.18.1.9/");
+        ((Dictionary<string, object>[])exact["codec"])[0]["current_qn"] = 10000;
+        crowded.Add(exact);
+        stream["format"] = crowded.ToArray();
+        var ordered = (System.Collections.IList)Call("BiliCandidatesForQuality", root, true, 10000);
+        Check(ordered.Count == 8 && (string)ordered[0].GetType().GetProperty("Url").GetValue(ordered[0], null)
+            == "https://198.18.1.9/live?fixture=1", "B站先匹配清晰度再截取前八条线路");
+        Check((string)ordered[1].GetType().GetProperty("Url").GetValue(ordered[1], null)
+            == "https://198.18.1.1/live?fixture=1", "B站备用清晰度保留原有 CDN 顺序");
         root["code"] = -1;
         Check(Call("BiliPlaybackUrl", root, false) == null, "平台拒绝时交给备用解析器");
     }

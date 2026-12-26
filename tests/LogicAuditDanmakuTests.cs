@@ -10,8 +10,13 @@ internal static partial class HardeningTests
     private static void RegisterLogicAuditDanmakuCases()
     {
         TestRunner.Add("弹幕-逻辑回归", "F10 隐藏期间保留有效 SC 并补查漏收", TestScResume);
+        TestRunner.Add("弹幕-逻辑回归", "SC 重连与 F10 补查沿用相同的截止时间和时长倍率", TestScDeadline);
+        TestRunner.Add("弹幕-逻辑回归", "斗鱼高能弹幕缺少昵称仍正常显示且时长有上限", TestDouyuScFallback);
         TestRunner.Add("弹幕-逻辑回归", "B站 SC 数组撤回与非法项隔离", TestLogicAuditScDelete);
         TestRunner.Add("弹幕-逻辑回归", "运行中调节延迟保持消息顺序", TestLogicAuditDelayChanges);
+        TestRunner.Add("弹幕-逻辑回归", "隐藏覆盖层丢弃普通弹幕积压但保留 SC 与撤回", TestOverlayHiddenQueue);
+        TestRunner.Add("弹幕-逻辑回归", "修改无关设置保留 F7 到 F10 临时显示状态", TestOverlayReloadShortcuts);
+        TestRunner.Add("弹幕-逻辑回归", "SC 中文折行不越界，表情和省略号完整", TestScTextLayout);
     }
 
     private sealed class LogicAuditScSink
@@ -65,6 +70,72 @@ internal static partial class HardeningTests
                 "补回有效 SC，既有卡片不续期，过期、撤回、关闭的卡片不恢复");
             scene.Call("Advance", DateTime.UtcNow.AddSeconds(41), 0f);
             Check(cards.Count == 2, "补回的留言按原截止时间过期");
+        }
+    }
+
+    private static void TestScDeadline()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            Type type = DanmakuType("BiliDanmakuClient");
+            object client = Activator.CreateInstance(type, new object[] { "123", null });
+            var sink = new LogicAuditScSink { Renderer = scene.Renderer };
+            EventInfo received = type.GetEvent("SuperChatReceived");
+            received.AddEventHandler(client, Delegate.CreateDelegate(received.EventHandlerType, sink,
+                typeof(LogicAuditScSink).GetMethod("Receive")));
+            MethodInfo emit = type.GetMethod("EmitSuperChat", ReviewInstance);
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            DateTime start = DateTimeOffset.FromUnixTimeSeconds(now - 20).UtcDateTime;
+            Action<long, long, long, bool> send = delegate(long id, long from, long to, bool restored)
+            {
+                var row = new Dictionary<string, object> { { "id", id }, { "time", 40 }, { "message", "synthetic" },
+                    { "start_time", from }, { "end_time", to } };
+                emit.Invoke(client, new object[] { row, restored });
+            };
+            send(1, now - 20, now + 40, false);
+            Check(cards.Count == 1 && (DateTime)DanmakuScene.Get(cards[0], "ExpiresAt") == start.AddSeconds(60),
+                "直播推送按服务端截止秒结束，不额外带入本机毫秒");
+            DanmakuScene.Set(scene.Config, "ScDurationScalePercent", 50);
+            send(2, now - 20, now + 40, true);
+            send(3, now - 20, now + 40, false);
+            Check(cards.Count == 3 && (DateTime)DanmakuScene.Get(cards[1], "ExpiresAt") == start.AddSeconds(30)
+                && (DateTime)DanmakuScene.Get(cards[2], "ExpiresAt") == start.AddSeconds(30),
+                "补查与重连都从原始开始时间计算倍率，已有卡片不变");
+            send(4, now - 40, now + 20, true);
+            send(5, now - 60, now, false);
+            send(6, now + 10, now + 70, true);
+            send(7, 0, 0, true);
+            Check(cards.Count == 3, "补查不会复活已过期、尚未开始或时间戳无效的留言");
+            DanmakuScene.Set(scene.Config, "ScDurationScalePercent", 100);
+            send(8, long.MaxValue - 60, long.MaxValue, false);
+            send(9, 0, 0, false);
+            Check(cards.Count == 5 && (DateTime)DanmakuScene.Get(cards[3], "ExpiresAt") <= DateTime.UtcNow.AddSeconds(60)
+                && (DateTime)DanmakuScene.Get(cards[4], "ExpiresAt") <= DateTime.UtcNow.AddSeconds(40),
+                "直播推送时钟超前或缺失时，最多保留一次完整时长");
+            scene.Call("Advance", start.AddSeconds(30).AddTicks(-1), 0f);
+            Check(cards.Count == 5, "不足一秒的有效尾段仍可显示");
+            scene.Call("Advance", start.AddSeconds(30), 0f);
+            Check(cards.Count == 3, "按精确截止时间清除卡片");
+        }
+    }
+
+    private static void TestDouyuScFallback()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            Type type = DanmakuType("DouyuDanmakuClient");
+            object client = Activator.CreateInstance(type, new object[] { "123" });
+            var sink = new LogicAuditScSink { Renderer = scene.Renderer };
+            EventInfo received = type.GetEvent("SuperChatReceived");
+            received.AddEventHandler(client, Delegate.CreateDelegate(received.EventHandlerType, sink,
+                typeof(LogicAuditScSink).GetMethod("Receive")));
+            type.GetMethod("HandleCommChat", ReviewInstance).Invoke(client, new object[] {
+                "btype@=voiceDanmu/txt@=synthetic/cet@=2147483647/now@=1000/" });
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            Check(cards.Count == 1 && (int)DanmakuScene.Get(cards[0], "DurationSec") == 3600
+                && (DateTime)DanmakuScene.Get(cards[0], "ExpiresAt") <= DateTime.UtcNow.AddHours(1),
+                "缺少昵称和消息 ID 不抛异常，异常时长最多保留一小时");
         }
     }
 
@@ -138,6 +209,117 @@ internal static partial class HardeningTests
 
     private static string LogicAuditFlyingText(DanmakuScene scene, int index)
     { return (string)DanmakuScene.Get(DanmakuScene.Get(scene.Flying[index], "Source"), "Text"); }
+
+    private static void TestOverlayHiddenQueue()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            object form = LogicAuditOverlay(scene);
+            Type type = form.GetType();
+            MethodInfo toggle = type.GetMethod("ToggleOverlay", ReviewInstance);
+            DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 2000);
+            LogicAuditClock(form, 1000);
+            LogicAuditPost(form, "waiting");
+            scene.Sc(101);
+            type.GetMethod("PostSuperChatDelete").Invoke(form, new object[] { 101L });
+            toggle.Invoke(form, null);
+            object sc = Activator.CreateInstance(DanmakuType("SuperChatItem"));
+            DanmakuScene.Set(sc, "Id", 202L);
+            DanmakuScene.Set(sc, "DurationSec", 60);
+            type.GetMethod("PostSuperChat").Invoke(form, new[] { sc });
+            LogicAuditPost(form, "hidden");
+            type.GetMethod("DrainInbox", ReviewInstance).Invoke(form, null);
+            toggle.Invoke(form, null);
+            LogicAuditClock(form, 1000 + LogicAuditMs(100));
+            LogicAuditPost(form, "fresh");
+            LogicAuditRelease(form, 1000 + LogicAuditMs(2500));
+            Check(scene.Flying.Count == 1 && LogicAuditFlyingText(scene, 0) == "fresh",
+                "恢复时不补发隐藏前排队和隐藏期间的普通弹幕");
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            Check(cards.Count == 1 && (long)DanmakuScene.Get(cards[0], "Id") == 202,
+                "整层隐藏期间继续接收和撤回 SC");
+        }
+    }
+
+    private static void TestOverlayReloadShortcuts()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            object form = LogicAuditOverlay(scene);
+            MethodInfo reload = form.GetType().GetMethod("ApplyReloadedConfig", ReviewInstance);
+            MethodInfo chat = form.GetType().GetMethod("ToggleSessionDanmaku", ReviewInstance);
+            MethodInfo sc = form.GetType().GetMethod("ToggleSuperChat", ReviewInstance);
+            DanmakuScene.Set(scene.Config, "ScMode", "compact");
+            scene.Call("set_ShortcutFontScale", 108);
+            scene.Sc(101);
+            chat.Invoke(form, null);
+            sc.Invoke(form, null);
+            object fresh = scene.Config.GetType().GetMethod("Clone").Invoke(scene.Config, null);
+            DanmakuScene.Set(fresh, "OpacityPercent", 60);
+            reload.Invoke(form, new[] { fresh });
+            Check(!(bool)scene.Call("get_DanmakuVisible") && (string)scene.Call("get_EffectiveScMode") == "off"
+                && (int)scene.Call("get_EffectiveFontScale") == 108, "只改透明度不会重置字号或重新打开已隐藏内容");
+            sc.Invoke(form, null);
+            Check((string)scene.Call("get_EffectiveScMode") == "compact"
+                && (int)scene.Call("get_SuperChatActiveCount") == 1 && !(bool)scene.Call("get_DanmakuVisible"),
+                "F10 单独恢复原有折叠形式，F9 仍保持关闭");
+            sc.Invoke(form, null);
+            DanmakuScene.Set(fresh, "ScMode", "badge");
+            DanmakuScene.Set(fresh, "FontScalePercent", 150);
+            reload.Invoke(form, new[] { fresh });
+            Check((string)scene.Call("get_EffectiveScMode") == "badge" && (int)scene.Call("get_EffectiveFontScale") == 150,
+                "显式更改 SC 形式和字号仍然生效");
+            chat.Invoke(form, null);
+            DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 2000);
+            LogicAuditClock(form, 1000);
+            LogicAuditPost(form, "waiting");
+            DanmakuScene.Set(fresh, "Enabled", false);
+            reload.Invoke(form, new[] { fresh });
+            DanmakuScene.Set(fresh, "Enabled", true);
+            reload.Invoke(form, new[] { fresh });
+            LogicAuditRelease(form, 1000 + LogicAuditMs(2500));
+            Check((bool)scene.Call("get_DanmakuVisible") && scene.Flying.Count == 0,
+                "设置关闭再开启普通弹幕时不补发旧消息");
+        }
+    }
+
+    private static void TestScTextLayout()
+    {
+        using (DanmakuScene scene = new DanmakuScene(1280, 720))
+        {
+            const float size = 18f;
+            const string four = "合成留言";
+            Func<string, float> width = text => (float)scene.Call("MeasureWidth", text, size);
+            float limit = width(four) + 1f;
+            string[] lines = (string[])scene.Call("WrapLinesRich", four + four, limit, size);
+            Check(lines.Length == 2 && lines[0] == four && lines[1] == four, "超出宽度的汉字移到下一行");
+            string exact = new string('播', 32);
+            float exactWidth = width("播播播播");
+            lines = (string[])scene.Call("WrapLinesRich", exact, exactWidth, size);
+            Check(lines.Length == 8 && string.Concat(lines) == exact, "恰好八行时不丢字也不加省略号");
+            lines = (string[])scene.Call("WrapLinesRich", exact + "多", exactWidth, size);
+            Check(lines.Length == 8 && lines[7].EndsWith("…") && width(lines[7]) <= exactWidth,
+                "真正超过八行才添加省略号，并为省略号留出宽度");
+            MethodInfo shorten = scene.RendererType.GetMethod("Shorten", ReviewStatic);
+            foreach (string emoji in new[] { "😀", "👍🏽", "👩‍💻", "🇨🇳", "e\u0301" })
+            {
+                string shortened = (string)shorten.Invoke(null, new object[] { "甲" + emoji + "乙丙", emoji.Length + 1 });
+                Check(shortened == "甲…", "角标裁切避免拆分组合字符 " + emoji);
+            }
+            scene.Sc(10);
+            object card = ((IList)DanmakuScene.Get(scene.Renderer, "_superChats"))[0];
+            DanmakuScene.Set(card, "Message", exact);
+            scene.Draw();
+            object cached = DanmakuScene.Get(card, "CachedLines");
+            scene.Draw();
+            Check(cached != null && object.ReferenceEquals(cached, DanmakuScene.Get(card, "CachedLines")),
+                "连续绘制复用相同折行结果");
+            DanmakuScene.Set(scene.Config, "ScScalePercent", 150);
+            scene.Configure();
+            scene.Draw();
+            Check(!object.ReferenceEquals(cached, DanmakuScene.Get(card, "CachedLines")), "更改缩放重新计算行宽");
+        }
+    }
 
     private static void TestLogicAuditDelayChanges()
     {

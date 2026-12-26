@@ -618,8 +618,11 @@ internal static partial class LiveHub
         internal void SelectWorkbenchPage(string key)
         {
             if (!workbenchPages.ContainsKey(key)) return;
-            if (workbenchPage != key) badgeGeneration++;
-            if (key != workbenchPage) playbackInputRevision++;
+            if (workbenchPage != key)
+            {
+                badgeGeneration++; playbackInputRevision++;
+                InvalidateRoomPreview();
+            }
             if (key != "favorites") CancelFavoriteShare();
             workbenchPage = key;
             foreach (KeyValuePair<string, Panel> pair in workbenchPages) pair.Value.Visible = pair.Key == key;
@@ -637,8 +640,12 @@ internal static partial class LiveHub
                 : "浏览本地数据，查看解析、取流和弹幕运行状态。";
             workbenchSubtitle.Text = subtitle;
             if (key == "accounts") RefreshLoginSummaries();
-            form.AcceptButton = key == "favorites" ? openMpv : key == "recent" ? recentOpenMpv : key == "lookup" ? workbenchLookup.Search : null;
-            form.CancelButton = key == "lookup" ? workbenchLookup.Cancel : null;
+            if (key == "lookup") workbenchLookup.BindLookupKeys();
+            else
+            {
+                form.AcceptButton = key == "favorites" ? openMpv : key == "recent" ? recentOpenMpv : null;
+                form.CancelButton = null;
+            }
             if (key == "danmaku" && workbenchDanmakuPage != null) WorkbenchDanmakuUi.Refresh(workbenchDanmakuPage);
             if (currentLaunch == null && (string.IsNullOrEmpty(status.Text)
                 || status.Text.StartsWith("选房间", StringComparison.Ordinal) || status.Text == workbenchIdleHint))
@@ -671,6 +678,7 @@ internal static partial class LiveHub
 
         private void SetWorkbenchPlatform(string chosen)
         {
+            if (platform == chosen) return;
             platform = chosen; RefreshAll(); SelectWorkbenchPage(workbenchPage);
         }
 
@@ -925,13 +933,14 @@ internal static partial class LiveHub
 
         private void FitWorkbenchPageScroll(Panel page)
         {
-            if (page == null || page.IsDisposed || !page.AutoScroll) return;
-            page.AutoScrollPosition = new Point(0, 0);
+            if (page == null || page.IsDisposed || !page.AutoScroll || !page.Visible) return;
+            // WinForms child bounds include the scroll offset, but AutoScrollMinSize does not.
+            int origin = page.AutoScrollPosition.Y;
             int bottom = 0;
             foreach (Control child in page.Controls)
             {
                 if (!child.Visible || child.Dock == DockStyle.Fill) continue;
-                bottom = Math.Max(bottom, child.Bottom);
+                bottom = Math.Max(bottom, child.Bottom - origin);
             }
             page.AutoScrollMinSize = bottom > page.ClientSize.Height + Px(2)
                 ? new Size(0, bottom + Px(8)) : Size.Empty;
@@ -980,17 +989,18 @@ internal static partial class LiveHub
                 workbenchChromeBrand.SetBounds(workbenchChromeIcon.Right + Px(8), 0, Px(80), chromeHeight);
                 workbenchChromeHint.SetBounds(Math.Max(Px(150), workbenchChromeMin.Left - Px(252)), 0, Px(240), chromeHeight);
                 int sidebarWidth = workbenchSidebar.ClientSize.Width;
+                int sidebarTop = workbenchSidebar.AutoScrollPosition.Y;
                 // 侧栏也压扁一档：品牌区从 26→22，导航从 121→100 起排，底部提示贴底。
-                workbenchBrandMark.SetBounds(Px(12), Px(22), Px(30), Px(30));
-                workbenchBrand.SetBounds(Px(50), Px(24), Math.Max(Px(52), sidebarWidth - Px(58)), Px(26));
+                workbenchBrandMark.SetBounds(Px(12), sidebarTop + Px(22), Px(30), Px(30));
+                workbenchBrand.SetBounds(Px(50), sidebarTop + Px(24), Math.Max(Px(52), sidebarWidth - Px(58)), Px(26));
                 int themeWidth = (sidebarWidth - Px(16)) / 2;
                 bool compact = themeWidth < Px(58);
                 lightTheme.Text = compact ? "浅色" : "☀ 浅色";
                 darkTheme.Text = compact ? "深色" : "☾ 深色";
-                lightTheme.SetBounds(Px(6), Px(58), themeWidth, Px(28));
-                darkTheme.SetBounds(Px(10) + themeWidth, Px(58), themeWidth, Px(28));
-                workbenchWatchGroup.SetBounds(Px(12), Px(94), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16));
-                int navY = Px(116), index = 0;
+                lightTheme.SetBounds(Px(6), sidebarTop + Px(58), themeWidth, Px(28));
+                darkTheme.SetBounds(Px(10) + themeWidth, sidebarTop + Px(58), themeWidth, Px(28));
+                workbenchWatchGroup.SetBounds(Px(12), sidebarTop + Px(94), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16));
+                int navY = sidebarTop + Px(116), index = 0;
                 foreach (string key in new[] { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" })
                 {
                     if (index == 4) { workbenchSettingsGroup.SetBounds(Px(12), navY + Px(10), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16)); navY += Px(29); }
@@ -998,7 +1008,7 @@ internal static partial class LiveHub
                     workbenchNavigation[key].SetBounds(Px(8), navY, Math.Max(Px(80), sidebarWidth - Px(16)), navHeight);
                     navY += navHeight + Px(4); index++;
                 }
-                workbenchSidebar.AutoScrollMinSize = new Size(0, navY + Px(8));
+                workbenchSidebar.AutoScrollMinSize = new Size(0, navY - sidebarTop + Px(8));
                 int inner = Math.Max(Px(240), workbenchContent.ClientSize.Width - pad * 2);
                 int contentHeight = workbenchContent.ClientSize.Height;
                 // 标题与副标题原来是竖排（host 从 y=99 起）；改成同一行横排后页面从 50 起，
@@ -1027,7 +1037,7 @@ internal static partial class LiveHub
                 Panel dataPage;
                 if (workbenchPage == "data" && workbenchPages.TryGetValue("data", out dataPage)) WorkbenchDataUi.Relayout(dataPage, form);
                 if (workbenchPage == "lookup") LayoutWorkbenchLookup();
-                else FitWorkbenchPageScroll(workbenchPages[workbenchPage]);
+                else if (workbenchPage != "sessions") FitWorkbenchPageScroll(workbenchPages[workbenchPage]);
                 SyncWorkbenchActions();
                 form.AutoScroll = false;
                 form.AutoScrollMinSize = Size.Empty;
@@ -1102,8 +1112,9 @@ internal static partial class LiveHub
             int noteHeight = Math.Max(hintHeight, Px(24));
             danmakuSettings.SetBounds(width - pad - Px(104), y + Math.Max(0, (noteHeight - Px(24)) / 2), Px(104), Px(24));
             int launchBottom = y + noteHeight + Px(8);
-            workbenchLaunch.SetBounds(0, 0, width, launchBottom);
-            y = launchBottom + Px(12);
+            int origin = page.AutoScrollPosition.Y;
+            workbenchLaunch.SetBounds(0, origin, width, launchBottom);
+            y = origin + launchBottom + Px(12);
             // 收藏区标题 + 四个操作按钮：导入 / 导出 / 加入 / 删除（右对齐）。
             // 窄窗口（页面宽 < 760）按 Rust 版收窄按钮并换短文案，保证不重叠、不被裁切。
             bool tight = width < Px(760);
@@ -1125,7 +1136,7 @@ internal static partial class LiveHub
             int browserWidth = wideTail ? width - homeWidth - Px(16) : width;
             int hintLine = Px(18);
             int browserHeight = favoritesBrowser.CardsRowHeight;
-            int availableHeight = pageHeight - y - Px(4) - hintLine - Px(4) - (wideTail ? 0 : Px(200));
+            int availableHeight = pageHeight - (y - origin) - Px(4) - hintLine - Px(4) - (wideTail ? 0 : Px(200));
             if (availableHeight >= favoritesBrowser.CardsTwoRowsHeight)
                 browserHeight = availableHeight;
             favoritesBrowser.SetBounds(0, y, browserWidth, browserHeight);
@@ -1133,7 +1144,7 @@ internal static partial class LiveHub
             int homeBottom;
             if (wideTail) homeBottom = LayoutWorkbenchHomeBand(width - homeWidth, y, homeWidth, browserHeight);
             else homeBottom = LayoutWorkbenchHomeBand(0, workbenchFavoritesHint.Bottom + Px(10), width, Px(190));
-            page.AutoScrollMinSize = new Size(0, Math.Max(workbenchFavoritesHint.Bottom, homeBottom) + Px(4));
+            page.AutoScrollMinSize = new Size(0, Math.Max(workbenchFavoritesHint.Bottom, homeBottom) - origin + Px(4));
         }
 
         /// <summary>「正在观看 / 最近打开」小节：标题行 + 会话卡片；返回卡片底边。窄宽度时卡片内部改成两行排布。</summary>
@@ -1227,9 +1238,21 @@ internal static partial class LiveHub
         private void LayoutWorkbenchSessions()
         {
             Panel page = workbenchPages["sessions"];
+            // A diagnostics refresh can change both scrollbars without resizing the window.
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Size viewport = page.ClientSize;
+                LayoutSessionRows(page);
+                if (page.ClientSize == viewport) break;
+            }
+        }
+
+        private void LayoutSessionRows(Panel page)
+        {
             int width = Math.Max(Px(240), page.ClientSize.Width);
             int height = Math.Max(Px(140), page.ClientSize.Height);
-            int y = Px(2);
+            int origin = page.AutoScrollPosition.Y;
+            int y = origin + Px(2);
             sessionsLabel.SetBounds(0, y, width, Px(26));
             y += Px(26) + Px(4);
             int actionRows = 1, used = 0;
@@ -1256,7 +1279,11 @@ internal static partial class LiveHub
                 workbenchSessionSync.SetBounds(0, y, width, syncHeight);
                 y += syncHeight + Px(8);
             }
-            sessionsList.SetBounds(0, y, width, Math.Max(Px(150), height - y - Px(2)));
+            // A viewport-filling list must not demand more space than the viewport.
+            // Base scrolling on its minimum height, not its expanded height.
+            int minimumListHeight = Px(150), footer = Px(4);
+            int requiredHeight = y - origin + minimumListHeight + footer;
+            sessionsList.SetBounds(0, y, width, Math.Max(minimumListHeight, height - (y - origin) - footer));
             if (sessionsList.Width > 2 && sessionsList.Height > 2)
             {
                 using (System.Drawing.Drawing2D.GraphicsPath path = ModernTheme.RoundRect(
@@ -1273,7 +1300,8 @@ internal static partial class LiveHub
                 workbenchSessionsEmpty.Visible = sessionsList.Items.Count == 0;
                 workbenchSessionsEmpty.BringToFront();
             }
-            LayoutSessionColumns(); page.AutoScrollMinSize = new Size(0, sessionsList.Bottom + Px(4));
+            LayoutSessionColumns();
+            page.AutoScrollMinSize = requiredHeight > height ? new Size(0, requiredHeight) : Size.Empty;
         }
 
         private void LayoutWorkbenchPlayers()
@@ -1295,7 +1323,8 @@ internal static partial class LiveHub
             int toolWidth = Math.Min(Px(150), (inner - Px(8)) / 2);
             getMpv.SetBounds(pad, workbenchPlayerHelp.Bottom + Px(6), toolWidth, Px(32));
             getYtdlp.SetBounds(getMpv.Right + Px(8), getMpv.Top, toolWidth, Px(32));
-            workbenchPlayerCard.SetBounds(0, 0, width, getMpv.Bottom + Px(12));
+            int origin = page.AutoScrollPosition.Y;
+            workbenchPlayerCard.SetBounds(0, origin, width, getMpv.Bottom + Px(12));
             int columns = inner >= Px(760) ? 4 : inner >= Px(600) ? 3 : 2;
             int gap = Px(16), cell = (inner - gap * (columns - 1)) / columns;
             ComboBox[] boxes = { workbenchQuality, workbenchBuffer, workbenchDanmaku, workbenchEnhance, mpvStyle, potStyle, waitAfterOffline, monitorRoom, biliRelay, potResume };
@@ -1310,7 +1339,7 @@ internal static partial class LiveHub
                 workbenchPlayerCaptions[i].SetBounds(left, top, cell, Px(22));
                 boxes[i].SetBounds(left, top + Px(26), cell, Px(30));
             }
-            page.AutoScrollMinSize = new Size(0, workbenchPlayerPreferences.Bottom + Px(8));
+            page.AutoScrollMinSize = new Size(0, workbenchPlayerPreferences.Bottom - origin + Px(8));
         }
     }
 

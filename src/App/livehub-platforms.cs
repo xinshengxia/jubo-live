@@ -147,7 +147,7 @@ internal static partial class LiveHub
         public override string Id { get { return "bili"; } }
         public override string DisplayName { get { return "B站"; } }
         public override string BaseUrl { get { return "https://live.bilibili.com/"; } }
-        public override string RoomPattern { get { return @"^\d+$"; } }
+        public override string RoomPattern { get { return @"^[0-9]+$"; } }
         public override bool NeedsRelay { get { return false; } }   // B站 直链可以直接喂播放器（tests\README.md 第 4 条）
         public override string GetTitle(Target target) { return FetchBiliRoomTitle(target.Room); }
         public override string ResolveStreamUrl(Target target, out bool offline, out string failureReason)
@@ -340,7 +340,7 @@ internal static partial class LiveHub
         public override string Id { get { return "douyin"; } }
         public override string DisplayName { get { return "抖音"; } }
         public override string BaseUrl { get { return "https://live.douyin.com/"; } }
-        public override string RoomPattern { get { return @"^\d+$"; } }
+        public override string RoomPattern { get { return @"^[0-9]+$"; } }
         public override bool NeedsRelay { get { return true; } }
         // 抖音仅将已知 status=4 判为下播；未知状态和抓取失败不能冒充 offline。
         public override bool CanTellOffline { get { return true; } }

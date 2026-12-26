@@ -135,6 +135,7 @@ internal static partial class HardeningTests
         // 2026-11-07：B站 protover=3（brotli）防御性解码的合成向量回归（tests/BiliBrotliTests.cs）。
         RegisterBiliBrotliCases();
         TestRunner.Add("弹幕-配置", "弹幕配置写盘 / 读回 / 缺省", delegate { TestDanmakuConfigRoundTrip(); });
+        TestRunner.Add("弹幕-配置", "配置替换短暂冲突恢复，持续占用与并发修改不覆盖", TestDanmakuConfigSharing);
         TestRunner.Add("启动器", "--danmaku 参数校验与 probe 拒绝", delegate { TestDanmakuArgValidation(launcher); });
 
         // ---- 6c) 彩色 emoji 精灵图：清单 ↔ 运行时 的契约 ----
@@ -365,7 +366,7 @@ internal static partial class HardeningTests
             config.GetField("FontScalePercent").SetValue(settings, 125);
             config.GetField("ScCorner").SetValue(settings, "bl");
             config.GetField("ScaleWithWindow").SetValue(settings, false);
-            config.GetMethod("Save").Invoke(settings, new object[] { path });
+            Check((bool)config.GetMethod("Save").Invoke(settings, new object[] { path }), "弹幕配置首次写盘成功");
             Check(File.Exists(path), "弹幕配置能写盘");
             object loaded = config.GetMethod("Load", BindingFlags.Public | BindingFlags.Static)
                 .Invoke(null, new object[] { path });
@@ -383,7 +384,7 @@ internal static partial class HardeningTests
             {
                 object cfgSave = Activator.CreateInstance(config);
                 config.GetField("ScMaxStack").SetValue(cfgSave, v);
-                config.GetMethod("Save").Invoke(cfgSave, new object[] { path });
+                Check((bool)config.GetMethod("Save").Invoke(cfgSave, new object[] { path }), "SC 最多几张：写盘成功 " + v);
                 object cfgLoad = config.GetMethod("Load", BindingFlags.Public | BindingFlags.Static)
                     .Invoke(null, new object[] { path });
                 int back = (int)config.GetField("ScMaxStack").GetValue(cfgLoad);
@@ -391,6 +392,46 @@ internal static partial class HardeningTests
             }
         }
         finally { try { File.Delete(path); } catch (Exception) { } }
+    }
+
+    private static void TestDanmakuConfigSharing()
+    {
+        Type type = DanmakuType("DanmakuConfig");
+        string path = Path.Combine(Path.GetTempPath(), "danmaku-sharing-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            object config = Activator.CreateInstance(type);
+            Func<bool> save = () => (bool)type.GetMethod("Save").Invoke(config, new object[] { path });
+            type.GetField("ScMaxStack").SetValue(config, 0);
+            Check(save(), "建立不限张数的合成配置");
+            type.GetField("ScMaxStack").SetValue(config, 6);
+            using (FileStream reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var release = new Thread(delegate() { Thread.Sleep(35); reader.Dispose(); });
+                release.Start();
+                bool saved;
+                try { saved = save(); }
+                finally { release.Join(); }
+                Check(saved, "短暂读取占用解除后，单次保存可完成");
+            }
+            object loaded = type.GetMethod("Load").Invoke(null, new object[] { path });
+            Check((int)type.GetField("ScMaxStack").GetValue(loaded) == 6, "短暂占用后重新读取为 6");
+            string savedText = File.ReadAllText(path);
+            type.GetField("ScMaxStack").SetValue(config, 12);
+            using (FileStream reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Check(!save(), "持续占用必须返回失败");
+            Check(File.ReadAllText(path) == savedText, "失败保留原配置");
+            MethodInfo retry = type.GetMethod("CanRetryConfigReplace", ReviewStatic);
+            Func<int, bool> eligible = code => (bool)retry.Invoke(null, new object[] {
+                path, savedText, new IOException("synthetic", unchecked((int)0x80070000) | code) });
+            Check(eligible(1175) && eligible(32) && eligible(33) && !eligible(5) && !eligible(1177),
+                "只接受可恢复的文件替换冲突，不重试权限或已移走原文件的错误");
+            File.WriteAllText(path, "{}");
+            Check(!eligible(1175), "并发修改后禁止以旧内容重试");
+            File.Delete(path);
+            Check(!eligible(1175), "目标消失后禁止重建");
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
     }
 
     /// --danmaku / --danmaku-probe 的参数校验（原第 8、9 节，独立成用例）。

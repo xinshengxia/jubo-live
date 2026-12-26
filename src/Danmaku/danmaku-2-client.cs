@@ -801,10 +801,17 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         {
             if (item.EndTime <= unix || (restored && item.StartTime > unix)) return;
             item.DurationSec = (int)(item.EndTime - item.StartTime);
-            item.ExpiresAt = now.AddSeconds(Math.Min(item.DurationSec, item.EndTime - unix));
+            // With a clock behind the live push, allow at most one lifetime.
+            // Otherwise preserve the Unix deadline, including a sub-second tail.
+            item.ExpiresAt = item.StartTime > unix ? now.AddSeconds(item.DurationSec)
+                : DateTimeOffset.FromUnixTimeSeconds(item.EndTime).UtcDateTime;
         }
         else if (restored) return;
-        else item.ExpiresAt = now.AddSeconds(Math.Max(1, Math.Min(3600, item.DurationSec)));
+        else
+        {
+            item.DurationSec = Math.Max(1, Math.Min(3600, item.DurationSec));
+            item.ExpiresAt = now.AddSeconds(item.DurationSec);
+        }
         if (restored && (item.Id <= 0 || string.IsNullOrWhiteSpace(item.Message))) return;
 
         SuperChatHandler handler = SuperChatReceived;

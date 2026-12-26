@@ -24,6 +24,7 @@ internal static partial class HardeningTests
         TestRunner.Add("收藏导入导出", "合并计数：新增/更新/跳过与文件内重复", TestFavoritesImportMerge);
         TestRunner.Add("收藏导入导出", "往返：导出再导入得到原收藏", TestFavoritesRoundTrip);
         TestRunner.Add("收藏导入导出", "大收藏备份往返与并发导入", TestLargeBackupAndConcurrentImport);
+        TestRunner.Add("收藏导入导出", "编辑有效房间时保留无法识别的旧条目", TestSaveKeepsUnsupportedFavorites);
         TestRunner.Add("收藏导入导出", "文件级错误：不存在/过大/坏 JSON/无有效条目/非 UTF-8", TestFavoritesImportFileErrors);
         TestRunner.Add("收藏导入导出", "导出文件名格式", TestFavoritesExportFileName);
     }
@@ -140,6 +141,14 @@ internal static partial class HardeningTests
         string maxName = new string('合', 256);
         string maxJson = ExportFavorites(FavoritesList(maxName, "123456"));
         Check(maxJson.IndexOf(maxName, StringComparison.Ordinal) >= 0, "导出：恰好 256 字符的名称仍可导出");
+        string withEmoji = new string('合', 255) + "\U0001F3AC";
+        string emojiJson = ExportFavorites(FavoritesList(withEmoji, "123456"));
+        Check(ImportFavoritesText(emojiJson, FavoritesList()).Favorites[0].Key == withEmoji,
+            "跨端收藏名称按 Unicode 字符计数，表情占一个位置");
+        error = FavoritesTransferFailure(delegate { ExportFavorites(FavoritesList(withEmoji + "名", "123456")); });
+        Check(FavoritesErrorContains(error, typeof(InvalidDataException), "名称过长"), "包含表情仍受总长度约束");
+        error = FavoritesTransferFailure(delegate { ExportFavorites(FavoritesList("bad\uD83C", "123456")); });
+        Check(error is InvalidDataException, "不写出截断的 UTF-16 字符");
         error = FavoritesTransferFailure(delegate { ExportFavorites(FavoritesList("坏房间", "not-a-room")); });
         Check(FavoritesErrorContains(error, typeof(InvalidDataException), "房间无效"), "导出：无法解析的房间被拒绝");
         error = FavoritesTransferFailure(delegate { ExportFavorites(FavoritesList("坏B站房间", "bili:abc")); });
@@ -293,6 +302,42 @@ internal static partial class HardeningTests
             var disk = ImportFavoritesFile(path, FavoritesList());
             Check(disk.Favorites.Count == 2 && FavoritesHas(disk.Favorites, "A-new", "1")
                 && FavoritesHas(disk.Favorites, "C", "3"), "保存保留其他实例的改名及删除");
+            var partial = ImportFavoritesText("[{\"name\":\"A-renamed\",\"room\":\"bili:1\"},{\"name\":\"D\",\"room\":\"4\"}]", disk.Favorites);
+            File.WriteAllText(path, ExportFavorites(FavoritesList("A-new", "1", "C", "3", "Concurrent", "5")), new UTF8Encoding(false));
+            Call("SaveFavorites", partial.Favorites);
+            var ordered = ImportFavoritesFile(path, FavoritesList()).Favorites;
+            Check(ordered.Count == 4 && ordered[0].Key == "A-renamed" && ordered[1].Key == "C"
+                && ordered[2].Key == "Concurrent" && ordered[3].Key == "D", "部分导入原位改名并保留并发新增的顺序");
+            Check(partial.Favorites.Count == 4 && partial.Favorites[0].Key == "A-renamed",
+                "保存返回的列表与重新读取的顺序一致");
+        }
+        finally { field.SetValue(null, previous); Directory.Delete(dir, true); }
+    }
+
+    private static void TestSaveKeepsUnsupportedFavorites()
+    {
+        string dir = ReviewDirectory();
+        var field = hub.GetField("Favorites", ReviewStatic);
+        object previous = field.GetValue(null);
+        try
+        {
+            string path = Path.Combine(dir, "favorites.json");
+            field.SetValue(null, path);
+            foreach (string fixture in new[] {
+                "[{\"name\":\"保留\",\"room\":\"unknown:1\",\"extra\":\"marker\"},{\"name\":\"有效\",\"room\":\"2\"}]",
+                "{\"保留\":\"unknown:1\",\"有效\":\"2\"}" })
+            {
+                File.WriteAllText(path, fixture);
+                var visible = (List<KeyValuePair<string, string>>)Call("LoadFavorites");
+                Check(visible.Count == 1 && visible[0].Key == "有效", "未知平台不作为可播放的收藏");
+                visible[0] = new KeyValuePair<string, string>("已修改", "2");
+                Call("SaveFavorites", visible);
+                string saved = File.ReadAllText(path);
+                var entries = new JavaScriptSerializer().Deserialize<List<Dictionary<string, string>>>(saved);
+                Check(entries.Count == 2 && entries.Exists(row => row["name"] == "保留" && row["room"] == "unknown:1")
+                    && entries.Exists(row => row["name"] == "已修改" && row["room"] == "2"), "编辑后旧条目完整保留");
+                if (fixture.StartsWith("[")) Check(entries[0]["extra"] == "marker", "保留旧记录的附加字段与位置");
+            }
         }
         finally { field.SetValue(null, previous); Directory.Delete(dir, true); }
     }

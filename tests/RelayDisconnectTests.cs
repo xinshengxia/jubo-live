@@ -8,6 +8,139 @@ using System.Threading;
 
 internal static partial class HardeningTests
 {
+    private static void TestRelayPlayerLifetime()
+    {
+        string id = Guid.NewGuid().ToString("N"), other = Guid.NewGuid().ToString("N");
+        var type = LookupType("RelayChannel");
+        var start = new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--relay-test-player")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        using (var relay = Process.GetCurrentProcess())
+        using (var player = Process.Start(start))
+        using (var channel = (IDisposable)Activator.CreateInstance(type, ReviewInstance, null, new object[] { id }, null))
+        using (var separate = (IDisposable)Activator.CreateInstance(type, ReviewInstance, null, new object[] { other }, null))
+        {
+            object target = Call("Parse", "huya:7777", "bili");
+            LookupSet(target, "SessionId", id);
+            LookupSet(target, "Relayed", true);
+            LookupSet(target, "PendingRelay", player);
+            LookupCall(type, "RegisterMpv", target, player);
+            Check(LookupCall(channel, "MpvExited") == null, "中转进程不匹配时保持未登记状态");
+            LookupSet(target, "PendingRelay", relay);
+            LookupCall(type, "RegisterMpv", target, player);
+            LookupCall(type, "RegisterMpv", target, relay);
+            Check(Equals(LookupCall(channel, "MpvExited"), false), "本次进程句柄已绑定");
+            Check(LookupCall(separate, "MpvExited") == null, "其他会话及独立中转继续使用原空闲策略");
+            LookupSet(target, "SessionId", other);
+            LookupCall(type, "RegisterMpv", target, relay);
+            var view = (System.IO.MemoryMappedFiles.MemoryMappedViewAccessor)LookupGet(separate, "view");
+            int offset = (int)type.GetField("PlayerCreated", Flags).GetRawConstantValue();
+            view.Write(offset, relay.StartTime.ToFileTimeUtc() - 1);
+            Check(Equals(LookupCall(separate, "MpvExited"), true) && LookupGet(separate, "player") == null && !relay.HasExited,
+                "PID 复用时只结束旧中转，不操作新进程");
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var ownership = LookupNew("RelayOutputOwnership");
+            Exception failure = null;
+            var server = new Thread(delegate()
+            {
+                try { Call("ServeRelay", listener, "huya", "7777", null, ownership, channel); }
+                catch (Exception ex) { failure = ex; }
+            });
+            server.IsBackground = true;
+            server.Start();
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                using (var client = new TcpClient("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port))
+                {
+                    client.ReceiveTimeout = 3000;
+                    // A malformed probe reaches the real accept loop without any upstream lookup.
+                    byte[] probe = Encoding.ASCII.GetBytes("\r\n\r\n");
+                    client.GetStream().Write(probe, 0, probe.Length);
+                    using (var reader = new StreamReader(client.GetStream()))
+                        Check(reader.ReadLine() == "HTTP/1.1 400 Bad Request", "播放器存活时探测断开仍可再次连接");
+                }
+                player.StandardInput.Close();
+                Check(player.WaitForExit(3000) && server.Join(2500) && failure == null,
+                    "实际播放器进程退出后无须等待通用空闲期限");
+                Check(Equals(LookupCall(channel, "MpvExited"), true) && !relay.HasExited,
+                    "首次登记后不能将中转转给其他进程");
+                string late = Guid.NewGuid().ToString("N");
+                using (var lateChannel = (IDisposable)Activator.CreateInstance(type, ReviewInstance, null, new object[] { late }, null))
+                {
+                    LookupSet(target, "SessionId", late);
+                    LookupCall(type, "RegisterMpv", target, player);
+                    Check(Equals(LookupCall(lateChannel, "MpvExited"), true), "播放器启动后立即退出也会通知中转");
+                }
+            }
+            finally
+            {
+                player.StandardInput.Close();
+                listener.Stop();
+                server.Join(3000);
+                player.WaitForExit(3000);
+            }
+        }
+    }
+
+    private sealed class RelayCancellationFixture
+    {
+        public readonly ManualResetEvent Entered = new ManualResetEvent(false);
+        public readonly ManualResetEvent Release = new ManualResetEvent(false);
+        public bool Cancelled;
+
+        public string Resolve(out bool offline)
+        {
+            offline = false;
+            var token = (CancellationToken)hub.GetField("launchCancellation", Flags).GetValue(null);
+            Entered.Set();
+            WaitHandle.WaitAny(new[] { token.WaitHandle, Release }, 5000);
+            Cancelled = token.IsCancellationRequested;
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private static void TestRelayDisconnectCancelsResolution(TcpListener listener)
+    {
+        var fixture = new RelayCancellationFixture();
+        var resolver = Delegate.CreateDelegate(hub.GetNestedType("RelayResolver", Flags),
+            fixture, typeof(RelayCancellationFixture).GetMethod("Resolve"));
+        using (fixture.Entered)
+        using (fixture.Release)
+        using (var player = new TcpClient("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port))
+        using (TcpClient relay = listener.AcceptTcpClient())
+        {
+            Exception failure = null;
+            bool restored = false;
+            var worker = new Thread(delegate()
+            {
+                try
+                {
+                    Call("Pump", relay, "douyin", "7777", resolver);
+                    restored = !((CancellationToken)hub.GetField("launchCancellation", Flags).GetValue(null)).CanBeCanceled;
+                }
+                catch (Exception ex) { failure = ex; }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+            try
+            {
+                byte[] request = Encoding.ASCII.GetBytes("GET /live.flv HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                player.GetStream().Write(request, 0, request.Length);
+                Check(fixture.Entered.WaitOne(3000), "中转已进入可取消的取流步骤");
+                player.Close();
+                Check(worker.Join(1800) && fixture.Cancelled, "播放器退出后立即取消尚未完成的取流");
+                Check(failure == null && restored, "中转正常退出并还原原有线程取消状态");
+            }
+            finally { fixture.Release.Set(); worker.Join(3000); }
+        }
+    }
+
     private static void TestDisconnectDuringResolveFailure()
     {
         string dir = ReviewDirectory(); object oldRuntime = hub.GetField("RuntimeDir", Flags).GetValue(null);
@@ -17,6 +150,7 @@ internal static partial class HardeningTests
         {
             hub.GetField("RuntimeDir", Flags).SetValue(null, dir);
             string log = Path.Combine(dir, "relay.log"); hub.GetField("RelayLogFile", Flags).SetValue(null, log);
+            TestRelayDisconnectCancelsResolution(listener);
             using (var entered = new ManualResetEvent(false))
             using (var release = new ManualResetEvent(false))
             using (var player = new TcpClient("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port))

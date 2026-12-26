@@ -10,7 +10,7 @@ using System.Windows.Forms;
 internal static partial class LiveHub
 {
     private static readonly Regex SharedRoomLinks = new Regex(
-        @"(?<![A-Za-z0-9./_@-])(?:https?://|(?=(?:b23\.tv|v\.(?:douyin|iesdouyin)\.com)/))[^\s，。；、！？：）】）》“”‘’<>""'()\[\]{}]+",
+        @"(?<![A-Za-z0-9./_@-])(?:https?://|(?=(?:b23\.tv|v\.(?:douyin|iesdouyin)\.com)/))[^\s，。；、！？：（）【】《》“”‘’<>""'()\[\]{}]+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private sealed class RoomInputTextBox : TextBox
@@ -61,8 +61,13 @@ internal static partial class LiveHub
     private static Target SharedRoomTarget(Uri uri)
     {
         string platform;
-        Uri address = new UriBuilder(uri) { Scheme = "https", Port = -1, Query = "", Fragment = "" }.Uri;
-        if (LookupUrls.Room(address, out platform) || LookupUrls.HuyaAlias(address.AbsoluteUri))
+        var canonical = new UriBuilder(uri) { Scheme = "https", Port = -1, Query = "", Fragment = "" };
+        if (uri.Host == "www.douyin.com") canonical.Host = "live.douyin.com";
+        Uri address = canonical.Uri;
+        bool aliasHost = address.Host == "huya.com" || address.Host == "www.huya.com" || address.Host == "m.huya.com"
+            || address.Host == "douyu.com" || address.Host == "www.douyu.com" || address.Host == "m.douyu.com";
+        if (LookupUrls.Room(address, out platform)
+            || (aliasHost && Regex.IsMatch(address.AbsolutePath, @"^/[A-Za-z0-9_-]{1,64}/?$")))
             return Parse(address.AbsoluteUri, "bili");
         return null;
     }

@@ -30,7 +30,7 @@ local ok, failure = pcall(function()
         }
         local script_options = {live_title_base_file = base, live_title_media_file = media,
             live_title_bitrate_file = bitrate, live_title_state_file = state, live_title_relay_file = relay}
-        local timers, events = {}, {}
+        local timers, events, messages, stopped = {}, {}, {}, {}
         local osd = nil
         local clock = "2030-01-01 23:59"
         os.date = function() return clock end
@@ -42,8 +42,13 @@ local ok, failure = pcall(function()
                 properties[name] = value
                 if name == "force-media-title" then properties["media-title"] = value end
             end,
-            add_periodic_timer = function(_, callback) timers[#timers + 1] = callback; return {} end,
+            add_periodic_timer = function(_, callback)
+                local id = #timers + 1
+                timers[id] = callback
+                return {kill = function() stopped[id] = true end}
+            end,
             register_event = function(name, callback) events[name] = callback end,
+            register_script_message = function(name, callback) messages[name] = callback end,
             osd_message = function(text) osd = text end,
             msg = {info = function() end}
         }
@@ -69,6 +74,20 @@ local ok, failure = pcall(function()
         check(events["file-loaded"] ~= nil, platform .. " 重新加载应刷新控制条")
         events["file-loaded"]()
         check(properties["media-title"] == room_title .. " " .. clock, platform .. " 重新加载后不回退到文件名")
+        local custom = platform == "huya"
+        if custom then
+            properties.title = "外部窗口标题"
+            properties["force-media-title"] = "外部媒体标题"
+        end
+        check(messages["livehub-retry-state"] ~= nil, "标题脚本应接收直播会话结束通知")
+        messages["livehub-retry-state"]("detached")
+        check(stopped[1] and stopped[2], "切换媒体后停止旧房间标题与状态轮询")
+        check(properties.title == (custom and "外部窗口标题" or "${media-title}")
+            and properties["force-media-title"] == (custom and "外部媒体标题" or ""),
+            "切换媒体只释放聚播自己的标题")
+        properties["media-title"] = "本地文件"
+        events["file-loaded"]()
+        check(properties["media-title"] == "本地文件", "新文件不继承旧直播间标题")
     end
 
     -- 追加场景：B站 经 mpv 自带 ytdl_hook 播放时的真实形状（2026-10-16 真机 dump）。
@@ -105,6 +124,7 @@ local ok, failure = pcall(function()
         end,
         add_periodic_timer = function(_, callback) timers[#timers + 1] = callback; return {} end,
         register_event = function(name, callback) events[name] = callback end,
+        register_script_message = function() end,
         osd_message = function() end,
         msg = {info = function() end}
     }

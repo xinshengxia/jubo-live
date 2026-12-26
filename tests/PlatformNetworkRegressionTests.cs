@@ -307,6 +307,14 @@ internal static partial class HardeningTests
 
     private static void TestNativeQualityFallback()
     {
+        const string huya = "{\"data\":[]}";
+        foreach (string key in new[] { "stream:", "\"stream\" : ", "'stream': " })
+        {
+            string page = "hyPlayerConfig = {upstream: {}, " + key + huya + "}";
+            Check((string)Call("HuyaStreamObject", page, 0) == huya, "虎牙识别完整流配置字段 " + key);
+        }
+        Check(Call("HuyaStreamObject", "hyPlayerConfig = {stream: null, next: {}}", 0) == null,
+            "虎牙空流配置不借用后一个字段");
         var rates = new List<int> { 0, 3000, 1000, 2000 };
         Check((int)Call("PickHuyaRate", rates, "best") == 0
             && (int)Call("PickHuyaRate", rates, "high") == 2000
@@ -328,6 +336,21 @@ internal static partial class HardeningTests
         object[] selected = { original, chosen, 2, 2000, 0, 0 };
         Check(((string)pick.Invoke(null, selected)).EndsWith("selected.flv") && (int)selected[4] == 2000 && (int)selected[5] == 2,
             "斗鱼验证通过时码率与选中直链一致");
+        chosen["multirates"] = new object[] { Rate("合成高清", 2, 1650) };
+        pick.Invoke(null, selected);
+        Check((int)selected[4] == 1650, "斗鱼指定档返回更新码率时优先使用实际响应");
+        original["rate"] = 3;
+        original["multirates"] = new object[] { Rate("合成原画", 0, 8000), Rate("合成回退档", 3, 3300) };
+        pick.Invoke(null, fallback);
+        Check((int)fallback[4] == 3300 && (int)fallback[5] == 3,
+            "斗鱼首条地址已经降档时回退保留实际档位和码率");
+        chosen["rtmp_live"] = "/?placeholder=1";
+        Check(((string)pick.Invoke(null, selected)).EndsWith("original.flv") && (int)selected[4] == 3300,
+            "斗鱼指定档缺少媒体路径时退回同次取流的有效地址");
+        chosen["rtmp_url"] = "https://example.invalid/";
+        chosen["rtmp_live"] = "/selected.flv?test=1";
+        Check((string)pick.Invoke(null, selected) == "https://example.invalid/selected.flv?test=1",
+            "斗鱼组合路径不产生额外斜杠且保留查询参数");
     }
 
     private static void TestPlatformHealthRoomIsolation()

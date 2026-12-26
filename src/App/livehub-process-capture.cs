@@ -58,7 +58,8 @@ internal static partial class LiveHub
         return CaptureProcessOutput(new ProcessStartInfo(exe, args), timeoutMs, maxChars, out exitCode, out truncated);
     }
 
-    private static string CaptureProcessOutput(ProcessStartInfo psi, int timeoutMs, int maxChars, out int exitCode, out bool truncated)
+    private static string CaptureProcessOutput(ProcessStartInfo psi, int timeoutMs, int maxChars,
+        out int exitCode, out bool truncated, bool measureAfterStart = false)
     {
         exitCode = -1;
         truncated = false;
@@ -75,6 +76,9 @@ internal static partial class LiveHub
             p.StartInfo = psi;
             var clock = Stopwatch.StartNew();
             p.Start();
+            // A first launch can spend seconds inside Windows' synchronous
+            // process creation. Only the audio probe budgets its wait separately.
+            if (measureAfterStart) clock.Restart();
             using (OwnCaptureProcessTree(p))
             using (token.Register(delegate { StopCapture(p); }))
             {

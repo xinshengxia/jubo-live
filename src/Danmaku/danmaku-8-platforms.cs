@@ -766,6 +766,7 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         item.Price = price / 100;                        // 分 → 元
         item.DurationSec = IntOf(SttGet(body, "cet"));
         if (item.DurationSec <= 0) item.DurationSec = 60;
+        item.DurationSec = Math.Min(item.DurationSec, 3600);
 
         item.Message = SttGet(inner, "txt");
         item.UserName = SttGet(inner, "nn");
@@ -783,7 +784,7 @@ internal sealed class DouyuDanmakuClient : IDanmakuClient
         item.StartTime = now > 0 ? now : ToUnixMs(DateTime.UtcNow);
         item.EndTime = item.StartTime + item.DurationSec * 1000L;
         item.Id = LongOf(SttGet(body, "vrid"));
-        if (item.Id == 0) item.Id = item.StartTime ^ (long)item.Price << 8 ^ item.UserName.GetHashCode();
+        if (item.Id == 0) item.Id = item.StartTime ^ (long)item.Price << 8 ^ (item.UserName ?? "").GetHashCode();
         item.ExpiresAt = DateTime.UtcNow.AddSeconds(item.DurationSec);
         handler(item);
 

@@ -54,13 +54,8 @@ internal static partial class LiveHub
             if (target == null) throw new InvalidDataException("收藏「" + (entry.Key == null ? "" : entry.Key) + "」的房间无效，无法导出");
             string name = entry.Key == null ? "" : entry.Key.Trim();
             if (name.Length == 0) throw new InvalidDataException("存在没有名称的收藏，无法导出");
-            if (name.Length > FavoritesTransferMaxNameChars) throw new InvalidDataException("收藏「" + name + "」的名称过长，无法导出");
-            bool control = false;
-            for (int i = 0; i < name.Length; i++)
-            {
-                if (char.IsControl(name[i])) { control = true; break; }
-            }
-            if (control) throw new InvalidDataException("存在名称包含控制字符的收藏，无法导出");
+            if (!FavoriteNameFits(name)) throw new InvalidDataException("收藏「" + name + "」的名称过长，无法导出");
+            if (!ValidFavoriteName(name, out name)) throw new InvalidDataException("存在名称包含控制字符或无效字符的收藏，无法导出");
             output.Add(new KeyValuePair<string, string>(name, target.Platform + ":" + target.Room));
         }
         if (output.Count == 0) return "[]\n";
@@ -295,14 +290,33 @@ internal static partial class LiveHub
         return value != null;
     }
 
+    // Rust counts Unicode scalar values. A supplementary character (for
+    // example, an emoji) uses two UTF-16 code units but one name position.
+    private static bool FavoriteNameFits(string value)
+    {
+        if (value.Length <= FavoritesTransferMaxNameChars) return true;
+        int count = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (++count > FavoritesTransferMaxNameChars) return false;
+            if (char.IsSurrogatePair(value, i)) i++;
+        }
+        return true;
+    }
+
     /// <summary>名称 trim 后 1..256 个字符且不含控制字符；通过时 trimmed 为写入用的名称。</summary>
     private static bool ValidFavoriteName(string name, out string trimmed)
     {
         trimmed = name == null ? "" : name.Trim();
-        if (trimmed.Length == 0 || trimmed.Length > FavoritesTransferMaxNameChars) return false;
+        if (trimmed.Length == 0 || !FavoriteNameFits(trimmed)) return false;
         for (int i = 0; i < trimmed.Length; i++)
         {
             if (char.IsControl(trimmed[i])) return false;
+            if (char.IsSurrogate(trimmed[i]))
+            {
+                if (!char.IsSurrogatePair(trimmed, i)) return false;
+                i++;
+            }
         }
         return true;
     }

@@ -16,10 +16,46 @@ internal static partial class HardeningTests
     // ③ TUN 假 IP 不再去连 IPv4 字面量（没有 SNI，TLS 会被掐断）。
     private static void RegisterDouyinRateLimitCases()
     {
+        TestRunner.Add("抖音解析", "房间页 Flight 记录兼容多种脚本、拆包与合包", TestDouyinFlightRows);
         TestRunner.Add("抖音限流", "空壳页识别：有 roomStore 但没 room", TestDouyinShellDetection);
         TestRunner.Add("抖音限流", "空壳页重试与限流提示", TestDouyinShellRetry);
         TestRunner.Add("抖音限流", "连续限流进入冷却：冷却期内不再发请求", TestDouyinShellCooldown);
         TestRunner.Add("抖音限流", "TUN 假 IP 跳过 IPv4 字面量", TestDouyinFakeAddressFilter);
+    }
+
+    private static string FlightChunk(string marker, string part)
+    {
+        string literal = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(part);
+        return "<script>" + marker + ".push([ 1 , " + literal + "])</script>";
+    }
+
+    private static void TestDouyinFlightRows()
+    {
+        string body = DouyinRoomJson(2, "房间 \\\"A\\\"", "合成主播",
+            "\"HD1\":\"https://pull-flv.example/live.flv\"");
+        foreach (string marker in new[] { "self.__pace_f", "self.__next_f", "window.__pace_f", "window.__next_f" })
+        {
+            object parsed = Call("ParseDouyinRoom", FlightChunk(marker, "6:{}\n" + body + "\n8:{}\n"));
+            Check(parsed != null && (string)DouyinField(parsed, "Title") == "房间 \"A\""
+                && ((Dictionary<string, string>)DouyinField(parsed, "FlvUrls"))["HD1"] == "https://pull-flv.example/live.flv",
+                "合并记录中的房间、标题与播放地址可读 " + marker);
+        }
+        int cut = body.IndexOf("roomStore", StringComparison.Ordinal) + 4;
+        string head = FlightChunk("window.__next_f", "6:{}\n" + body.Substring(0, cut));
+        string tail = FlightChunk("self.__next_f", body.Substring(cut) + "\n");
+        string page = head + FlightChunk("self.__pace_f", "8:{}\n") + tail + "sec_sdk_build";
+        object room = Call("ParseDouyinRoom", page);
+        Check(room != null && (int)DouyinField(room, "Status") == 2, "同一数据流跨脚本拆开的 roomStore 能恢复");
+        Check(Call("ParseDouyinRoom", head + tail.Replace("__next_f", "__pace_f")) == null, "不同数据流的片段不串接");
+        Check(Call("ParseDouyinRoom", FlightChunk("notself.__pace_f", body)) == null, "相似变量名不识别为房间队列");
+        Check(Call("ParseDouyinRoom", page + new string('x', 4 * 1024 * 1024)) == null, "超过房间页预算不再拼接");
+        const string title = "保留标题里的 self.__next_f.push([ 文本";
+        string alias = FlightChunk("window.__next_f", LookupRoomStoreJson(2).Replace("合成直播标题", title));
+        object lookup = LookupCall(LookupType("LookupVerifier"), "LookupDouyinPage", alias);
+        Check(lookup != null && (string)LookupGet(lookup, "Title") == title, "账号查验不改写标题里的脚本标记");
+        string shell = FlightChunk("window.__next_f", "7:{\"state\":{\"roomStore\":{\"roomInfo\":{}}}}\n");
+        Check((bool)Call("DouyinPageMissingRoom", shell), "新脚本的空壳页仍能识别");
+        Check(!(bool)Call("DouyinPageMissingRoom", shell + page), "同页有正常房间时不误报空壳页");
     }
 
     private static void TestDouyinShellDetection()

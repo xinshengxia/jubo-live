@@ -177,23 +177,29 @@ internal static partial class LiveHub
     private static string DouyuPlayUrl(Dictionary<string, object> data)
     {
         string host = Field(data, "rtmp_url"), path = Field(data, "rtmp_live");
-        return string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(path) ? null : host + "/" + path;
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(path)) return null;
+        path = path.Trim().TrimStart('/');
+        if (path.Length == 0 || path[0] == '?' || path.Contains("#")) return null;
+        return host.Trim().TrimEnd('/') + "/" + path;
     }
 
     internal static string PickDouyuPlayback(Dictionary<string, object> original, Dictionary<string, object> selected,
         int wantedRate, int requestedKbps, out int kbps, out int actualRate)
     {
         string originalUrl = DouyuPlayUrl(original), selectedUrl = DouyuPlayUrl(selected);
-        actualRate = 0;
+        if (!int.TryParse(Field(original, "rate"), out actualRate) || actualRate < 0) actualRate = 0;
         object rates = null;
         if (original != null) original.TryGetValue("multirates", out rates);
         if (wantedRate > 0 && selectedUrl != null && !string.Equals(originalUrl, selectedUrl, StringComparison.Ordinal))
         {
             if (!int.TryParse(Field(selected, "rate"), out actualRate) || actualRate < 0) actualRate = wantedRate;
-            kbps = actualRate == wantedRate ? requestedKbps : DouyuBitrateForRate(rates, actualRate);
+            object selectedRates;
+            selected.TryGetValue("multirates", out selectedRates);
+            kbps = DouyuBitrateForRate(selectedRates, actualRate);
+            if (kbps == 0) kbps = actualRate == wantedRate ? requestedKbps : DouyuBitrateForRate(rates, actualRate);
             return selectedUrl;
         }
-        kbps = originalUrl == null ? 0 : DouyuBitrateForRate(rates, 0);
+        kbps = originalUrl == null ? 0 : DouyuBitrateForRate(rates, actualRate);
         return originalUrl;
     }
 

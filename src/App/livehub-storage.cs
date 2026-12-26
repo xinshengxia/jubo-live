@@ -137,12 +137,14 @@ internal static partial class LiveHub
             if (!Uri.TryCreate(room, UriKind.Absolute, out uri) || !uri.IsDefaultPort || uri.UserInfo.Length != 0) return null;
             string host = uri.Host.ToLowerInvariant();
             if (host == "live.bilibili.com") platform = "bili";
-            else if (host == "www.huya.com" || host == "huya.com") platform = "huya";
+            else if (host == "www.huya.com" || host == "huya.com" || host == "m.huya.com") platform = "huya";
             else if (host == "www.douyu.com" || host == "douyu.com" || host == "m.douyu.com") platform = "douyu";
             else if (host == "live.douyin.com" || host == "www.douyin.com") platform = "douyin";
             else return null;
             string[] parts = uri.AbsolutePath.Trim('/').Split('/');
             room = parts[0];
+            // Only URL paths have reserved site routes. Preserve explicit aliases.
+            if ((platform == "huya" || platform == "douyu") && IsNonRoomPath(platform, room, parts.Length > 1)) return null;
             if (platform == "bili" && (room == "blanc" || room == "h5")) room = parts.Length > 1 ? parts[1] : "";
         }
         else
@@ -150,8 +152,8 @@ internal static partial class LiveHub
             int colon = room.IndexOf(':');
             if (colon > 0)
             {
-                platform = room.Substring(0, colon).ToLowerInvariant();
-                room = room.Substring(colon + 1);
+                platform = room.Substring(0, colon).Trim().ToLowerInvariant();
+                room = room.Substring(colon + 1).Trim();
             }
         }
         // 房间号规则与站点根地址都来自适配器表（2026-09-27，评估报告 §7）：加平台不用再改 Parse。
@@ -159,6 +161,14 @@ internal static partial class LiveHub
         if (adapter == null) return null;
         if (!Regex.IsMatch(room, adapter.RoomPattern)) return null;
         return new Target { Platform = platform, Room = room, Url = adapter.BaseUrl + room };
+    }
+
+    private static bool IsNonRoomPath(string platform, string name, bool nested)
+    {
+        const RegexOptions comparison = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        return Regex.IsMatch(name, @"^(search|video|about|download|index|activity|user|login|register)$", comparison)
+            || (platform == "huya" && Regex.IsMatch(name, @"^(g|l|u)$", comparison))
+            || (platform == "douyu" && nested && Regex.IsMatch(name, @"^(directory|betard|japi|lapi|wgapi)$", comparison));
     }
 
     // ---------------- 收藏 / 历史 ----------------
@@ -189,6 +199,14 @@ internal static partial class LiveHub
 
     private static List<KeyValuePair<string, string>> LoadFavoritesCore(bool strict)
     {
+        return ReadFavoriteRows(strict, null);
+    }
+
+    // An older launcher may have accepted a URL that is no longer playable.
+    // Keep such records in the file without offering them as launch targets.
+    private static List<KeyValuePair<string, string>> ReadFavoriteRows(bool strict,
+        List<KeyValuePair<int, Dictionary<string, string>>> unsupported)
+    {
         try
         {
             string json;
@@ -207,6 +225,8 @@ internal static partial class LiveHub
                     if (entry != null && entry.TryGetValue("name", out name) && entry.TryGetValue("room", out room)
                         && !string.IsNullOrWhiteSpace(name) && Parse(room, "bili") != null)
                         result.Add(new KeyValuePair<string, string>(name, room));
+                    else if (unsupported != null)
+                        unsupported.Add(new KeyValuePair<int, Dictionary<string, string>>(result.Count, entry));
                 }
             }
             else
@@ -215,7 +235,12 @@ internal static partial class LiveHub
                 var data = serializer.Deserialize<Dictionary<string, string>>(json);
                 if (data == null) throw new InvalidDataException("收藏文件内容为空");
                 foreach (var entry in data)
-                    if (Parse(entry.Value, "bili") != null) result.Add(entry);
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.Key) && Parse(entry.Value, "bili") != null) result.Add(entry);
+                    else if (unsupported != null)
+                        unsupported.Add(new KeyValuePair<int, Dictionary<string, string>>(result.Count,
+                            new Dictionary<string, string> { { "name", entry.Key }, { "room", entry.Value } }));
+                }
             }
             return new FavoriteSnapshot(result);
         }
@@ -243,31 +268,53 @@ internal static partial class LiveHub
     private static void SaveFavorites(List<KeyValuePair<string, string>> favorites)
     {
         WithDataWriteLock(Favorites, delegate {
-            var latest = LoadFavoritesCore(true);
+            var unsupported = new List<KeyValuePair<int, Dictionary<string, string>>>();
+            var latest = ReadFavoriteRows(true, unsupported);
             var snapshot = favorites as FavoriteSnapshot;
             var original = new Dictionary<string, string>();
             if (snapshot != null) foreach (var entry in snapshot.Original) original[FavoriteRoomKey(entry.Value)] = entry.Key;
             var desired = new Dictionary<string, string>();
             foreach (var entry in favorites) desired[FavoriteRoomKey(entry.Value)] = entry.Key;
-            var replacements = new HashSet<string>();
+            var replacements = new Dictionary<string, KeyValuePair<string, string>>();
             var additions = new List<KeyValuePair<string, string>>();
             foreach (var entry in favorites)
             {
                 string key = FavoriteRoomKey(entry.Value), oldName;
                 if (original.TryGetValue(key, out oldName) && oldName == entry.Key && !snapshot.ChangedRooms.Contains(key)) continue;
-                if (replacements.Add(key)) additions.Add(entry);
+                if (replacements.ContainsKey(key)) continue;
+                replacements.Add(key, entry);
+                additions.Add(entry);
             }
             int previousCount = latest.Count;
-            latest.RemoveAll(delegate(KeyValuePair<string, string> entry) {
+            // Apply renames in disk order. A partial import or edit must not
+            // move existing rooms behind newly added or concurrently saved ones.
+            var merged = new List<KeyValuePair<string, string>>();
+            var applied = new HashSet<string>();
+            foreach (var entry in latest)
+            {
                 string key = FavoriteRoomKey(entry.Value);
-                return replacements.Contains(key) || (original.ContainsKey(key) && !desired.ContainsKey(key));
-            });
-            latest.AddRange(additions);
-            if (latest.Count > FavoritesTransferMaxEntries && latest.Count > previousCount)
+                KeyValuePair<string, string> replacement;
+                if (replacements.TryGetValue(key, out replacement))
+                {
+                    if (applied.Add(key)) merged.Add(replacement);
+                }
+                else if (!original.ContainsKey(key) || desired.ContainsKey(key)) merged.Add(entry);
+            }
+            foreach (var entry in additions)
+                if (!applied.Contains(FavoriteRoomKey(entry.Value))) merged.Add(entry);
+            latest = merged;
+            if (latest.Count + unsupported.Count > FavoritesTransferMaxEntries && latest.Count > previousCount)
                 throw new InvalidDataException("收藏总数超过 10000 条，无法保存。");
             var data = new List<Dictionary<string, string>>();
-            foreach (var entry in latest)
+            int pending = 0;
+            for (int i = 0; i < latest.Count; i++)
+            {
+                while (pending < unsupported.Count && unsupported[pending].Key <= i)
+                    data.Add(unsupported[pending++].Value);
+                var entry = latest[i];
                 data.Add(new Dictionary<string, string> { { "name", entry.Key }, { "room", entry.Value } });
+            }
+            while (pending < unsupported.Count) data.Add(unsupported[pending++].Value);
             AtomicWriteAllText(Favorites, new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes }.Serialize(data));
             favorites.Clear(); favorites.AddRange(latest);
             if (snapshot != null) { snapshot.Original.Clear(); snapshot.Original.AddRange(latest); snapshot.ChangedRooms.Clear(); }

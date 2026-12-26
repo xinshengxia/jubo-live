@@ -48,7 +48,10 @@ internal static partial class LiveHub
     private static string SafeTitle(string value)
     {
         string title = Regex.Replace(value ?? "", @"[\x00-\x1F\x7F]", " ").Trim();
-        return title.Length > 240 ? title.Substring(0, 240) : title;
+        const int limit = 240;
+        if (title.Length <= limit) return title;
+        // Keep the command line valid UTF-16 when an emoji crosses the limit.
+        return title.Substring(0, char.IsSurrogatePair(title, limit - 1) ? limit - 1 : limit);
     }
 
     private static string QuoteWindowsArg(string value)

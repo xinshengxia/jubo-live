@@ -25,23 +25,29 @@ function Get-PlayerDigest($path) {
     try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '') }
     finally { $stream.Dispose(); $hash.Dispose() }
 }
-# Keep a pinned, public Release for first use behind GitHub API rate limits.
-$latest = $null
+# A daily release may have only logs, other architectures or x86_64-v3.
+# Choose a stable plain x64 asset, retaining the pinned build on API failure.
+$releases = $null
 try {
-    $latest = Invoke-RestMethod -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest' -UserAgent 'JuboLive-PlayerSetup' -TimeoutSec 10 -MaximumRedirection 0
+    $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases?per_page=30' -UserAgent 'JuboLive-PlayerSetup' -TimeoutSec 10 -MaximumRedirection 0
 } catch { Write-Verbose 'Using the bundled Release metadata' }
-if ($latest) {
-    if ($latest.draft -or $latest.prerelease -or $latest.tag_name -cnotmatch '^[0-9]{8}$') { exit 22 }
-    if ([int]$latest.tag_name -gt [int]$tag) {
-        $tag = [string]$latest.tag_name
-        $available = @($latest.assets | Where-Object { $_.name -cmatch ('^mpv-x86_64-' + $tag + '-git-[0-9a-f]{7,40}\.7z$') })
-        if ($available.Count -ne 1 -or $available[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$') { exit 22 }
-        $asset = $available[0].name
-        $size = [long]$available[0].size
-        if ($size -lt 1MB -or $size -gt 128MB) { exit 22 }
-        $digest = $available[0].digest.Substring(7)
-        $expected = $null
-    }
+foreach ($release in ($releases | Sort-Object tag_name -Descending)) {
+    $candidate = [string]$release.tag_name
+    if ($release.draft -or $release.prerelease -or $candidate -cnotmatch '^[0-9]{8}\z' -or
+        [int]$candidate -le [int]$tag) { continue }
+    $available = @($release.assets | Where-Object {
+        $_.name -cmatch ('^mpv-x86_64-' + $candidate + '-git-[0-9a-f]{7,40}\.7z\z')
+    })
+    if (!$available.Count) { continue }
+    # Missing x64 is expected. An ambiguous or unverifiable x64 is an error.
+    if ($available.Count -ne 1 -or $available[0].digest -cnotmatch '^sha256:[0-9a-f]{64}\z') { exit 22 }
+    $size = [long]$available[0].size
+    if ($size -lt 1MB -or $size -gt 128MB) { exit 22 }
+    $tag = $candidate
+    $asset = $available[0].name
+    $digest = $available[0].digest.Substring(7)
+    $expected = $null
+    break
 }
 $prefix = 'mpv-' + $tag + '-' + $digest.Substring(0,8)
 $cache = @(Get-ChildItem -LiteralPath $base -Directory -Filter 'mpv-*')

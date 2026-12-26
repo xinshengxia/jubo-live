@@ -24,6 +24,9 @@ internal static partial class HardeningTests
         TestRunner.Add("工作台", "最近打开取最新会话且同房间旧会话不重复", TestWorkbenchLatestSessionCard);
         TestRunner.Add("布局", "默认窗口宽扁且常用尺寸下收藏页无纵向长滚", TestWorkbenchDefaultWindowShape);
         TestRunner.Add("工作台", "收藏两排完整显示且右栏多条记录可独立滚动", TestWorkbenchFavoritesDensity);
+        TestRunner.Add("工作台", "房间浏览多列键盘选中及滚动定位", TestWorkbenchRoomKeys);
+        TestRunner.Add("工作台", "房间浏览长记录与状态在窄窗和高 DPI 下不重叠", TestWorkbenchRecentState);
+        TestRunner.Add("工作台", "房间浏览滚动后状态换行和切页不改变内容原点", TestWorkbenchScrolledLayout);
         TestRunner.Add("交互连续性", "状态刷新保留房间选择和选项且不重排播放栏", TestWorkbenchRefreshContinuity);
         TestRunner.Add("交互连续性", "窗口按钮右置常显图标且恢复重绘合并", TestWorkbenchChromeRestore);
         TestRunner.Add("交互连续性", "主播头像异步有界加载且绘制到收藏卡片", TestWorkbenchAccountAvatars);
@@ -31,6 +34,139 @@ internal static partial class HardeningTests
         TestRunner.Add("交互连续性", "头像缓存落盘且再次选中只在变化时替换", TestWorkbenchAvatarCacheRefresh);
         TestRunner.Add("交互连续性", "状态与切页刷新后选中和五个设置不闪变", TestWorkbenchSelectionStability);
         TestRunner.Add("交互连续性", "相同配置重复进入设置页不重写控件", TestWorkbenchSettingsReloadIdempotent);
+        TestRunner.Add("交互连续性", "主窗异步预览切页失效且重复点平台不清空草稿", TestWorkbenchPreviewLifetime);
+        TestRunner.Add("交互连续性", "主窗异步保存保留待重试历史和较新的操作反馈", TestWorkbenchPendingWrites);
+        TestRunner.Add("交互连续性", "主窗退出等待收藏落盘并重试未保存历史", TestWorkbenchCloseWithWrites);
+        TestRunner.Add("交互连续性", "主窗退出等待后台写入有上限", TestWorkbenchCloseBound);
+        TestRunner.Add("交互连续性", "主窗异步会话刷新按对象区分同名记录", TestWorkbenchSessionIdentity);
+    }
+
+    private static void TestWorkbenchRoomKeys()
+    {
+        RunUiPolish(delegate
+        {
+            Type browserType = DanmakuType("WorkbenchRoomBrowser"), itemType = DanmakuType("WorkbenchRoomItem");
+            using (var browser = (ScrollableControl)Activator.CreateInstance(browserType))
+            {
+                browser.ClientSize = new Size(780, 280);
+                browser.CreateControl();
+                var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(itemType));
+                for (int i = 0; i < 24; i++)
+                {
+                    object item = Activator.CreateInstance(itemType);
+                    LookupSet(item, "Key", "bili:" + (1000 + i)); rows.Add(item);
+                }
+                LookupCall(browser, "SetItems", rows);
+                int columns = (int)LookupGet(browser, "columns");
+                Check(columns > 1 && browser.AutoScrollMinSize.Height > browser.ClientSize.Height, "多列收藏卡片需要滚动");
+                Action<Keys> press = delegate(Keys key) { LookupCall(browser, "OnKeyDown", new KeyEventArgs(key)); };
+                LookupSet(browser, "SelectedIndex", 1); press(Keys.Up);
+                Check((int)LookupGet(browser, "SelectedIndex") == 1, "首行向上不会跳到第一列");
+                press(Keys.Down);
+                Check((int)LookupGet(browser, "SelectedIndex") == 1 + columns, "方向键按列选择下一行");
+                LookupSet(browser, "SelectedIndex", 24 - columns); press(Keys.Down);
+                Check((int)LookupGet(browser, "SelectedIndex") == 24 - columns, "末行向下不会跳到最后一列");
+                press(Keys.End);
+                int end = browser.AutoScrollPosition.Y;
+                Check(end < 0, "End 滚到最后一张卡");
+                browser.AutoScrollPosition = Point.Empty;
+                press(Keys.End);
+                Check(browser.AutoScrollPosition.Y == end, "滚离末项后再按 End 仍定位末项");
+                press(Keys.Home);
+                browser.AutoScrollPosition = new Point(0, -end);
+                press(Keys.Home);
+                Check(browser.AutoScrollPosition.Y >= -4, "滚离首项后再按 Home 仍定位首项");
+                string opened = null;
+                browserType.GetEvent("OpenRequested").AddEventHandler(browser, (Action<string, string>)((room, player) => opened = room + "/" + player));
+                press(Keys.Shift | Keys.Enter);
+                Check(opened == "bili:1000/potplayer", "Shift+Enter 对当前卡片发出 PotPlayer 请求");
+            }
+        });
+    }
+
+    private static void TestWorkbenchRecentState()
+    {
+        RunUiPolish(delegate
+        {
+            using (var form = (Form)Activator.CreateInstance(DanmakuType("DpiForm"), true))
+            using (var browser = (Control)Activator.CreateInstance(DanmakuType("WorkbenchRoomBrowser")))
+            {
+                LookupSet(browser, "Cards", false);
+                form.Controls.Add(browser);
+                Type itemType = DanmakuType("WorkbenchRoomItem");
+                var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(itemType));
+                object item = Activator.CreateInstance(itemType);
+                LookupSet(item, "Key", "douyin:123456789012345678901234");
+                LookupSet(item, "Name", new string('长', 100));
+                LookupSet(item, "Room", "123456789012345678901234");
+                LookupSet(item, "Meta", "抖音 · 123456789012345678901234 · 12-31 23:59");
+                rows.Add(item); LookupCall(browser, "SetItems", rows);
+                foreach (int dpi in new[] { 96, 144, 192 })
+                {
+                    SetDpi(form, dpi);
+                    foreach (int width in new[] { 500, 580 })
+                        CheckWorkbenchRecentState(browser, item, width, dpi);
+                }
+            }
+        });
+    }
+
+    private static void CheckWorkbenchRecentState(Control browser, object item, int width, int dpi)
+    {
+        browser.Size = new Size(width * dpi / 96, 130 * dpi / 96);
+        using (var before = new Bitmap(browser.Width, browser.Height))
+        using (var after = new Bitmap(browser.Width, browser.Height))
+        {
+            LookupSet(item, "State", ""); browser.DrawToBitmap(before, new Rectangle(Point.Empty, before.Size));
+            LookupSet(item, "State", "直播中"); browser.DrawToBitmap(after, new Rectangle(Point.Empty, after.Size));
+            bool inHeader = false, inDetails = false;
+            for (int y = 0; y < 80 * dpi / 96; y++)
+            for (int x = browser.Width / 3; x < browser.Width; x += 2)
+                if (before.GetPixel(x, y) != after.GetPixel(x, y))
+                {
+                    if (y < 37 * dpi / 96) inHeader = true;
+                    else inDetails = true;
+                }
+            Check(inHeader && !inDetails, "状态只画在名称行，避让时间及房间号 DPI=" + dpi + " width=" + width);
+        }
+    }
+
+    private static void TestWorkbenchScrolledLayout()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form);
+            SetDpi(form, 96); form.ClientSize = new Size(780, 520);
+            var sidebar = (ScrollableControl)WorkbenchFind(form, "workbenchSidebar");
+            var last = WorkbenchFind(form, "workbenchNav_data");
+            var status = WorkbenchField(form, "status");
+            // AutoScrollPosition only takes effect after CreateControl. Keep the owner hidden.
+            var create = typeof(Control).GetMethod("CreateControl", ReviewInstance, null, new[] { typeof(bool) }, null);
+            create.Invoke(sidebar, new object[] { true });
+            sidebar.AutoScrollPosition = new Point(0, 80);
+            int nav = last.Bottom, sidebarY = sidebar.AutoScrollPosition.Y;
+            Check(sidebarY < 0, "窄窗侧栏实际发生滚动");
+            foreach (string key in new[] { "favorites", "players", "sessions" })
+            {
+                WorkbenchShowPage(form, key);
+                var page = (ScrollableControl)WorkbenchFind(form, "workbenchPage_" + key);
+                create.Invoke(page, new object[] { true });
+                if (key == "sessions")
+                {
+                    WorkbenchFind(form, "workbenchSessionSync").Text = new string('测', 800);
+                    LookupCall(form.Tag, "LayoutWorkbenchSessions");
+                }
+                var header = WorkbenchFind(page, key == "favorites" ? "workbenchLaunch"
+                    : key == "players" ? "workbenchPlayerCard" : "workbenchSessionActions");
+                page.AutoScrollPosition = new Point(0, 32);
+                int top = header.Top, offset = page.AutoScrollPosition.Y;
+                Check(offset < 0, "页面实际发生滚动 " + key);
+                status.Text = new string('测', 180);
+                Check(header.Top == top && page.AutoScrollPosition.Y == offset, "底栏换行后保持滚动定位 " + key);
+                status.Text = "就绪";
+                Check(last.Bottom == nav && sidebar.AutoScrollPosition.Y == sidebarY, "切页和刷新后侧栏末项没有漂移 " + key);
+            }
+        });
     }
 
     private static void TestWorkbenchFavoriteShare()

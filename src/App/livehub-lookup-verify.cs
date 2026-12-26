@@ -28,7 +28,7 @@ internal static partial class LiveHub
             platform = null; if (!Basic(uri)) return false;
             string host = uri.Host.ToLowerInvariant();
             if (host == "live.bilibili.com" && Regex.IsMatch(uri.AbsolutePath, @"^/(?:(?:blanc|h5)/)?[0-9]{1,24}/?$")) platform = "bili";
-            else if ((host == "huya.com" || host == "www.huya.com") && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "huya";
+            else if ((host == "huya.com" || host == "www.huya.com" || host == "m.huya.com") && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "huya";
             else if ((host == "douyu.com" || host == "www.douyu.com" || host == "m.douyu.com") && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "douyu";
             else if (host == "live.douyin.com" && Regex.IsMatch(uri.AbsolutePath, @"^/[0-9]{1,24}/?$")) platform = "douyin";
             return platform != null;
@@ -73,7 +73,7 @@ internal static partial class LiveHub
                 || uri.Query.Length > 0 || uri.Fragment.Length > 0) return false;
             string path = uri.AbsolutePath.Trim('/');
             return Regex.IsMatch(uri.AbsolutePath, @"^/[A-Za-z][A-Za-z0-9_-]{0,63}/?$")
-                && !Regex.IsMatch(path, @"^(search|video|g|l|u|about|download|index|activity|user|login|register)$", RegexOptions.IgnoreCase);
+                && !IsNonRoomPath("huya", path, false);
         }
         internal static bool PlatformRequest(Uri uri)
         {
@@ -477,8 +477,7 @@ internal static partial class LiveHub
             if (string.IsNullOrEmpty(html) || html.Length > DouyinMaxPageBytes) return null;
             // Account aliases and numeric room pages use the same roomStore payload.
             // Both Flight markers occur on official pages; parse data, never scripts.
-            DouyinRoom room = ParseDouyinRoom(html.Replace("self.__next_f.push([", "self.__pace_f.push([")
-                .Replace("window.__next_f.push([", "self.__pace_f.push(["));
+            DouyinRoom room = ParseDouyinRoom(html);
             if (room != null && LookupData.Digits(room.RoomId) && room.RoomId != "0"
                 && !string.IsNullOrWhiteSpace(room.OwnerSecUid)) return room;
             foreach (string view in PageViews(html))
@@ -502,8 +501,8 @@ internal static partial class LiveHub
         {
             var json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
             var views = new List<string> { WebUtility.HtmlDecode(html ?? "") };
-            foreach (string literal in ExtractPacePayloads((html ?? "").Replace("self.__next_f.push([", "self.__pace_f.push([").Replace("window.__next_f.push([", "self.__pace_f.push([")))
-                try { views.Add(WebUtility.HtmlDecode(json.Deserialize<string>(literal))); } catch (Exception) { continue; }
+            foreach (var chunk in DouyinFlightChunks(html))
+                views.Add(WebUtility.HtmlDecode(chunk.Value));
             foreach (string view in views.ToArray())
                 for (int offset = 0; offset < view.Length && views.Count < 64;)
                 {

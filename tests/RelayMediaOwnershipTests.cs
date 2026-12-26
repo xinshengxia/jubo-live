@@ -92,6 +92,7 @@ internal static partial class HardeningTests
 
     private static void TestRelayMediaOwnership()
     {
+        TestRelayFlvHeaders();
         var progress = RelayPolicy("RelayTrackProgress");
         Check((int)CallPolicy(progress, "Observe", AuditMediaTag(18, 1, 64)) == -1, "元数据不构成媒体推进");
         Check((int)CallPolicy(progress, "Observe", VideoTag(42, 0)) == -1, "初始化包不构成媒体推进");
@@ -123,5 +124,42 @@ internal static partial class HardeningTests
         Check((string)Call("RelayStreamlinkQuality", "best") == "best"
             && ((string)Call("RelayStreamlinkQuality", "high")).StartsWith("1080p")
             && ((string)Call("RelayStreamlinkQuality", "smooth")).EndsWith("worst"), "备用解析保留请求档位");
+    }
+
+    private sealed class RelayShortInput : MemoryStream
+    {
+        internal RelayShortInput(byte[] data) : base(data) { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            return base.Read(buffer, offset, Math.Min(count, 1));
+        }
+    }
+
+    private static void TestRelayFlvHeaders()
+    {
+        byte[] extended = { 70, 76, 86, 1, 5, 0, 0, 0, 12, 1, 2, 3, 0, 0, 0, 0 };
+        byte[] frame = VideoTag(2000, 1);
+        using (var input = new RelayShortInput(Join(extended, MetaTag, frame)))
+        {
+            object[] skip = { input, null };
+            Check((bool)Call("TrySkipFlvPreamble", skip), "FLV 重连识别扩展头并支持每次仅读一个字节");
+            Check(Convert.ToBase64String((byte[])Call("ReadCompleteFlvTag", input, skip[1]))
+                == Convert.ToBase64String(frame), "跳过扩展头后首个视频包完整");
+        }
+        using (var input = new RelayShortInput(Join(extended, frame)))
+        {
+            var header = (byte[])Call("ReadRelayFlvHeader", input);
+            Check(Convert.ToBase64String(header) == Convert.ToBase64String(extended) && input.ReadByte() == 9,
+                "FLV 首连转发完整扩展头，不提前消费视频包");
+        }
+        foreach (int field in new[] { 4, 5, 8, 12 })
+        {
+            byte[] malformed = (byte[])FlvHeader.Clone();
+            malformed[field] = 255;
+            using (var input = new MemoryStream(Join(malformed, frame)))
+                Check(Call("ReadRelayFlvHeader", input) == null, "无效 FLV 标志、偏移或首包长度被拒绝");
+        }
+        using (var input = new MemoryStream(extended, 0, extended.Length - 1))
+            Check(Call("ReadRelayFlvHeader", input) == null, "扩展 FLV 头被截断时不转发残片");
     }
 }
