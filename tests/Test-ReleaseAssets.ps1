@@ -11,6 +11,9 @@ $exePath = Join-Path $staging '看直播.exe'
 Copy-Item -LiteralPath (Join-Path $Source 'app.config') -Destination ($validationExe + '.config')
 Copy-Item -LiteralPath (Join-Path $Source 'THIRD_PARTY_NOTICES.md') -Destination $staging
 Copy-Item -LiteralPath (Join-Path $Source 'licenses') -Destination $staging -Recurse
+foreach ($name in 'emoji-sheet.png','emoji-sheet.txt') {
+    Copy-Item -LiteralPath (Join-Path $Source $name) -Destination $staging
+}
 # mpv 的 OpenAL→WASAPI 音频配置是必需运行资源，发布白名单必须把它带进包。
 Copy-Item -LiteralPath (Join-Path $Source 'assets') -Destination $staging -Recurse
 & (Join-Path $Source 'tools\Copy-WebViewAssets.ps1') -SourceRoot $Source -Destination $staging
@@ -55,6 +58,10 @@ if (-not ($allFiles | Where-Object { (Get-RelPath $staging $_.FullName) -eq 'ass
 Write-Output 'PASS: 默认运行包筛选保留 exe.config 与 OpenAL 音频配置'
 $included = @{}
 foreach ($file in $allFiles) { $included[(Get-RelPath $staging $file.FullName)] = $file.FullName }
+$runtimeAssets = @('emoji-sheet.png','emoji-sheet.txt','assets/playback/bili-native.lua','assets/playback/session-metrics.lua')
+foreach ($name in $runtimeAssets) {
+    if (!$included.ContainsKey($name)) { throw "FAIL: 默认运行包遗漏 $name" }
+}
 $styleSources = (Get-Content -LiteralPath (Join-Path $Source 'licenses/SOURCES.json') -Raw | ConvertFrom-Json).player_styles
 foreach ($style in $styleSources) {
     foreach ($entry in $style.files.psobject.Properties) {
@@ -75,7 +82,7 @@ foreach ($record in (Get-Content -LiteralPath (Join-Path $Source 'licenses/SOURC
 }
 Write-Output 'PASS: 默认运行包包含声明与完整许可原文'
 
-function New-SyntheticArchive([string]$name, [bool]$includeConfig, [bool]$validConfig, [string]$omitNotice = '', [switch]$TamperLicense, [string]$BundleCase = '') {
+function New-SyntheticArchive([string]$name, [bool]$includeConfig, [bool]$validConfig, [string]$omitNotice = '', [switch]$TamperLicense, [string]$BundleCase = '', [string]$TamperAsset = '') {
     $zipPath = Join-Path $Workspace $name
     $config = if ($validConfig) { [IO.File]::ReadAllText($exePath + '.config') } else { '<configuration />' }
     $contents = [ordered]@{ '看直播.exe' = 'synthetic executable' }
@@ -88,6 +95,10 @@ function New-SyntheticArchive([string]$name, [bool]$includeConfig, [bool]$validC
         $relative = 'licenses/' + $file.FullName.Substring((Join-Path $Source 'licenses').Length + 1).Replace('\','/')
         $contents[$relative] = [IO.File]::ReadAllBytes($file.FullName)
     }
+    foreach ($asset in $runtimeAssets) {
+        $contents[$asset] = [IO.File]::ReadAllBytes($included[$asset])
+    }
+    if ($TamperAsset) { $contents[$TamperAsset] = 'modified file with a matching archive manifest' }
     if ($omitNotice) { $contents.Remove($omitNotice) }
     if ($TamperLicense) { $contents['licenses/douyinLive-LICENSE.txt'] = 'tampered notice with internally consistent archive hashes' }
     $components = @()
@@ -111,7 +122,8 @@ function New-SyntheticArchive([string]$name, [bool]$includeConfig, [bool]$validC
         $contents['deps.lock.json'] = @{schema='livehub-deps-lock/1';components=@();bundles=@($bundle)} | ConvertTo-Json -Depth 8
     }
     $records = foreach ($path in $contents.Keys) {
-        $bytes = if ($contents[$path] -is [byte[]]) { $contents[$path] } else { [Text.Encoding]::UTF8.GetBytes($contents[$path]) }
+        $bytes = $contents[$path]
+        if ($bytes -isnot [byte[]]) { $bytes = [Text.Encoding]::UTF8.GetBytes($bytes) }
         @{ path = $path; size = $bytes.Length; sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) }
     }
     $manifest = @{ schema = 'livehub-release-manifest/1'; commit = @{ full = ('a' * 40) }; buildId = '1.0.0+aaaaaaaaaaaa';
@@ -120,7 +132,8 @@ function New-SyntheticArchive([string]$name, [bool]$includeConfig, [bool]$validC
     $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($path in $contents.Keys) {
-            $bytes = if ($contents[$path] -is [byte[]]) { $contents[$path] } else { [Text.Encoding]::UTF8.GetBytes($contents[$path]) }
+            $bytes = $contents[$path]
+            if ($bytes -isnot [byte[]]) { $bytes = [Text.Encoding]::UTF8.GetBytes($bytes) }
             $stream = $archive.CreateEntry($path).Open()
             try { $stream.Write($bytes,0,$bytes.Length) } finally { $stream.Dispose() }
         }
@@ -130,6 +143,25 @@ function New-SyntheticArchive([string]$name, [bool]$includeConfig, [bool]$validC
 }
 $verifier = Join-Path $Source 'tools\Verify-ReleaseArchive.ps1'
 & $verifier -Zip (New-SyntheticArchive 'valid.zip' $true $true)
+foreach ($asset in $runtimeAssets + 'licenses/NotoColorEmoji-LICENSE.txt') {
+    $testZip = New-SyntheticArchive ('missing-' + [IO.Path]::GetFileName($asset) + '.zip') $true $true $asset
+    $rejected = $false
+    try { & $verifier -Zip $testZip } catch {
+        if (!$_.Exception.Message.EndsWith($asset)) { throw }
+        $rejected = $true
+    }
+    if (!$rejected) { throw "FAIL: 接受了缺失 $asset 的压缩包" }
+}
+foreach ($asset in 'emoji-sheet.png','emoji-sheet.txt','licenses/NotoColorEmoji-LICENSE.txt') {
+    $testZip = New-SyntheticArchive ('tampered-' + [IO.Path]::GetFileName($asset) + '.zip') $true $true -TamperAsset $asset
+    $rejected = $false
+    try { & $verifier -Zip $testZip } catch {
+        if ($_.Exception.Message -ne "表情资源或许可摘要不一致：$asset") { throw }
+        $rejected = $true
+    }
+    if (!$rejected) { throw "FAIL: 接受了替换 $asset 并重算文件摘要的压缩包" }
+}
+Write-Output 'PASS: 必需播放资源、表情图集与授权文件的缺失和替换检查'
 foreach ($case in @(@('missing.zip', $false, $true), @('invalid.zip', $true, $false))) {
     $rejected = $false
     try { & $verifier -Zip (New-SyntheticArchive $case[0] $case[1] $case[2]) } catch { $rejected = $true }
