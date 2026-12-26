@@ -14,6 +14,9 @@ internal static partial class HardeningTests
         TestRunner.Add("扫码登录", "斗鱼明确授权跳转、完整SSO与作用域保存", TestDouyuLoginRedirect);
         TestRunner.Add("扫码登录", "慢检测时界面可点击、关闭后不保存、旧账号响应隔离", TestLoginBrowserInteraction);
         TestRunner.Add("扫码登录", "单窗口布局、多倍率、禁止跨平台跳转", TestLoginBrowserLayout);
+        TestRunner.Add("扫码登录", "网页统计变化不丢失验证，成功自动关闭，失败保留窗口", TestLoginAutomaticClose);
+        TestRunner.Add("扫码登录", "各平台登录身份与读取范围变化隔离", TestLoginIdentityScope);
+        TestRunner.Add("扫码登录", "双文件保存失败恢复原登录并可重试", TestLoginPairRollback);
     }
     private static void TestDouyuLoginRedirect()
     {
@@ -118,6 +121,122 @@ internal static partial class HardeningTests
         if (!thread.Join(12000)) throw new Exception("登录窗口交互回归超时");
         if (failure != null) throw failure;
     }
+    private static void TestLoginAutomaticClose()
+    {
+        Exception failure = null;
+        var thread = new Thread(delegate()
+        {
+            try
+            {
+                foreach (bool saveOk in new[] { true, false })
+                using (Form form = (Form)NewLoginWindow())
+                {
+                    int reads = 0, verifies = 0, saves = 0;
+                    object checkedRecords = null, savedRecords = null;
+                    LookupDelegate(form, "ReadCookies", delegate {
+                        reads++;
+                        return CookieTask(NewRecordList(
+                            NewRecord("dy_auth", "fixture-A", ".douyu.com", "/", true, true, 0),
+                            NewRecord("analytics", "page-" + reads, ".douyu.com", "/", true, false, 0)));
+                    });
+                    LookupDelegate(form, "Verify", delegate(object[] args) {
+                        verifies++; checkedRecords = args[1]; return ValidLoginResult();
+                    });
+                    LookupDelegate(form, "Persist", delegate(object[] args) {
+                        saves++; savedRecords = args[1]; return saveOk;
+                    });
+                    form.StartPosition = FormStartPosition.Manual; form.Left = -20000; form.ShowInTaskbar = false; form.Show();
+                    Task poll = (Task)LookupCall(form, "Poll", false);
+                    LookupPumpUntil(delegate { return poll.IsCompleted; }, 2000);
+                    Check(poll.IsCompleted && !poll.IsFaulted && reads == 2 && verifies == 1 && saves == 1, "无需点击，自动读取、核验和保存各一次");
+                    Check(ReferenceEquals(checkedRecords, savedRecords), "保存刚刚验证过的快照，网页新写入的值不混入");
+                    Check((bool)LookupGet(form, "Saved") == saveOk && form.IsDisposed == saveOk, "保存成功才返回，失败保留当前窗口");
+                    if (!saveOk)
+                    {
+                        Task tick = (Task)LookupCall(form, "Poll", false);
+                        LookupPumpUntil(delegate { return tick.IsCompleted; }, 500);
+                        Check(verifies == 1 && saves == 1, "网页统计连续变化不会重复请求或写入");
+                    }
+                }
+                using (Form form = (Form)NewLoginWindow())
+                {
+                    object records = NewRecordList(NewRecord("dy_auth", "fixture-A", ".douyu.com", "/", true, true, 0));
+                    LookupDelegate(form, "ReadCookies", delegate { return CookieTask(records); });
+                    LookupDelegate(form, "Verify", delegate {
+                        var reply = ValidLoginResult(); LookupSet(reply, "State", "unknown"); return reply;
+                    });
+                    int saves = 0;
+                    LookupDelegate(form, "Persist", delegate { saves++; return true; });
+                    form.StartPosition = FormStartPosition.Manual; form.Left = -20000; form.ShowInTaskbar = false; form.Show();
+                    Task poll = (Task)LookupCall(form, "Poll", false);
+                    LookupPumpUntil(delegate { return poll.IsCompleted; }, 1000);
+                    Check(saves == 0 && !form.IsDisposed && ((Button)LookupGet(form, "SavePending")).Enabled, "未核实的账号不会自动保存");
+                    records = NewRecordList(NewRecord("auxiliary", "page", ".douyu.com", "/", true, false, 0));
+                    Task signedOut = (Task)LookupCall(form, "Poll", false);
+                    LookupPumpUntil(delegate { return signedOut.IsCompleted; }, 1000);
+                    Check(!((Button)LookupGet(form, "SavePending")).Enabled && saves == 0, "退出后清除待确认凭据和按钮状态");
+                }
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA); thread.Start();
+        if (!thread.Join(12000)) throw new Exception("自动关闭回归超时");
+        if (failure != null) throw failure;
+    }
+
+    private static void TestLoginIdentityScope()
+    {
+        Type capture = DanmakuType("LoginCapture");
+        foreach (var platform in new[] { "douyin", "huya", "douyu" })
+        {
+            string name = platform == "douyin" ? "sessionid_ss" : platform == "huya" ? "udb_biztoken" : "acf_auth";
+            string domain = "." + platform + ".com";
+            Func<string, string, string> stamp = delegate(string value, string path)
+            {
+                return (string)ReviewCall(capture, "SessionStamp", platform, NewRecordList(NewRecord(name, value, domain, path, true, true, 0)));
+            };
+            string first = stamp("fixture-A", "/");
+            Check(!string.IsNullOrEmpty(first) && first != stamp("fixture-B", "/"), "切换登录身份废弃旧核验 " + platform);
+            Check(first != stamp("fixture-A", "/restricted"), "作用域改变不能复用验证 " + platform);
+            Check(stamp("", "/") == null, "空会话不能触发登录 " + platform);
+        }
+        Type health = DanmakuType("LoginHealth");
+        object result = ReviewCall(health, "Evaluate", "douyin", 200, "{\"status_code\":0,\"data\":{\"user\":{\"uid_str\":\"123\"}}}");
+        Check(LoginState(result) == "valid", "抖音嵌套用户字段的有效响应可自动完成");
+        result = ReviewCall(health, "Evaluate", "douyin", 200, "{\"status_code\":0,\"data\":{\"user\":{\"uid_str\":\"0\"}}}");
+        Check(LoginState(result) != "valid", "缺少有效用户标识不能通过");
+    }
+
+    private static void TestLoginPairRollback()
+    {
+        WithTestDouyinRuntime(delegate(string directory)
+        {
+            Type store = DanmakuType("PlatformCredentialStorage");
+            string path = Path.Combine(directory, "fixture.txt");
+            File.WriteAllText(path, "before"); File.WriteAllText(path + ".json", "scope");
+            bool failed = false;
+            Action write = delegate {
+                File.WriteAllText(path, "new");
+                File.WriteAllText(path + ".json", "partial");
+                throw new IOException("simulated partial write");
+            };
+            try { ReviewCall(store, "UpdateLoginPair", path, write); }
+            catch (Exception ex) { failed = ex.GetBaseException() is IOException; }
+            Check(failed && File.ReadAllText(path) == "before" && File.ReadAllText(path + ".json") == "scope", "两个旧文件均已还原");
+            File.Delete(path); File.Delete(path + ".json");
+            try { ReviewCall(store, "UpdateLoginPair", path, write); } catch (Exception) { }
+            Check(!File.Exists(path) && !File.Exists(path + ".json"), "首次写入失败不留下半套记录");
+            File.WriteAllText(Path.Combine(directory, ".jubo-live-credential-protection"), "DPAPI CurrentUser v1\n");
+            object platform = ReviewCall(DanmakuType("PlatformLogin"), "Get", "douyin");
+            string actual = (string)ReviewCall(DanmakuType("DouyinGuard"), "CookiesPath");
+            File.WriteAllText(actual, "JUBO-LOGIN-DPAPI-1\nAQIDBA=="); File.WriteAllText(actual + ".json", "JUBO-LOGIN-DPAPI-1\nAQIDBA==");
+            object records = NewRecordList(NewRecord("sessionid", "fixture-session", ".douyin.com", "/", true, true, 0));
+            Check((bool)ReviewCall(DanmakuType("LoginCapture"), "Save", platform, records, ValidLoginResult()), "重新登录能替换无法解密的旧记录");
+            Check(File.ReadAllText(actual).StartsWith("JUBO-LOGIN-DPAPI-1\n") && File.ReadAllText(actual + ".json").StartsWith("JUBO-LOGIN-DPAPI-1\n"), "保持加密保存");
+            Check(LoginState(ReviewCall(DanmakuType("LoginHealth"), "Get", "douyin")) == "valid", "已加密的登录可读回并验证");
+        });
+    }
+
     private static void TestLoginBrowserLayout()
     {
         Type type = DanmakuType("PlatformLoginBrowser");

@@ -132,16 +132,25 @@ internal static class PlatformLogin
         try
         {
             Directory.CreateDirectory(LiveHub.RuntimeDir);
+            List<CookieRecord> records = null;
             if (!string.IsNullOrEmpty(cdpJson))
             {
-                List<CookieRecord> records = CredentialCookies.FilterByPlatform(CredentialCookies.ParseCdp(cdpJson), platform.Id);
+                records = CredentialCookies.FilterByPlatform(CredentialCookies.ParseCdp(cdpJson), platform.Id);
                 if (records.Count == 0) throw new InvalidDataException("没有本平台可用 cookie");
                 content = CredentialCookies.RawHeader(records);
             }
-            string aclNote;
-            LastAcl = PlatformCredentialStorage.WriteText(path, content, out aclNote);
-            LastAclNote = aclNote;
-            if (!SaveStructured(platform, path, cdpJson)) throw new IOException("结构化 cookie 未能保存");
+            Action persist = delegate
+            {
+                string aclNote;
+                LastAcl = PlatformCredentialStorage.WriteText(path, content, out aclNote);
+                LastAclNote = aclNote;
+                if (!SaveStructured(platform, path, cdpJson)) throw new IOException("结构化 cookie 未能保存");
+                if (PlatformCredentialStorage.ReadText(path) != content || (records != null &&
+                    LoginCapture.Fingerprint(records) != LoginCapture.Fingerprint(CredentialCookies.Load(path))))
+                    throw new IOException("登录信息保存后回读失败。");
+            };
+            if (records == null) persist();
+            else PlatformCredentialStorage.UpdateLoginPair(path, persist);
             PlatformHealth.Record(platform.Id, "login", "saved-unverified");
             Cache[platform.Id] = content;
             CachePaths[platform.Id] = path;
@@ -154,8 +163,7 @@ internal static class PlatformLogin
             LastAcl = LiveHub.AclOutcome.Failed;
             LastAclNote = ex.Message;
             PlatformHealth.Record(platform.Id, "login", "save-failed");
-            Cache[platform.Id] = "";       // 没写成就别留在内存里冒充有效
-            CachePaths[platform.Id] = path;
+            Invalidate(platform.Id); // A failed replacement may have restored a usable login.
             DanmakuHost.Log(platform.Name + "：cookie 保存失败 " + ex.Message);
             return false;
         }

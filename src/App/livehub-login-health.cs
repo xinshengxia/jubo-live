@@ -53,7 +53,7 @@ internal static class LoginHealth
         if (new FileInfo(path).Length > 2 * 1024 * 1024) throw new InvalidDataException();
         return File.ReadAllText(path, Encoding.UTF8);
     }
-    private static bool LoginKey(string platform, string name)
+    internal static bool LoginKey(string platform, string name)
     {
         return platform == "bili" ? name == "SESSDATA"
             : platform == "douyu" ? name == "dy_auth" || name == "acf_auth" || name == "acf_stk"
@@ -94,11 +94,13 @@ internal static class LoginHealth
             evidence.Records = CredentialCookies.FilterByPlatform(evidence.Records, platform);
             evidence.State = "saved"; evidence.Reason = "已保存登录凭据，尚待平台确认；本地未到期不等于服务器仍认可。";
         }
-        catch (CryptographicException)
+        catch (CryptographicException error)
         {
             evidence.CannotDecrypt = true;
             evidence.State = "unreadable";
-            evidence.Reason = "当前 Windows 用户无法解密已保存的登录信息。请在「账号与登录」重新登录该平台。";
+            evidence.Reason = error.HResult == unchecked((int)0x8009000B)
+                ? "当前 Windows 用户无法使用旧登录所需的密钥。重装系统或更换用户后可能遇到这种情况，请在本机重新登录。"
+                : "当前 Windows 用户无法解密已保存的登录信息。请在「账号与登录」重新登录该平台。";
         }
         catch (Exception)
         {
@@ -270,7 +272,8 @@ internal static class LoginHealth
         else if (platform == "douyin")
         {
             var user = LiveHub.LookupData.Obj(root, "user");
-            valid = Code(root, "status_code", 0) && Identity(user, "uid");
+            if (user == null && data != null) user = LiveHub.LookupData.Obj(data, "user");
+            valid = Code(root, "status_code", 0) && (Identity(user, "uid") || Identity(user, "uid_str"));
             object message;
             invalid = Code(root, "status_code", 8) && root.TryGetValue("status_msg", out message)
                 && (Convert.ToString(message) == "用户未登录" || Convert.ToString(message) == "用户未登陆");

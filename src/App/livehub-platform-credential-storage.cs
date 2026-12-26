@@ -117,6 +117,50 @@ internal static class PlatformCredentialStorage
         note = resultNote; return result;
     }
 
+    // A login consists of the legacy header and a scoped sidecar. Serialize
+    // both writes with migrations, read them back before confirming success,
+    // and put the previous bytes back if the second write or verification fails.
+    internal static void UpdateLoginPair(string path, Action writeAndVerify)
+    {
+        WithLock(delegate
+        {
+            string[] paths = { path, CredentialCookies.SidecarPath(path) };
+            byte[][] old = new byte[paths.Length][];
+            try
+            {
+                for (int i = 0; i < paths.Length; i++)
+                {
+                    LocalData.RequireOrdinaryPath(paths[i]);
+                    if (Directory.Exists(paths[i])) throw new IOException("登录凭据路径已被目录占用。");
+                    if (File.Exists(paths[i])) old[i] = ReadFile(paths[i]);
+                }
+                try { writeAndVerify(); }
+                catch
+                {
+                    Exception rollback = null;
+                    for (int i = paths.Length - 1; i >= 0; i--)
+                    {
+                        try
+                        {
+                            LocalData.RequireOrdinaryPath(paths[i]);
+                            if (old[i] == null) { if (File.Exists(paths[i])) File.Delete(paths[i]); }
+                            else
+                            {
+                                byte[] now = File.Exists(paths[i]) ? ReadFile(paths[i]) : null;
+                                try { if (now == null || !old[i].SequenceEqual(now)) Replace(paths[i], old[i]); }
+                                finally { if (now != null) Array.Clear(now, 0, now.Length); }
+                            }
+                        }
+                        catch (Exception ex) { rollback = ex; }
+                    }
+                    if (rollback != null) throw new IOException("登录写入未完成，恢复旧记录失败。", rollback);
+                    throw;
+                }
+            }
+            finally { foreach (byte[] item in old) if (item != null) Array.Clear(item, 0, item.Length); }
+        });
+    }
+
     internal static string SetMode(string mode, IEnumerable<string> basePaths)
     {
         if (mode != "encrypt" && mode != "restore" && mode != "verify") throw new ArgumentException("存储模式无效");

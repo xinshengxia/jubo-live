@@ -147,11 +147,6 @@ internal static class LocalData
             PlatformCredentialStorage.WithLock(delegate {
                 DeleteFile(cookie, failures);
                 DeleteFile(cookie + ".json", failures);
-                if (platform == "douyin")
-                {
-                    DeleteFile(LiveHub.DouyinCompanionFile(), failures);
-                    DeleteFile(LiveHub.DouyinCompanionFile() + ".off", failures);
-                }
             });
             if (platform != "bili")
             {

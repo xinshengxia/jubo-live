@@ -49,7 +49,7 @@ internal static partial class LiveHub
         {
             psi.RedirectStandardInput = true;
             psi.CreateNoWindow = true;
-            psi.EnvironmentVariables["JUBO_DOUYIN_FIRST"] = target.DouyinViaCompanion ? "companion" : "native";
+            psi.EnvironmentVariables["JUBO_DOUYIN_FIRST"] = "native";
         }
         psi.WorkingDirectory = Path.GetDirectoryName(exe);
         Process relay = Process.Start(psi);
@@ -159,12 +159,12 @@ internal static partial class LiveHub
         long sequence = 0;
         while (!player.HasExited)
         {
-            RoomStateKind state;
-            if (platform == "douyin" && ConfiguredDouyinCompanion() != null)
-            {
-                state = DouyinStateFromRelay(ReadRelayDiagText(target), DateTime.UtcNow);
-                PlatformHealth.RecordRoomState(platform, room, state);
-            }
+            // A fresh relay heartbeat proves playback. When it goes stale,
+            // let the normal platform check distinguish offline from a stall.
+            RoomStateKind state = platform == "douyin"
+                ? DouyinStateFromRelay(ReadRelayDiagText(target), DateTime.UtcNow)
+                : RoomStateKind.Unknown;
+            if (state == RoomStateKind.Live) PlatformHealth.RecordRoomState(platform, room, state);
             else state = RoomState(platform, room);
             if (player.HasExited) break;
             string marker = RoomStateFileText(platform, state).Split('|')[0];
@@ -234,14 +234,6 @@ internal static partial class LiveHub
         if (target.DanmakuMode == "off") return;
         try
         {
-            if (target.DouyinViaCompanion && target.Platform == "douyin")
-            {
-                DanmakuConfig config = DanmakuConfig.Load(DanmakuHost.ConfigPath());
-                if (!ShouldShowDouyinCompanionOverlay(target.DanmakuMode, config)) return;
-                if (!StartDouyinCompanionOverlay(target, player))
-                    PlatformHealth.RecordForRoom("douyin", "danmaku", "stopped", target.Room);
-                return;
-            }
             if (target.DanmakuMode != "on")
             {
                 DanmakuConfig config = DanmakuConfig.Load(DanmakuHost.ConfigPath());
@@ -492,11 +484,11 @@ internal static partial class LiveHub
         bool startupOffline;
         var startup = Stopwatch.StartNew();
         string initial = Environment.GetEnvironmentVariable("JUBO_DOUYIN_FIRST");
-        if (platform == "douyin" && RelaySessionId != null && (initial == "native" || initial == "companion"))
+        if (platform == "douyin" && RelaySessionId != null && initial == "native")
         {
             Environment.SetEnvironmentVariable("JUBO_DOUYIN_FIRST", null);
             using (var input = Console.OpenStandardInput())
-                AcceptDouyinFirstAddress(input, room, initial == "companion");
+                AcceptDouyinFirstAddress(input, room);
         }
         string upstream = ResolveRelayUrl(platform, room, false, out startupOffline);
         RelayLog("resolve_ms=" + startup.ElapsedMilliseconds);

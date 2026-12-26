@@ -47,7 +47,6 @@ internal static partial class LiveHub
         public Process PendingRelay;
         public bool MonitorRoom = true;
         public bool RelayBiliFlv;
-        internal bool DouyinViaCompanion;
         // Only during launch. Never serialize a signed media address.
         [NonSerialized] internal string DouyinFirstAddress;
         public bool Relayed, Economical, PotResume;

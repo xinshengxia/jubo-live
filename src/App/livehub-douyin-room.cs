@@ -43,7 +43,7 @@ internal static partial class LiveHub
     //   ③ 同一房间 4 秒内的结果短时复用 + 单飞，合并「开播标记 / 头条 / 头像 / 预览」的重复请求；
     //   ④ TUN 假 IP（198.18.0.0/15）不再连 IP 字面量 —— 没有 SNI，TLS 会被对端掐断；
     //      真 IP 环境仍保留「IPv4 字面量优先」那条老路（绕开 IPv6「验证码中间页」）。
-    internal enum DouyinFailureKind { None, Network, Timeout, Http, Parse, Shell, Captcha, RateLimited, CredentialUnavailable }
+    internal enum DouyinFailureKind { None, Network, Timeout, Http, Parse, Shell, Captcha, RateLimited }
 
     internal sealed class DouyinFetchResult
     {
@@ -60,7 +60,6 @@ internal static partial class LiveHub
         {
             get
             {
-                if (Failure == DouyinFailureKind.CredentialUnavailable) return "本机登录信息不可读，房态暂不可用。打开直播时可由 Rust 版解析。";
                 if (Failure == DouyinFailureKind.Captcha) return "抖音要求网页验证（可点播放触发验证）";
                 if (Failure == DouyinFailureKind.Shell || Failure == DouyinFailureKind.RateLimited)
                     return "抖音临时限流，稍后自动重试";
@@ -255,10 +254,6 @@ internal static partial class LiveHub
         if (string.IsNullOrEmpty(room)) return new DouyinFetchResult(null, DouyinFailureKind.Parse);
         DouyinRoom cached = allowCache ? ReadDouyinCache(room) : null;
         if (cached != null) return new DouyinFetchResult(cached, DouyinFailureKind.None);
-        // Account-assisted playback is an explicit action. Badge/title refreshes
-        // must not start a resolver, retry a broken login or overwrite playback health.
-        if (allowCache && ConfiguredDouyinCompanion() != null)
-            return new DouyinFetchResult(null, DouyinFailureKind.CredentialUnavailable);
         DouyinRoomGate gate;
         lock (DouyinGate)
         {
@@ -520,9 +515,6 @@ internal static partial class LiveHub
     private static string ResolveDouyinUrl(string room, out bool offline)
     {
         offline = false;
-        string ignoredTitle;
-        string companion = ResolveDouyinWithCompanion(room, RelayQuality, out ignoredTitle);
-        if (companion != null) return companion;
         DouyinRoom info = FetchDouyinRoomResult(room, false, "playback", CurrentPlaybackCancellation).Room;
         if (info == null) return null;                       // 页面没抓到：临时故障
         if (info.Status == 4) { offline = true; return null; }   // 只有已知状态 4 才明确下播
@@ -546,19 +538,6 @@ internal static partial class LiveHub
     private static string PrepareDouyinWithMediaTitle(Target target, out string title, out string roomTitle)
     {
         target.DouyinFirstAddress = null;
-        target.DouyinViaCompanion = false;
-        string media = ResolveDouyinWithCompanion(target.Room, target.Quality, out title);
-        if (media != null)
-        {
-            if (string.IsNullOrWhiteSpace(title)) title = "抖音直播 " + target.Room;
-            roomTitle = CreatePlaybackTitleInfo(title, null).RoomTitle;
-            target.DouyinFirstAddress = media;
-            target.DouyinViaCompanion = true;
-            CacheDouyinRoom(target.Room, new DouyinRoom { Status = 2, Title = title });
-            PlatformHealth.RecordForRoom("douyin", "playback", "ready", target.Room);
-            QueueBitrateHint(target, media);
-            return media;
-        }
         var result = FetchDouyinRoomResult(target.Room, false, "playback", CurrentPlaybackCancellation);
         if (result.Failure == DouyinFailureKind.Captcha)
         {

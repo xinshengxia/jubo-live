@@ -34,11 +34,28 @@ internal static class LoginCapture
     {
         if (PlatformLogin.Get(platform) == null) return false;
         foreach (CookieRecord record in CredentialCookies.FilterByPlatform(records, platform))
-            if (record.Value.Length > 0 && (record.Name == PlatformLogin.Get(platform).Marker
-                || platform == "douyin" && record.Name == "sessionid_ss"
-                || platform == "douyu" && (record.Name == "acf_auth" || record.Name == "acf_stk"))) return true;
+            if (!string.IsNullOrWhiteSpace(record.Value) && LoginHealth.LoginKey(platform, record.Name)) return true;
         return false;
     }
+
+    // Only session identity and scope decide whether the same account is still
+    // open. Sites update analytics cookies and slide expiry while we verify.
+    // Always persist the exact verified input, never merge in unverified values.
+    internal static string SessionStamp(string platform, List<CookieRecord> records)
+    {
+        var identity = new List<CookieRecord>();
+        foreach (CookieRecord c in CredentialCookies.FilterByPlatform(records, platform))
+        {
+            string name = c.Name;
+            if (!LoginHealth.LoginKey(platform, name) &&
+                !(platform == "douyin" && (name == "sid_tt" || name == "sid_guard" || name == "uid_tt" || name == "uid_tt_ss")) &&
+                !(platform == "douyu" && (name == "LTP0" || name == "acf_uid"))) continue;
+            identity.Add(new CookieRecord { Name = name, Value = c.Value, Domain = c.Domain, Path = c.Path,
+                Secure = c.Secure, HttpOnly = c.HttpOnly, SameSite = c.SameSite });
+        }
+        return HasMarker(platform, identity) ? Fingerprint(identity) : null;
+    }
+
     internal static bool Save(LoginPlatform platform, List<CookieRecord> records, LoginHealth.Result verified)
     {
         records = CredentialCookies.FilterByPlatform(records, platform.Id);
@@ -80,18 +97,19 @@ internal static class PlatformLoginBrowser
         private readonly WebView2 browser = new WebView2 { Dock = DockStyle.Fill, Name = "loginWebPage" };
         internal readonly Label Status = new ModernLabel { Name = "loginBrowserStatus", Dock = DockStyle.Fill, AutoSize = true };
         internal readonly Button Retry = new ModernButton { Name = "loginBrowserRetry", Text = "重新检测", AutoSize = true, Enabled = false };
-        internal readonly Button SavePending = new ModernButton { Name = "loginBrowserSavePending", Text = "保存后返回（待验证）", AutoSize = true, Enabled = false };
-        internal readonly Button CloseButton = new ModernButton { Name = "loginBrowserClose", Text = "关闭", AutoSize = true };
+        internal readonly Button SavePending = new ModernButton { Name = "loginBrowserSavePending", Text = "保存后返回（待验证）", AutoSize = true, Visible = false, Enabled = false };
+        internal readonly Button CloseButton = new ModernButton { Name = "loginBrowserClose", Text = "取消登录", AutoSize = true };
         internal Func<Task<List<CookieRecord>>> ReadCookies;
         internal Func<string, List<CookieRecord>, LoginHealth.Result> Verify = LoginHealth.CheckRecords;
         internal Func<LoginPlatform, List<CookieRecord>, LoginHealth.Result, bool> Persist = LoginCapture.Save;
         internal bool Saved;
-        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 2000 };
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 550 };
         private List<CookieRecord> pending;
         private string lastAttempt;
         private string sourceMarker;
         private DateTime nextAttempt;
         private bool reading, closing, disposed;
+        private int attempts;
 
         internal BrowserWindow(LoginPlatform loginPlatform, bool initialize)
         {
@@ -103,7 +121,7 @@ internal static class PlatformLoginBrowser
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(8) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize)); layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Status.Text = "在下方官网扫码或完成登录。程序会自动检测并保存，不需要点击“我已完成”。";
+            Status.Text = "在官网完成登录即可。验证并保存成功后，此窗口会自动关闭。";
             Status.MaximumSize = new Size(960, 0); Status.Padding = new Padding(4, 8, 4, 8);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
             actions.Controls.AddRange(new Control[] { Retry, SavePending, CloseButton });
@@ -161,7 +179,7 @@ internal static class PlatformLoginBrowser
                 }
                 Retry.Enabled = true;
                 core.Navigate(platform.Id == "douyu" ? "https://www.douyu.com/" : platform.LoginUrl);
-                timer.Start(); await Poll(true);
+                timer.Start(); await Poll(false);
             }
             catch (Exception)
             {
@@ -180,6 +198,21 @@ internal static class PlatformLoginBrowser
                     ExpiresUtc = item.IsSession ? 0 : (long)(item.Expires.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds });
             return CredentialCookies.FilterByPlatform(records, platform.Id);
         }
+        private void ClearPending()
+        {
+            pending = null;
+            if (!closing) SavePending.Visible = SavePending.Enabled = false;
+        }
+
+        private void Complete()
+        {
+            Saved = true;
+            timer.Stop();
+            ClearPending();
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+
         internal async Task Poll(bool force)
         {
             if (reading || closing || Saved) return;
@@ -188,43 +221,88 @@ internal static class PlatformLoginBrowser
             {
                 var records = CredentialCookies.FilterByPlatform(await ReadCookies(), platform.Id);
                 if (closing) return;
-                if (records.Count == 0) { Status.Text = "请在下方官网完成登录，程序会自动检测。"; return; }
-                if (!LoginCapture.HasMarker(platform.Id, records)) { Status.Text = "等待网页登录，检测到登录凭据后会自动继续。"; return; }
-                string fingerprint = LoginCapture.Fingerprint(records);
-                if (!force && fingerprint == lastAttempt && DateTime.UtcNow < nextAttempt) return;
-                lastAttempt = fingerprint; nextAttempt = DateTime.UtcNow.AddSeconds(8);
-                Status.Text = "正在检查网页登录态…可以继续操作网页或关闭窗口。";
+                string stamp = LoginCapture.SessionStamp(platform.Id, records);
+                if (stamp != lastAttempt)
+                {
+                    ClearPending();
+                    lastAttempt = stamp;
+                    attempts = 0;
+                    nextAttempt = DateTime.MinValue;
+                }
+                if (stamp == null)
+                {
+                    Status.Text = "在官网完成登录后，程序会自动验证、保存并关闭窗口。";
+                    return;
+                }
+                // Poll the local WebView frequently. Only a new session, a
+                // bounded retry or an explicit click should hit the server.
+                if (!force && DateTime.UtcNow < nextAttempt) return;
+                ClearPending();
+                Retry.Enabled = false;
+                attempts++;
+                Status.Text = "已检测到登录，正在验证。保存成功后会自动关闭…";
                 LoginHealth.Result result = await Task.Run(delegate { return Verify(platform.Id, records); });
                 if (closing) return;
                 var current = CredentialCookies.FilterByPlatform(await ReadCookies(), platform.Id);
                 if (closing) return;
-                if (LoginCapture.Fingerprint(current) != fingerprint) { lastAttempt = null; return; }
-                if (result.State == "valid")
+                if (LoginCapture.SessionStamp(platform.Id, current) != stamp || !LoginCapture.HasMarker(platform.Id, records))
                 {
-                    if (SaveCurrent(current, result)) { Saved = true; timer.Stop(); Status.Text = "登录已确认并保存。"; DialogResult = DialogResult.OK; Close(); }
-                    else Status.Text = "登录已确认，但凭据保存失败；请检查目录权限后重试。";
+                    lastAttempt = null;
+                    Status.Text = "登录账号发生变化，正在重新检测…";
                     return;
                 }
-                pending = LoginCapture.HasMarker(platform.Id, current) && result.State != "invalid" ? current : null;
-                SavePending.Enabled = pending != null;
-                Status.Text = result.State == "invalid" ? "平台尚未确认登录。请在下方完成登录，程序会自动继续检测。"
-                    : LoginHealth.Title(result) + "。" + result.Reason + (pending != null ? " 也可保存后返回，状态会保留为待验证。" : "");
+                nextAttempt = DateTime.UtcNow.AddSeconds(attempts == 1 && (result.State == "invalid" || result.State == "unknown") ? 2 : 8);
+                if (result.State == "valid")
+                {
+                    if (SaveCurrent(records, result)) Complete();
+                    else Status.Text = "已确认登录，但保存或回读失败。请检查目录权限后重试。";
+                    return;
+                }
+                pending = result.State == "invalid" ? null : current;
+                SavePending.Visible = SavePending.Enabled = pending != null;
+                Status.Text = result.State == "invalid" ? "请继续在官网完成登录，程序会自动检测。"
+                    : LoginHealth.Title(result) + "。" + result.Reason + " 程序会自动重试。";
             }
-            catch (Exception) { if (!closing) Status.Text = "暂未取得完整登录信息，请继续完成网页登录或重新检测。"; }
-            finally { reading = false; }
+            catch (Exception)
+            {
+                if (!closing)
+                {
+                    ClearPending();
+                    nextAttempt = DateTime.UtcNow.AddSeconds(3);
+                    Status.Text = "暂未取得完整登录信息，程序会自动重试。";
+                }
+            }
+            finally
+            {
+                reading = false;
+                if (!closing && !Saved) Retry.Enabled = true;
+            }
         }
+
         private async Task SaveUnverified()
         {
+            if (reading || closing || Saved || pending == null) return;
+            reading = true;
+            SavePending.Enabled = false;
             try
             {
-                if (closing || pending == null) return;
                 var current = CredentialCookies.FilterByPlatform(await ReadCookies(), platform.Id);
                 if (closing) return;
-                if (LoginCapture.Fingerprint(current) != LoginCapture.Fingerprint(pending)) { pending = null; SavePending.Enabled = false; await Poll(true); return; }
-                if (SaveCurrent(current, null)) { Saved = true; DialogResult = DialogResult.OK; Close(); }
+                if (!LoginCapture.HasMarker(platform.Id, current) || LoginCapture.Fingerprint(current) != LoginCapture.Fingerprint(pending))
+                {
+                    ClearPending(); lastAttempt = null; nextAttempt = DateTime.MinValue;
+                    Status.Text = "登录信息有变化，正在重新验证…";
+                    return;
+                }
+                if (SaveCurrent(current, null)) Complete();
                 else Status.Text = "登录信息未能保存，请检查目录权限后重试。";
             }
             catch (Exception) { if (!closing) Status.Text = "本次登录信息暂不能保存，请重新检测后重试。"; }
+            finally
+            {
+                reading = false;
+                if (!closing && !Saved) SavePending.Enabled = pending != null;
+            }
         }
         private bool SaveCurrent(List<CookieRecord> records, LoginHealth.Result result)
         {

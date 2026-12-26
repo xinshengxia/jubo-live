@@ -29,12 +29,12 @@ internal static partial class LiveHub
     // 流程照 B站 官方 H5 扫码接口：预热拿 buvid → generate 取二维码 → 轮询 poll，
     // 登录成功后 Cookie 有两个来源：响应头的 Set-Cookie（CookieContainer 收着）和 poll 返回的
     // data.url 里的 query（B站经常走这条），两个都取，最后写成 yt-dlp 能读的 Netscape 格式。
-    private static void StartBiliQrLogin(IWin32Window owner)
+    private static bool StartBiliQrLogin(IWin32Window owner)
     {
         if (!File.Exists(QrLibrary))
         {
             MessageBox.Show("缺少二维码组件（zxing.dll）：\n" + QrLibrary, "B站扫码登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            return false;
         }
         var jar = new CookieContainer();
         string qrKey;
@@ -42,7 +42,7 @@ internal static partial class LiveHub
         if (!RequestQrCode(jar, out qrKey, out qrUrl))
         {
             MessageBox.Show("申请二维码失败，检查网络后重试。", "B站扫码登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            return false;
         }
 
         Form dialog = new DpiForm();
@@ -78,12 +78,16 @@ internal static partial class LiveHub
 
         bool saved = false;
         System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        timer.Interval = 2000;
-        timer.Tick += delegate
+        timer.Interval = 1500;
+        bool finished = false;
+        timer.Tick += async delegate
         {
-            string message;
-            string redirect;
-            int code = PollQrCode(jar, qrKey, out message, out redirect);
+            timer.Stop();
+            if (finished) return;
+            string message = null;
+            string redirect = null;
+            int code = await System.Threading.Tasks.Task.Run(delegate { return PollQrCode(jar, qrKey, out message, out redirect); });
+            if (finished || dialog.IsDisposed) return;
             if (code == 0)
             {
                 timer.Stop();
@@ -95,16 +99,21 @@ internal static partial class LiveHub
                     ? "登录成功，Cookie 已保存到 " + file
                         + (CookieAcl == AclOutcome.Applied ? "" : "\r\n⚠ " + DescribeAcl(CookieAcl, CookieAclNote))
                     : "登录成功但保存 Cookie 失败";
-                if (saved) { System.Windows.Forms.Timer later = new System.Windows.Forms.Timer(); later.Interval = 1500; later.Tick += delegate { later.Stop(); dialog.Close(); }; later.Start(); }
+                if (saved && CookieAcl == AclOutcome.Applied) dialog.Close();
+                return;
             }
             else if (code == 86038)
             {
                 // 二维码过期：自动换一张
-                string key, url;
-                if (RequestQrCode(jar, out key, out url))
+                string key = null, url = null;
+                bool refreshed = await System.Threading.Tasks.Task.Run(delegate { return RequestQrCode(jar, out key, out url); });
+                if (finished || dialog.IsDisposed) return;
+                if (refreshed)
                 {
                     qrKey = key;
+                    Image previous = picture.Image;
                     picture.Image = RenderQr(url);
+                    if (previous != null) previous.Dispose();
                     tip.Text = "二维码已刷新，请重新扫码";
                 }
                 else tip.Text = "二维码已过期，且刷新失败，请关闭重试";
@@ -112,15 +121,17 @@ internal static partial class LiveHub
             else if (code == 86090) tip.Text = "已扫码，请在手机上点确认";
             else if (code == 86101) tip.Text = "等待扫码…（用手机 B站 App 扫上面的二维码）";
             else tip.Text = message == null || message.Length == 0 ? "等待扫码…" : message;
+            if (!finished) timer.Start();
         };
         dialog.Shown += delegate { timer.Start(); };
-        dialog.FormClosed += delegate { timer.Stop(); };
+        dialog.FormClosed += delegate { finished = true; timer.Dispose(); if (picture.Image != null) picture.Image.Dispose(); };
         // 同启动器：DPI 缩放的唯一入口，必须在所有控件建完之后
         DpiLayout.ScaleTree(dialog);
-        dialog.ShowDialog(owner);
+        using (dialog) dialog.ShowDialog(owner);
+        return saved;
     }
 
-    internal static void ShowBiliLogin(IWin32Window owner) { StartBiliQrLogin(owner); }
+    internal static bool ShowBiliLogin(IWin32Window owner) { return StartBiliQrLogin(owner); }
 
     private static bool RequestQrCode(CookieContainer jar, out string qrKey, out string qrUrl)
     {

@@ -260,10 +260,9 @@ internal static class DouyinGuard
             browser = Process.Start(start);
             if (browser == null) throw new Exception("Edge 没能启动");
 
-            // 提示窗口：不挡着 Edge，用户过完验证点「我已完成」或等程序自动识别
-            prompt = BuildPromptForm(room, browser);
+            // Keep the official browser available while the user confirms the challenge.
+            prompt = BuildPromptForm(room);
             prompt.Show(owner);
-            prompt.Activate();
 
             DateTime deadline = DateTime.UtcNow.AddMinutes(10);   // 扫码登录要翻手机，给足时间
             string cookies = null;
@@ -272,13 +271,14 @@ internal static class DouyinGuard
             {
                 Application.DoEvents();
                 Thread.Sleep(700);
-                if (prompt.IsDisposed) break;                       // 用户关了窗口 = 放弃
+                if (prompt.IsDisposed || browser.HasExited) return false;
                 string title = ReadTitleViaCdp(port, url);
                 cookieJson = ReadCookiesViaCdpJson(port, url);
                 cookies = ExtractCookieHeader(cookieJson);
                 if (Passed(title, cookies)) break;
             }
 
+            if (prompt.IsDisposed || browser.HasExited || DateTime.UtcNow >= deadline) return false;
             string verifiedTitle = ReadTitleViaCdp(port, url);
             if (Passed(verifiedTitle, cookies))
             {
@@ -290,12 +290,6 @@ internal static class DouyinGuard
                 }
                 bool loggedIn = IsLoggedIn(cookies);
                 DanmakuHost.Log("抖音：验证完成（已登录=" + loggedIn + "）");
-                if (!loggedIn)
-                    MessageBox.Show(owner,
-                        "验证过了，但**没有检测到登录态** —— 这份 cookie 大约一天后会失效，风控会再来。\r\n\r\n"
-                        + "想彻底解决：下次弹验证窗口时**扫码登录**抖音，之后程序会自己在后台续 cookie，\r\n"
-                        + "你就再也不用管了。",
-                        "建议扫码登录", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return true;
             }
             DanmakuHost.Log("抖音：验证窗口没等到有效 cookie");
@@ -314,43 +308,30 @@ internal static class DouyinGuard
         }
     }
 
-    private static Form BuildPromptForm(string room, Process browser)
+    private sealed class VerificationProgress : Form
     {
-        Form form = new Form();
-        form.Text = "抖音人机验证";
-        form.FormBorderStyle = FormBorderStyle.FixedDialog;
-        form.MinimizeBox = false;
-        form.MaximizeBox = false;
-        form.StartPosition = FormStartPosition.CenterParent;
-        form.ClientSize = new Size(460, 250);
-        form.Font = new Font("Microsoft YaHei", 9F);
-        form.TopMost = true;
+        protected override bool ShowWithoutActivation { get { return true; } }
+    }
 
-        Label text = new Label();
-        text.SetBounds(18, 16, 424, 170);
-        text.Text = "抖音要求人机验证，普通请求拿不到房间信息。\r\n"
-            + "已经给你打开一个验证窗口（房间 " + room + "）。\r\n\r\n"
-            + "★ **请扫码登录抖音** —— 这一步是「彻底修好」的关键：\r\n"
-            + "  · 只过滑块不登录：cookie 大约**一天就失效**，风控会再来；\r\n"
-            + "  · **登录**：登录态存在浏览器 profile 里，之后 cookie 到期\r\n"
-            + "    程序会**自己在后台静默续上**，你再也不用管。\r\n\r\n"
-            + "**登录完不用点任何按钮** —— 程序每秒检查一次，\r\n"
-            + "一检测到登录态就自动收走 cookie 继续播放。";
+    private static Form BuildPromptForm(string room)
+    {
+        var form = new VerificationProgress
+        {
+            Text = "抖音人机验证",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false, MaximizeBox = false,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(410, 150)
+        };
+        var text = new Label { Text = "请在抖音官网窗口完成房间 " + room + " 的验证。\r\n"
+            + "验证成功后会自动保存并返回播放。需要登录时，请按平台提示在手机上确认。" };
+        text.SetBounds(18, 16, 374, 85);
         form.Controls.Add(text);
-
-        Label wait = new Label();
-        wait.ForeColor = Color.DimGray;
-        wait.SetBounds(18, 190, 424, 20);
-        wait.Text = "等待验证通过…（cookie 也可以直接贴进 runtime\\douyin-cookies.txt）";
-        form.Controls.Add(wait);
-
-        Button cancel = new Button();
-        cancel.Text = "放弃";
-        cancel.DialogResult = DialogResult.Cancel;
-        cancel.SetBounds(354, 212, 88, 28);
+        var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel };
+        cancel.SetBounds(304, 105, 88, 28);
+        cancel.Click += delegate { form.Close(); };
         form.Controls.Add(cancel);
         form.CancelButton = cancel;
-
         return form;
     }
 

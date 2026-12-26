@@ -307,10 +307,11 @@ internal static partial class LiveHub
             return page;
         }
 
-        private static void Login(Form owner, string platform)
+        private static bool Login(Form owner, string platform)
         {
-            if (platform == "bili") ShowBiliLogin(owner); else PlatformLogin.Show(owner, platform);
-            LoginHealth.RequestCheck(platform, true);
+            bool saved = platform == "bili" ? ShowBiliLogin(owner) : PlatformLogin.Show(owner, platform);
+            if (saved) LoginHealth.RequestCheck(platform, true);
+            return saved;
         }
 
         private static void LogoutAccount(Form owner, string platform)
@@ -328,33 +329,14 @@ internal static partial class LiveHub
                 Form dialog = Dialog(PlatformName(platform) + " · Cookie 登录状态", 620, 340);
                 TableLayoutPanel stack = Stack(); stack.Dock = DockStyle.Fill; dialog.Controls.Add(stack);
                 ModernLabel text = Label("", false); text.Name = "workbenchCookieDetails";
-                bool linked = platform == "douyin" && !string.IsNullOrEmpty(RuntimeDir)
-                    && (System.IO.File.Exists(DouyinCompanionFile()) || System.IO.File.Exists(DouyinCompanionFile() + ".off"));
-                ModernButton assist = null;
-                Action refresh = delegate {
-                    string details = LoginHealth.Details(platform);
-                    if (assist != null)
-                    {
-                        bool enabled = System.IO.File.Exists(DouyinCompanionFile());
-                        assist.Visible = enabled || System.IO.File.Exists(DouyinCompanionFile() + ".off");
-                        assist.Text = enabled ? "停用 Rust 协助" : "启用 Rust 协助";
-                        if (enabled) details += "仅当原登录无法解密时，本机 Rust 版可协助取流。弹幕使用 Rust 版样式。\r\n在此重新登录后，播放和弹幕自动切回本版。";
-                    }
-                    text.Text = details;
-                };
+                Action refresh = delegate { text.Text = LoginHealth.Details(platform); };
                 Add(stack, text);
                 FlowLayoutPanel actions = Flow();
-                if (linked)
-                {
-                    assist = Button("停用 Rust 协助", "toggleDouyinCompanion", delegate {
-                        try { SetDouyinCompanionEnabled(!System.IO.File.Exists(DouyinCompanionFile())); }
-                        catch (Exception) { MessageBox.Show(dialog, "未能更改协助设置，请检查运行目录权限。", "抖音播放"); }
-                        refresh();
-                    });
-                    actions.Controls.Add(assist);
-                }
                 actions.Controls.Add(Button("检测 Cookie", "checkCookie", delegate { LoginHealth.RequestCheck(platform, true); refresh(); }));
-                actions.Controls.Add(Button("重新登录", "loginAgain", delegate { Login(dialog, platform); refresh(); }));
+                actions.Controls.Add(Button("重新登录", "loginAgain", delegate {
+                    if (Login(dialog, platform)) dialog.Close();
+                    else refresh();
+                }));
                 actions.Controls.Add(Button("退出登录", "logout", delegate { LogoutAccount(dialog, platform); refresh(); }));
                 actions.Controls.Add(Button("关闭", "close", delegate { dialog.Close(); }));
                 Add(stack, actions);
