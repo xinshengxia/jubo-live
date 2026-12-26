@@ -81,8 +81,8 @@
       "source": "repo:live-resync.lua",
       "version": "unknown（脚本文件没有版本号）",
       "versionEvidence": "受跟踪脚本与固定 SHA-256 一致，复制到显式加载目录",
-      "sha256": "6496a9e1da6a27b918f1f440cd5af8253171f28eb86856a7fc7c55f762e815c4",
-      "size": 19971,
+      "sha256": "ed0d2d801f46b81e75bcf7f413da5f36f7f66805f11991ed6c1fa40cd74fac71",
+      "size": 20946,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "重连/重新同步脚本；来源为当前干净源码检出"
     },
@@ -165,8 +165,8 @@
       ],
       "note": "Windows x86_64 mpv runtime with byte-identical copies of the launcher playback scripts.",
       "fileCount": 4,
-      "bytes": 123309180,
-      "treeSha256": "cf2ae5d1fb57e4d2c0c242fa68225de2bc514481fd9cc1f1f984b7defe4e4d5c",
+      "bytes": 123310155,
+      "treeSha256": "f807daa7e4e184b31096b5b56d510933fb80355c342e1935968962b67997aa9d",
       "files": [
         {
           "path": "mpv.com",
@@ -180,8 +180,8 @@
         },
         {
           "path": "portable_config/scripts/live-resync.lua",
-          "sha256": "6496a9e1da6a27b918f1f440cd5af8253171f28eb86856a7fc7c55f762e815c4",
-          "size": 19971
+          "sha256": "ed0d2d801f46b81e75bcf7f413da5f36f7f66805f11991ed6c1fa40cd74fac71",
+          "size": 20946
         },
         {
           "path": "portable_config/scripts/live-title.lua",

@@ -9,7 +9,8 @@ end
 local function fixture(in_session, fail_first)
     write(room_file, "LIVE"); write(relay_file, "")
     local target = "https://example.invalid/synthetic"
-    local props = {path=target, idle="no", pause=false, ["time-pos"]=0,
+    local props = {["playlist-current-pos"]=0, ["playlist/0/id"]=7, ["playlist/0/filename"]=target,
+        path=target, idle="no", pause=false, ["time-pos"]=0,
         ["track-list"]={{type="video",selected=true}}}
     local callbacks, bindings, ticks, loads = {}, {}, {}, {}
     local state = {now=0, remaining_errors=0, props=props, loads=loads}
@@ -35,7 +36,10 @@ local function fixture(in_session, fail_first)
             if command ~= "loadfile" then return end
             loads[#loads+1]=state.now
             callbacks["end-file"]({reason="stop"})
-            props.path=path; callbacks["start-file"]()
+            props.path=path
+            props["playlist-current-pos"],props["playlist/0/filename"]=0,path
+            props["playlist/0/id"]=(props["playlist/0/id"] or 0)+1
+            callbacks["start-file"]({playlist_entry_id=props["playlist/0/id"]})
             if state.remaining_errors>0 then
                 state.remaining_errors=state.remaining_errors-1
                 props.path=nil; callbacks["end-file"]({reason="error"})
@@ -47,7 +51,7 @@ local function fixture(in_session, fail_first)
     }
     package.loaded.mp=fake
     dofile(options.recovery_source)
-    callbacks["start-file"]()
+    callbacks["start-file"]({playlist_entry_id=7})
     if fail_first=="pending" then props["time-pos"]=nil
     elseif fail_first then props.path=nil;callbacks["end-file"]({reason="error"})
     else callbacks["file-loaded"]();callbacks["playback-restart"]() end
@@ -107,6 +111,19 @@ local ok,err=pcall(function()
     assert(#s.loads==0 and s.quit_requested==1 and s.props.idle=="no","confirmed terminal ends the owned playback")
     s=fixture(false);s:eof();s:tick(100);assert(#s.loads==0 and s.props.idle=="no","normal mpv file must not auto-reload")
     s:manual();assert(#s.loads==1,"ordinary explicit binding remains available")
+    -- During a switch, path can still name the stream being unloaded.
+    s=fixture(true);s.props["playlist/0/id"]=8;s.props["playlist/0/filename"]="movie"
+    s:manual();assert(s.detached and #s.loads==0,"the selected replacement wins over stale path")
+    s=fixture(true);s.props["playlist-current-pos"]=1
+    s.props["playlist/1/id"]=8;s.props["playlist/1/filename"]=s.props.path
+    s:manual();assert(s.detached and #s.loads==0,"different entries may share the same URL")
+    s=fixture(true);s.props["playlist/0/id"]=nil;s.props["playlist/0/filename"]="movie"
+    s:legacy();assert(s.detached and #s.loads==0,"protect a new filename without playlist IDs")
+    s=fixture(true,"pending");s.props["playlist/1/id"]=8;s.props["playlist/1/filename"]="later"
+    s:manual();s:manual()
+    assert(not s.detached and #s.loads==2,"follow the current entry and each successful reload")
+    s=fixture(true,true);s.props["playlist-current-pos"]=-1;s:tick(4)
+    assert(not s.detached and #s.loads==1,"a temporary empty playlist must not disable recovery")
     s=fixture(true);s.props.path="pending-file";s:manual()
     assert(#s.loads==0,"ignore a queued refresh before the new start-file")
     s:change();s:manual();s:legacy()
