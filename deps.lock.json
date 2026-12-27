@@ -1,6 +1,6 @@
 {
   "schema": "livehub-deps-lock/1",
-  "generatedAt": "2026-12-26",
+  "generatedAt": "2026-12-27",
   "hashAlgorithm": "SHA-256；文件哈希与 components/bundles.files 里的 sha256 存小写十六进制，用于比较时统一转大写",
   "treeHashRule": "目录内每个文件写成一行 <小写相对路径（/ 分隔）>LF<大写文件 sha256>LF，行按小写相对路径字典序排列，对拼接后的 UTF-8 字节取 SHA-256（小写 hex）",
   "sourcePackages": [
@@ -70,8 +70,8 @@
       "source": "repo:live-title.lua",
       "version": "repository",
       "versionEvidence": "本次发布 commit 中的 live-title.lua；已通过控制条标题/时钟回归",
-      "sha256": "8f0e2a055340ceac05912734524aa0f51dd014bae49f9a7fc9dafadf9c815364",
-      "size": 13945,
+      "sha256": "2f4cf1c8f4a14f161db420ba8969a6bff338b166ee310aa57f1ab5f0a31513e2",
+      "size": 14110,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "mpv 窗口标题脚本；便携布局下启动器从 exe 旁边的 lua\\ 找它（livehub-paths.cs 的 Portable 分支）"
     },
@@ -81,8 +81,8 @@
       "source": "repo:live-resync.lua",
       "version": "unknown（脚本文件没有版本号）",
       "versionEvidence": "受跟踪脚本与固定 SHA-256 一致，复制到显式加载目录",
-      "sha256": "ed0d2d801f46b81e75bcf7f413da5f36f7f66805f11991ed6c1fa40cd74fac71",
-      "size": 20946,
+      "sha256": "b13891105a642efc8fefdb9c8c6e6e17dabd601c2b69154719e143bab33944ac",
+      "size": 26560,
       "license": "live-hub 自有脚本（随仓库）",
       "note": "重连/重新同步脚本；来源为当前干净源码检出"
     },
@@ -187,8 +187,8 @@
       ],
       "note": "Windows x86_64 mpv runtime with byte-identical copies of the launcher playback scripts.",
       "fileCount": 4,
-      "bytes": 123310155,
-      "treeSha256": "f807daa7e4e184b31096b5b56d510933fb80355c342e1935968962b67997aa9d",
+      "bytes": 123315934,
+      "treeSha256": "6ab2502878c1039ec8e502e56822d4eb8e80d3f799d9370df95b914ef525d674",
       "files": [
         {
           "path": "mpv.com",
@@ -202,13 +202,13 @@
         },
         {
           "path": "portable_config/scripts/live-resync.lua",
-          "sha256": "ed0d2d801f46b81e75bcf7f413da5f36f7f66805f11991ed6c1fa40cd74fac71",
-          "size": 20946
+          "sha256": "b13891105a642efc8fefdb9c8c6e6e17dabd601c2b69154719e143bab33944ac",
+          "size": 26560
         },
         {
           "path": "portable_config/scripts/live-title.lua",
-          "sha256": "8f0e2a055340ceac05912734524aa0f51dd014bae49f9a7fc9dafadf9c815364",
-          "size": 13945
+          "sha256": "2f4cf1c8f4a14f161db420ba8969a6bff338b166ee310aa57f1ab5f0a31513e2",
+          "size": 14110
         }
       ]
     },
