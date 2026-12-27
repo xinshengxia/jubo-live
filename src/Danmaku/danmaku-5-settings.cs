@@ -198,8 +198,15 @@ internal sealed class DanmakuSettingsDialog
             "4.0 秒  ← 抖音实测缓冲",
             "5.0 秒（画面本来就慢时）" };
         for (int i = 0; i < delayValues.Length; i++) delay.Items.Add(delayLabels[i]);
-        delay.SelectedIndex = Math.Max(0, Array.IndexOf(delayValues, config.DanmakuDelayMs));
-        if (delay.SelectedIndex <= 0 && config.DanmakuDelayMs > 0) delay.SelectedIndex = 0;   // 非预设值归到「关闭」免得错位
+        int selectedDelay = Array.IndexOf(delayValues, config.DanmakuDelayMs);
+        if (selectedDelay < 0)
+        {
+            selectedDelay = delayValues.Length;
+            Array.Resize(ref delayValues, selectedDelay + 1);
+            delayValues[selectedDelay] = config.DanmakuDelayMs;
+            delay.Items.Add((config.DanmakuDelayMs / 1000.0).ToString("0.0##") + " 秒");
+        }
+        delay.SelectedIndex = selectedDelay;
 
         ComboBox density = combo("弹幕密度");
         int[] densityValues = new int[] { 400, 150, 80, 40 };

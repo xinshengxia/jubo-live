@@ -18,6 +18,24 @@ internal static partial class HardeningTests
 
     private static void TestBiliPlaybackUrl()
     {
+        using (var waiting = new System.Threading.ManualResetEvent(false))
+        using (var second = new System.Threading.ManualResetEvent(false))
+        {
+            Func<string> anchor = delegate { waiting.Set(); return second.WaitOne(5000) ? "anchor" : null; };
+            Func<string> title = delegate { second.Set(); return waiting.WaitOne(5000) ? "room" : null; };
+            string[] pair = (string[])Call("BiliLabelPair", anchor, title, true);
+            Check(pair[0] == "anchor" && pair[1] == "room", "独立标题查询并发进行，字段不会错位");
+        }
+        const string first = "https://cdn.bilivideo.com/stream/room.flv?quality=400";
+        Check((bool)Call("IsBiliFirstAddress", first), "可经本场管道传递 B 站原生 FLV");
+        foreach (string invalid in new[] { null, "", "https://127.0.0.1/r.flv", "https://cdn.bilivideo.com.evil.invalid/r.flv",
+            "https://cdn.bilivideo.com/list.m3u8", "https://www.example.invalid/r.flv",
+            first + "#x", first + "\n", first + new string('x', 4096), first + new string('中', 1600) })
+            Check(!(bool)Call("IsBiliFirstAddress", invalid), "首个中转地址异常时回退完整解析");
+        Check(!(bool)Call("IsDouyinFirstAddress", "https://video.douyincdn.com/test.flv?k=" + new string('中', 1600)),
+            "发送前按 UTF-8 字节上限校验首个抖音地址");
+        using (var pipe = new MemoryStream(Encoding.UTF8.GetBytes(first)))
+            Check((string)Call("ReadFirstMediaAddress", pipe) == first, "首个中转地址的字节解码保留查询参数");
         var formats = new[] { BiliFixtureFormat("ts", "https://198.18.0.2"),
             BiliFixtureFormat("flv", "http://127.0.0.1"), BiliFixtureFormat("flv", "https://198.18.0.1"),
             BiliFixtureFormat("flv", "https://198.18.0.3"), BiliFixtureFormat("flv", "https://198.18.0.1") };

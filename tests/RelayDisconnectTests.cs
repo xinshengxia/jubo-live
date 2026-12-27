@@ -10,6 +10,20 @@ internal static partial class HardeningTests
 {
     private static void TestRelayPlayerLifetime()
     {
+        var pot = RelayPolicy("PotRelayLifetime");
+        Check(CallPolicy(pot, "Observe", false, true, false, 0L) == null,
+            "从未观察到本进程播放器窗口，可能发生移交，保留原重连期限");
+        Check(CallPolicy(pot, "Observe", true, false, true, 500L) == null
+            && CallPolicy(pot, "Observe", false, false, false, 6000L) == null,
+            "PotPlayer 进程仍在运行，暂时断流不能触发提前回收");
+        Check(Equals(CallPolicy(pot, "Observe", false, true, false, 7000L), false)
+            && Equals(CallPolicy(pot, "Observe", false, true, false, 8999L), false),
+            "确认进程退出后保留短暂的连接交接窗口");
+        Check(CallPolicy(pot, "Observe", false, true, true, 9000L) == null,
+            "尚有客户端或待接收请求时不提前回收");
+        Check(Equals(CallPolicy(pot, "Observe", false, true, false, 10000L), false)
+            && Equals(CallPolicy(pot, "Observe", false, true, false, 12000L), true),
+            "最后连接离开满两秒后才允许回收");
         Check((int)Call("RelayReadyPort", "READY 65535") == 65535, "接受中转回报的有效端口上限");
         foreach (string invalid in new[] { "READY 0", "READY 65536", "READY1234", "READY +12", "READY 4 2", "ERROR" })
             Check((int)Call("RelayReadyPort", invalid) == 0, "中转异常就绪消息不启动播放器");
@@ -30,18 +44,36 @@ internal static partial class HardeningTests
             LookupSet(target, "Relayed", true);
             LookupSet(target, "PendingRelay", player);
             LookupCall(type, "RegisterMpv", target, player);
-            Check(LookupCall(channel, "MpvExited") == null, "中转进程不匹配时保持未登记状态");
+            Check(LookupCall(channel, "RegisteredPlayerExited") == null, "中转进程不匹配时保持未登记状态");
             LookupSet(target, "PendingRelay", relay);
+            using (var potChannel = (IDisposable)Activator.CreateInstance(type, ReviewInstance, null,
+                new object[] { Guid.NewGuid().ToString("N") }, null))
+            {
+                // A separate registration is exercised below using a known id.
+                Check(LookupCall(potChannel, "ShouldStop", false, 0L) == null, "独立中转未绑定进程");
+            }
+            string potId = Guid.NewGuid().ToString("N");
+            using (var potChannel = (IDisposable)Activator.CreateInstance(type, ReviewInstance, null,
+                new object[] { potId }, null))
+            {
+                LookupSet(target, "SessionId", potId);
+                LookupCall(type, "RegisterPotPlayer", target, player);
+                Check(Equals(LookupCall(potChannel, "RegisteredPlayerExited"), false)
+                    && LookupGet(potChannel, "pot") != null
+                    && LookupCall(potChannel, "ShouldStop", false, 500L) == null,
+                    "仅收到 PotPlayer 进程登记，找不到专属窗口时不提前回收");
+                LookupSet(target, "SessionId", id);
+            }
             LookupCall(type, "RegisterMpv", target, player);
             LookupCall(type, "RegisterMpv", target, relay);
-            Check(Equals(LookupCall(channel, "MpvExited"), false), "本次进程句柄已绑定");
-            Check(LookupCall(separate, "MpvExited") == null, "其他会话及独立中转继续使用原空闲策略");
+            Check(Equals(LookupCall(channel, "RegisteredPlayerExited"), false), "本次进程句柄已绑定");
+            Check(LookupCall(separate, "RegisteredPlayerExited") == null, "其他会话及独立中转继续使用原空闲策略");
             LookupSet(target, "SessionId", other);
             LookupCall(type, "RegisterMpv", target, relay);
             var view = (System.IO.MemoryMappedFiles.MemoryMappedViewAccessor)LookupGet(separate, "view");
             int offset = (int)type.GetField("PlayerCreated", Flags).GetRawConstantValue();
             view.Write(offset, relay.StartTime.ToFileTimeUtc() - 1);
-            Check(Equals(LookupCall(separate, "MpvExited"), true) && LookupGet(separate, "player") == null && !relay.HasExited,
+            Check(Equals(LookupCall(separate, "RegisteredPlayerExited"), true) && LookupGet(separate, "player") == null && !relay.HasExited,
                 "PID 复用时只结束旧中转，不操作新进程");
 
             var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -70,14 +102,14 @@ internal static partial class HardeningTests
                 player.StandardInput.Close();
                 Check(player.WaitForExit(3000) && server.Join(2500) && failure == null,
                     "实际播放器进程退出后无须等待通用空闲期限");
-                Check(Equals(LookupCall(channel, "MpvExited"), true) && !relay.HasExited,
+                Check(Equals(LookupCall(channel, "RegisteredPlayerExited"), true) && !relay.HasExited,
                     "首次登记后不能将中转转给其他进程");
                 string late = Guid.NewGuid().ToString("N");
                 using (var lateChannel = (IDisposable)Activator.CreateInstance(type, ReviewInstance, null, new object[] { late }, null))
                 {
                     LookupSet(target, "SessionId", late);
                     LookupCall(type, "RegisterMpv", target, player);
-                    Check(Equals(LookupCall(lateChannel, "MpvExited"), true), "播放器启动后立即退出也会通知中转");
+                    Check(Equals(LookupCall(lateChannel, "RegisteredPlayerExited"), true), "播放器启动后立即退出也会通知中转");
                 }
             }
             finally

@@ -313,7 +313,7 @@ internal static partial class LiveHub
             if (string.Equals(destination, cookie, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(destination, cookie + ".json", StringComparison.OrdinalIgnoreCase)) return true;
         }
-        foreach (string active in new[] { Favorites, History, PathConfigFile, DanmakuHost.ConfigPath(),
+        foreach (string active in new[] { Favorites, RoomPreferencesPath, MultiPath, History, PathConfigFile, DanmakuHost.ConfigPath(),
             Path.Combine(DeepSeekLookupConfig.LocalDirectory, "settings.json"),
             Path.Combine(DeepSeekLookupConfig.LocalDirectory, "credential.dpapi") })
             if (!string.IsNullOrEmpty(active) && string.Equals(Path.GetFullPath(active), destination, StringComparison.OrdinalIgnoreCase))

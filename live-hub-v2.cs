@@ -44,13 +44,19 @@ internal static partial class LiveHub
         public string Quality = "best";
         public string BufferMode = "low";
         public string DanmakuMode = "auto";   // auto=按设置 / on=本次开 / off=本次关
+        internal string RoomScMode;          // local to this overlay process
         public Process PendingRelay;
         public bool MonitorRoom = true;
         public bool RelayBiliFlv;
+        internal bool KeepPlaybackRoute;
         // Only during launch. Never serialize a signed media address.
         [NonSerialized] internal string DouyinFirstAddress;
+        [NonSerialized] internal string BiliFirstAddress;
         public bool Relayed, Economical, PotResume;
         public string MpvEnhancement;
+        // Private to this launch. Do not expose a local device ID in a receipt.
+        [NonSerialized] internal string MpvOutputDevice;
+        internal bool MpvDeviceUnavailable;
         public long RecoveryStarted;
         public int ActualBiliQuality;
         public List<BiliStreamCandidate> PotBiliCandidates;
@@ -73,9 +79,15 @@ internal static partial class LiveHub
         public string PlaybackPhase = "waiting";
         public string DisplayState = "等待媒体";
         public readonly PlaybackHealth Health = new PlaybackHealth();
+        public readonly PlaybackTrace Trace = new PlaybackTrace();
         public bool SamplingHealth;
         public long PotStatusAt;
         public string PotStatus;
+        public readonly PotProgressGate PotProgress = new PotProgressGate();
+        public bool SamplingPotStartup;
+        public long NextPotStartup;
+        public bool PotAdvanced;
+        public bool PotPaused;
         public bool Ended;
     }
 
@@ -655,8 +667,8 @@ internal static partial class LiveHub
                 try
                 {
                     launchCancellation = request.Token;
-                    LaunchPlan playPlan = ResolvePlan(playTarget, playPlayer, true, true);
-                    ProcessStartInfo playStart = Launch(playPlan);
+                    LaunchPlan playPlan;
+                    ProcessStartInfo playStart = PrepareLiveLaunch(playTarget, playPlayer, out playPlan);
                     playReport.Add("PLAYER=" + playPlayer);
                     // --plan is the explicit raw plan export. Playback receipts must not contain signed URLs or local paths.
                     playReport.Add("ARGS=omitted");

@@ -317,6 +317,11 @@ internal static partial class LiveHub
             button.Click += delegate(object sender, EventArgs e)
             {
                 string chosen = (string)((Button)sender).Tag;
+                if (allPlatforms != null && allPlatforms.Selected)
+                {
+                    allPlatforms.Selected = false;
+                    if (platform == chosen) RefreshLists();
+                }
                 if (platform == chosen) { input.Focus(); return; }
                 platform = chosen;
                 RefreshAll();
@@ -595,6 +600,9 @@ internal static partial class LiveHub
             if (Application.MessageLoop) foreach (string p in platforms) LoginHealth.RequestCheck(p, false);
             PumpWorkbenchAvatars();
             RefreshSessions();
+            RefreshVerificationReturn();
+            if (workbenchReady && (OfferPlaybackLogin || workbenchStatusCancel.Text == "验证抖音"
+                || workbenchStatusCancel.Text == "继续原房间")) SyncWorkbenchActions();
             PollPlaybackHealth();
         };
         watchTimer.Start();
@@ -602,6 +610,8 @@ internal static partial class LiveHub
         badgeTimer.Interval = 250;
         badgeTimer.Tick += delegate
         {
+            PumpPotStartups();
+            ExpireLiveBadges(BadgeNow());
             if (dirtyBadgeKeys.Count > 0) RefreshRoomBadges();
             PumpBadgeChecks();
         };
@@ -693,13 +703,14 @@ internal static partial class LiveHub
 
         private void PumpBadgeChecks()
         {
-            if (!workbenchReady || !form.Visible || form.WindowState == FormWindowState.Minimized) return;
-            WorkbenchRoomBrowser browser = workbenchPage == "favorites" ? favoritesBrowser
+            if (!workbenchReady || !form.Visible) return;
+            WorkbenchRoomBrowser browser = form.WindowState == FormWindowState.Minimized ? null
+                : workbenchPage == "favorites" ? favoritesBrowser
                 : workbenchPage == "recent" ? recentBrowser : null;
-            if (browser == null) return;
+            if (browser == null && reminderKeys.Count == 0) return;
             DateTime started = BadgeNow();
-            if (!badgeScheduler.CanStartPlatform(platform, started)) return;
-            string key = badgeScheduler.TryStart(badgeKeys, new HashSet<string>(browser.VisibleRoomKeys()), started);
+            var visible = browser == null ? new HashSet<string>() : new HashSet<string>(browser.VisibleRoomKeys());
+            string key = badgeScheduler.TryStartWithReminders(browser == null ? reminderKeys : badgeKeys, visible, reminders, started);
             if (key == null) return;
             Target checking = badgeCandidates[key];
             int generation = badgeGeneration;
@@ -733,12 +744,15 @@ internal static partial class LiveHub
         input.TextChanged += delegate
         {
             playbackInputRevision++;
+            int edited = Interlocked.Increment(ref roomEditRevision);
+            if (verificationAttempt != null) verificationAttempt.Recheck(edited);
+            if (verificationReturn != null) { verificationReturn = null; SyncWorkbenchActions(); }
             CancelFavoriteShare();
             InvalidateRoomPreview();
+            RefreshRoomHint();
             bool share = FavoriteShareLink(input.Text) != null;
             if (!share && (workbenchPage == "favorites" || workbenchPage == "recent") && Parse(input.Text, platform) != null)
                 previewTimer.Start();
-            openMpv.Text = share ? "解析分享（回车）" : "用 mpv 打开（回车）";
         };
 
 
@@ -761,7 +775,7 @@ internal static partial class LiveHub
             qualityBox.SelectedIndex = previous.Target.Quality == "smooth" ? 2 : previous.Target.Quality == "high" ? 1 : 0;
             bufferBox.SelectedIndex = BufferIndex(previous.Target);
             danmakuBox.SelectedIndex = previous.Target.DanmakuMode == "on" ? 1 : previous.Target.DanmakuMode == "off" ? 2 : 0;
-            Launch(previous.Player);
+            LaunchWithRoomOptions(previous.Player, null, previous.Target);
         };
 
         biliLogin.Click += delegate { StartBiliQrLogin(form); };
@@ -924,7 +938,7 @@ internal static partial class LiveHub
         {
             if (key == null || favoritesTransferBusy) return;
             Target target = Parse(key, platform);
-            if (target == null || target.Platform != platform) return;
+            if (target == null || !CanUseRoomKey(key, target)) return;
             string name = FavoriteName(target, favorites);
             if (name.Length == 0) return;
             var next = CreateFavoritesUpdate(favorites);
@@ -1320,7 +1334,6 @@ internal static partial class LiveHub
             string key = target.Platform + ":" + target.Room;
             RoomStateKind oldState;
             bool known = roomBadges.TryGetValue(key, out oldState);
-            string oldHint = BadgeHint(key);
             if (live != RoomStateKind.Unknown) { lastConfirmedBadge[key] = live; badgeHints.Remove(key); }
             else
             {
@@ -1329,7 +1342,10 @@ internal static partial class LiveHub
                     + (lastConfirmedBadge.TryGetValue(key, out previous) ? "　上次确认：" + RoomStateLabel(target.Platform, previous) : "");
             }
             roomBadges[key] = live;
-            if (!known || oldState != live || oldHint != BadgeHint(key)) dirtyBadgeKeys.Add(key);
+            DateTime observed = BadgeNow();
+            MarkBadgeTime(key, live, observed);
+            CheckReminder(target, key, live, observed);
+            dirtyBadgeKeys.Add(key);
             if (favoriteBadgeKeys.Contains(key) && (known ? FavoriteRank(oldState) : 3) != FavoriteRank(live)) badgeOrderChanged = true;
         }
 
@@ -1341,17 +1357,16 @@ internal static partial class LiveHub
             badgeKeys.Clear(); badgeCandidates.Clear(); favoriteBadgeKeys.Clear(); favoriteKeysByValue.Clear();
             var retained = new HashSet<string>(StringComparer.Ordinal);
             currentFavorites.Clear();
+            ResetHomeIndex();
             foreach (var favorite in favorites)
             {
                 Target t = Parse(favorite.Value, "bili");
                 if (t == null) continue;
                 string key = WorkbenchAvatarService.Key(t);
                 retained.Add(key);
-                if (t.Platform != platform || !favoriteBadgeKeys.Add(key)) continue;
-                currentFavorites.Add(favorite);
-                favoriteKeysByValue[favorite.Value] = key;
-                AddBadgeCandidate(t);
+                IndexFavorite(key, t, favorite);
             }
+            RefreshGroups();
             currentHistory.Clear();
             foreach (var pair in history)
                 foreach (HistoryEntry entry in pair.Value)
@@ -1363,44 +1378,73 @@ internal static partial class LiveHub
                 }
             badgeScheduler.RetainCandidates(retained);
             foreach (string key in new List<string>(roomBadges.Keys))
-                if (!retained.Contains(key)) { roomBadges.Remove(key); badgeHints.Remove(key); lastConfirmedBadge.Remove(key); }
+                if (!retained.Contains(key)) { roomBadges.Remove(key); badgeHints.Remove(key); lastConfirmedBadge.Remove(key); badgeTimes.Remove(key); }
             dirtyBadgeKeys.Clear();
             badgeOrderChanged = false;
             SortFavoriteRooms();
 
             recentLabel.Text = "最近播放（" + PlatformName(platform) + "）";
-            favLabel.Text = PlatformName(platform) + " 收藏 " + currentFavorites.Count + " 个 · 本地收藏";
             RefreshWorkbenchRooms();
         }
 
         private void SortFavoriteRooms()
         {
-            currentFavorites.Sort(delegate(KeyValuePair<string, string> left, KeyValuePair<string, string> right)
+            var source = HomeSource;
+            if (dirtyBadgeKeys.Count == 0 || dirtyBadgeKeys.Count > 16 || source.Count < 128)
             {
-                int rank = FavoriteRank(left).CompareTo(FavoriteRank(right));
-                if (rank != 0) return rank;
-                int name = string.Compare(left.Key, right.Key, StringComparison.CurrentCulture);
-                return name != 0 ? name : string.CompareOrdinal(left.Value, right.Value);
+                source.Sort(CompareFavoriteRooms);
+                return;
+            }
+            // Only a handful of badges can complete between timer ticks. The
+            // rest of a large library is still ordered, so avoid sorting it again.
+            var moved = new List<KeyValuePair<string, string>>();
+            source.RemoveAll(delegate(KeyValuePair<string, string> row)
+            {
+                if (!dirtyBadgeKeys.Contains(favoriteKeysByValue[row.Value])) return false;
+                moved.Add(row);
+                return true;
             });
+            var comparer = Comparer<KeyValuePair<string, string>>.Create(CompareFavoriteRooms);
+            foreach (var row in moved)
+            {
+                int index = source.BinarySearch(row, comparer);
+                source.Insert(index >= 0 ? index : ~index, row);
+            }
+        }
+
+        private int CompareFavoriteRooms(KeyValuePair<string, string> left, KeyValuePair<string, string> right)
+        {
+            int star = IsStarred(favoriteKeysByValue[right.Value]).CompareTo(IsStarred(favoriteKeysByValue[left.Value]));
+            if (star != 0) return star;
+            int rank = FavoriteRank(left).CompareTo(FavoriteRank(right));
+            if (rank != 0) return rank;
+            int name = string.Compare(left.Key, right.Key, StringComparison.CurrentCulture);
+            return name != 0 ? name : string.CompareOrdinal(left.Value, right.Value);
         }
 
         private void RefreshRoomBadges()
         {
             if (!workbenchReady) return;
+            foreach (string key in dirtyBadgeKeys)
+            {
+                Target target;
+                if (!badgeCandidates.TryGetValue(key, out target)) continue;
+                RoomStateKind state;
+                bool known = roomBadges.TryGetValue(key, out state);
+                string label = known ? RoomStateLabel(target.Platform, state) : badgeScheduler.IsPending(key) ? "查询中" : "待检测";
+                WorkbenchRoomItem card;
+                if (homeItems.TryGetValue(key, out card))
+                {
+                    card.State = label;
+                    card.Live = known && state == RoomStateKind.Live;
+                    UpdateFavoriteDetails(key);
+                }
+                recentBrowser.UpdateRoomState(key, label, BadgeHint(key), known && state == RoomStateKind.Live);
+            }
             if (badgeOrderChanged)
             {
                 SortFavoriteRooms();
-                var ordered = new List<WorkbenchRoomItem>(currentFavorites.Count);
-                foreach (var favorite in currentFavorites) ordered.Add(favoritesBrowser.Room(favoriteKeysByValue[favorite.Value]));
-                favoritesBrowser.SetItems(ordered);
-            }
-            foreach (string key in dirtyBadgeKeys)
-            {
-                RoomStateKind state;
-                bool known = roomBadges.TryGetValue(key, out state);
-                string label = known ? RoomStateLabel(platform, state) : badgeScheduler.IsPending(key) ? "查询中" : "待检测";
-                favoritesBrowser.UpdateRoomState(key, label, BadgeHint(key), known && state == RoomStateKind.Live);
-                recentBrowser.UpdateRoomState(key, label, BadgeHint(key), known && state == RoomStateKind.Live);
+                FilterHomeCards();
             }
             dirtyBadgeKeys.Clear();
             badgeOrderChanged = false;
@@ -1414,8 +1458,8 @@ internal static partial class LiveHub
             input.Focus();
             status.ForeColor = ModernTheme.AccentText;
             status.Text = platform == "douyu" || platform == "douyin"
-                ? "选房间 → 回车用 mpv 打开（窗口不会关）；" + PlatformName(platform) + "会经本地中转（约 2 秒起播）"
-                : "选房间 → 回车用 mpv 打开（窗口不会自动关）";
+                ? "选房间后按回车使用首选播放器，" + PlatformName(platform) + "会经本地中转。"
+                : "选房间后按回车使用首选播放器，未指定时使用 mpv。";
             if (history is UnreadableHistory)
             {
                 status.ForeColor = ModernTheme.Danger;
@@ -1460,9 +1504,14 @@ internal static partial class LiveHub
             }
             else if (!session.Ended)
             {
-                string pot = CachedPotPlaybackStatus(session, false);
-                started = pot.StartsWith("播放中", StringComparison.Ordinal) || pot.StartsWith("暂停", StringComparison.Ordinal);
+                started = session.PotAdvanced;
                 if (started) phase = "playing";
+                else if (session.PotPaused)
+                {
+                    phase = "paused";
+                    session.LaunchAt = Stopwatch.GetTimestamp();
+                }
+                else if (session.PlaybackPhase == "paused") phase = "waiting";
             }
             if (started && !session.HistoryRecorded)
             {
@@ -1473,7 +1522,8 @@ internal static partial class LiveHub
             else if (session.Ended)
                 phase = session.HistoryRecorded || session.UserStopped ? "ended" : "failed";
             else if (!session.HistoryRecorded && session.Target.Relayed && phase != "retrying" && phase != "ended"
-                && (relayState == "OFFLINE" || relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)))
+                && (relayState == "OFFLINE" || relayState == "VERIFICATION"
+                    || relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)))
             {
                 // The relay is deliberately holding the connection until a stream exists.
                 session.LaunchAt = Stopwatch.GetTimestamp();
@@ -1485,8 +1535,10 @@ internal static partial class LiveHub
             if (phase == null || phase == session.PlaybackPhase) return;
             session.PlaybackPhase = phase;
             if (sessions.Count == 0 || !ReferenceEquals(sessions[0], session) || currentLaunch != null) return;
-            const string unconfirmed = "仍未确认媒体播放，请查看会话状态或重试。";
-            bool pending = status.Text.StartsWith("播放器已启动，等待媒体", StringComparison.Ordinal) || status.Text == unconfirmed;
+            const string unconfirmed = "仍未确认播放进度，可在观看会话选择「换个方式」。";
+            const string paused = "PotPlayer 已暂停，继续播放后再确认进度。";
+            bool pending = status.Text.StartsWith("播放器已启动，等待媒体", StringComparison.Ordinal)
+                || status.Text == unconfirmed || status.Text == paused;
             if (phase == "detached" && (pending || status.Text.StartsWith("已确认播放 ", StringComparison.Ordinal)))
             {
                 status.ForeColor = ModernTheme.TextSecondary;
@@ -1494,7 +1546,12 @@ internal static partial class LiveHub
                 return;
             }
             if (!pending) return;
-            if (phase == "waiting" && status.Text == unconfirmed)
+            if (phase == "paused")
+            {
+                status.ForeColor = ModernTheme.TextSecondary;
+                status.Text = paused;
+            }
+            else if (phase == "waiting" && (status.Text == unconfirmed || status.Text == paused))
             {
                 status.ForeColor = ModernTheme.TextSecondary;
                 status.Text = "播放器已启动，等待媒体 · " + PlatformName(session.Target.Platform) + " " + session.Target.Room;
@@ -1535,10 +1592,12 @@ internal static partial class LiveHub
                 else if (relayState == "OFFLINE-ENDED") state = "下播已结束";
                 else if (down) state = "已下播";
                 else if (session.Ended) state = session.PlaybackPhase == "failed" ? "起播失败" : "播放器已退出";
+                else if (relayState == "VERIFICATION" && session.Target.Platform == "douyin") state = "等待网页验证";
                 else if (relayState.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)) state = "重播 · 流取不到";
                 else if (CurrentAlert(session) != 0) state = "播放异常";
                 else if (relayState == "RECONNECTING" || session.PlaybackPhase == "retrying") state = "重连中";
                 else if (session.PlaybackPhase == "unconfirmed") state = "未确认起播";
+                else if (session.PlaybackPhase == "paused") state = "起播已暂停";
                 else if (session.HistoryRecorded) state = session.LiveState == RoomStateKind.Replay
                     ? RoomStateLabel(session.Target.Platform, session.LiveState) : "播放中";
                 else state = "等待媒体";
@@ -1596,7 +1655,12 @@ internal static partial class LiveHub
             UpdateSessionActions();
         }
 
-        internal async void Launch(string player)
+        internal void Launch(string player)
+        {
+            LaunchWithRoomOptions(player, null, null);
+        }
+
+        private async void LaunchWithRoomOptions(string player, RoomPreferences once, Target previous)
         {
             if (currentLaunch != null || closingSession || pickingPlaybackTool || favoriteShareRequest != null) return;
             InvalidateRoomPreview();
@@ -1610,11 +1674,24 @@ internal static partial class LiveHub
                 return;
             }
             target.SessionId = Guid.NewGuid().ToString("N");
-            target.Economical = player == "mpv" && enhanceBox.SelectedIndex == pqIds.Length;
-            target.PotResume = player == "potplayer" && potResume != null && potResume.SelectedIndex == 1;
+            target.Economical = enhanceBox.SelectedIndex == pqIds.Length;
             target.Quality = qualityBox.SelectedIndex == 2 ? "smooth" : qualityBox.SelectedIndex == 1 ? "high" : "best";
             target.BufferMode = bufferBox.SelectedIndex == 2 ? "follow" : bufferBox.SelectedIndex == 1 ? "low" : "stable";
             target.DanmakuMode = danmakuBox.SelectedIndex == 1 ? "on" : danmakuBox.SelectedIndex == 2 ? "off" : "auto";
+            if (previous != null)
+            {
+                target.Quality = previous.Quality;
+                target.BufferMode = previous.BufferMode;
+                target.DanmakuMode = previous.DanmakuMode;
+                target.RoomScMode = previous.RoomScMode;
+                target.MpvEnhancement = previous.MpvEnhancement;
+                target.Economical = previous.Economical;
+                target.MpvOutputDevice = previous.MpvOutputDevice;
+            }
+            else if (once != null) player = once.Apply(target, player, false);
+            else player = ApplyRoomPreferences(target, player, true);
+            target.PotResume = player == "potplayer" && potResume != null && potResume.SelectedIndex == 1;
+            if (player != "mpv") target.Economical = false;
             if (!PlayerFileLooksValid(CurrentToolPath(player)))
             {
                 status.ForeColor = ModernTheme.TextSecondary;
@@ -1642,9 +1719,13 @@ internal static partial class LiveHub
             if (target.RecoveryStarted == 0 && key == lastLaunchKey && now - lastLaunchAt < 650) return;
             lastLaunchKey = key;
             lastLaunchAt = now;
+            verificationReturn = null;
+            int launchRevision = playbackInputRevision;
             InvalidateRoomPreview();
             CancellationTokenSource request = new CancellationTokenSource();
             request.CancelAfter(TimeSpan.FromSeconds(60));
+            var attempt = new VerificationAttempt(roomEditRevision, request);
+            verificationAttempt = attempt;
             currentLaunch = request;
             openMpv.Enabled = openPot.Enabled = false;
             cancelLaunch.Enabled = true;
@@ -1653,13 +1734,15 @@ internal static partial class LiveHub
             status.ForeColor = ModernTheme.TextSecondary;
             status.Text = "正在解析 " + PlatformName(target.Platform) + " " + target.Room + "…";
             Stopwatch elapsed = Stopwatch.StartNew();
+            long launchTimeout = 60000;
             MethodInvoker finishCancellation = delegate
             {
                 if (!ReferenceEquals(currentLaunch, request)) return;
+                verificationAttempt = null;
                 currentLaunch = null;
                 cancelLaunch.Enabled = false;
                 status.ForeColor = ModernTheme.TextSecondary;
-                status.Text = elapsed.Elapsed.TotalSeconds >= 59 ? "打开直播超时，可重试。" : "已取消启动";
+                status.Text = elapsed.ElapsedMilliseconds + 500 >= Interlocked.Read(ref launchTimeout) ? "打开直播超时，可重试。" : "已取消启动";
                 UpdateSessionActions();
             };
             CancellationTokenRegistration cancelled = request.Token.Register(delegate
@@ -1671,11 +1754,30 @@ internal static partial class LiveHub
             {
                 Process process = null;
                 string error = null;
+                bool loginRequired = false;
                 try
                 {
+                    // A human may need more time than a network request. The
+                    // explicit Cancel button remains live during verification.
+                    verificationWindow = delegate(bool open)
+                    {
+                        if (open) attempt.Enter();
+                        attempt.Recheck(Volatile.Read(ref roomEditRevision));
+                        if (request.IsCancellationRequested) return;
+                        int budget = open ? 605000 : 60000;
+                        Interlocked.Exchange(ref launchTimeout, elapsed.ElapsedMilliseconds + budget);
+                        request.CancelAfter(budget);
+                        if (open && !request.IsCancellationRequested)
+                            form.BeginInvoke((MethodInvoker)delegate
+                            {
+                                if (ReferenceEquals(currentLaunch, request))
+                                    status.Text = "请在抖音专属窗口完成网页验证，完成后继续本次播放。";
+                            });
+                    };
                     launchCancellation = request.Token;
                     request.Token.ThrowIfCancellationRequested();
                     ProcessStartInfo start = BuildStart(target, player);
+                    attempt.Recheck(Volatile.Read(ref roomEditRevision));
                     if (!request.IsCancellationRequested)
                     {
                         form.BeginInvoke((MethodInvoker)delegate
@@ -1698,9 +1800,11 @@ internal static partial class LiveHub
                         }
                     }
                 }
+                catch (PlaybackLoginRequired ex) { error = ex.Message; loginRequired = true; }
                 catch (Exception ex) { error = ex.Message; }
                 finally
                 {
+                    verificationWindow = null;
                     launchCancellation = default(CancellationToken);
                     if (process == null) ReleaseLaunchRelay(target, true);
                 }
@@ -1717,6 +1821,7 @@ internal static partial class LiveHub
                             return;
                         }
                         ReleaseLaunchRelay(target, false);
+                        verificationAttempt = null;
                         currentLaunch = null;
                         request.Dispose();
                         openMpv.Enabled = openPot.Enabled = true;
@@ -1726,6 +1831,14 @@ internal static partial class LiveHub
                         {
                             status.ForeColor = ModernTheme.Danger;
                             status.Text = "打开失败：" + (error ?? "播放器没有启动");
+                            if (loginRequired && launchRevision == playbackInputRevision && target.Platform == "douyin")
+                            {
+                                verificationReturn = new VerificationReturn {
+                                    Room = ReplacementTarget(target, 0), Player = player,
+                                    Revision = launchRevision, Started = PlaybackMs()
+                                };
+                                SyncWorkbenchActions();
+                            }
                             return;
                         }
                         var session = new PlaybackSession { Target = target, Player = player, Process = process,
@@ -1757,7 +1870,8 @@ internal static partial class LiveHub
                         if (process.HasExited) session.Ended = true;
                         status.ForeColor = ModernTheme.TextSecondary;
                         status.Text = "播放器已启动，等待媒体 · " + PlatformName(target.Platform) + " " + target.Room
-                            + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）" + (target.PotStyleNotice ?? "");
+                            + "（" + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒）" + (target.PotStyleNotice ?? "")
+                            + (target.MpvDeviceUnavailable ? " · 房间音频设备不可用，已沿用系统默认。" : "");
                         RefreshSessions();
                     });
                 }

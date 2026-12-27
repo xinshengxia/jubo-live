@@ -182,7 +182,11 @@ internal sealed class DanmakuOverlayForm : Form
     private readonly object _gate = new object();
     private readonly OverlayInbox _inbox = new OverlayInbox();
     private const int MaxInbox = 2048;
-    private const int MaxPendingDanmaku = 1024;
+    // 15 s × 120 messages/s plus room for packet bursts and priority chat.
+    private const int MaxPendingDanmaku = 2048;
+    private const int DelayBurst = 32, DelayReserve = 64, DelayWarmup = 128;
+    private double _delayCredits = DelayBurst;
+    private long _lastDelayArrival;
     private long _inboxDropped;
     private long _inboxDropsReported;
     private long _pendingDropped;
@@ -479,7 +483,22 @@ internal sealed class DanmakuOverlayForm : Form
         _tick.Interval = IdleIntervalMs;
         _tick.Tick += delegate { Frame(); };
         _tick.Start();
-        _renderer.ShowTransient(_config.Enabled ? "弹幕已开启" : "弹幕已关闭");
+        _renderer.ShowTransient(_renderer.DanmakuVisible ? "弹幕已开启" : "弹幕已关闭");
+    }
+
+    // Apply once at child startup. Use the same per-window overrides as
+    // F9/F10, so a global edit of a different field cannot leak this room's
+    // initial settings into the shared configuration or another window.
+    internal void ApplyRoomOverlayMode(string mode)
+    {
+        var pieces = (mode ?? "").Split(':');
+        if (pieces.Length != 3 || pieces[0] != "overlay" || (pieces[1] != "auto" && pieces[1] != "on")
+            || (pieces[2] != "inherit" && !LiveHub.ValidRoomScMode(pieces[2]))) return;
+        if (pieces[1] == "on") _renderer.ShortcutDanmaku = true;
+        if (pieces[2] == "inherit") return;
+        if (pieces[2] != "off") _resumeScMode = pieces[2];
+        else if (_config.ScMode != "off") _resumeScMode = _config.ScMode;
+        _renderer.ShortcutScMode = pieces[2];
     }
 
     private string[] ConfiguredHotkeys()
@@ -813,8 +832,7 @@ internal sealed class DanmakuOverlayForm : Form
         _renderer.AddDanmaku(item);
     }
 
-    /// 调弹幕延迟（毫秒）。步进 500ms —— 各平台缓冲差 2.6~3.9 秒，
-    /// 500ms 粒度足够对齐，又不至于要按几十次。
+    /// 快捷键每次调整 500ms，托盘菜单和启动器可微调 100ms。
     private void StepDelay(int deltaMs)
     {
         int next = _config.DanmakuDelayMs + deltaMs;
@@ -960,6 +978,11 @@ internal sealed class DanmakuOverlayForm : Form
 
         int width = rect.Right - rect.Left;
         int height = rect.Bottom - rect.Top;
+        if (_renderer.WaitForResize(width, height, TimeSpan.FromSeconds(stamp / (double)Stopwatch.Frequency)))
+        {
+            HideOverlay();
+            return;
+        }
         int dpi = DpiForm.WindowDpi(this);
         _renderer.SetDisplayDpi(dpi);
         _renderer.Resize(width, height);
@@ -972,7 +995,8 @@ internal sealed class DanmakuOverlayForm : Form
         if (hintChanged) UpdateShortcutHint(width, hintScale, margin);
         Rectangle hintBounds = _hintImage == null ? Rectangle.Empty :
             new Rectangle(margin, Math.Max(0, height - margin - _hintImage.Height), _hintImage.Width, _hintImage.Height);
-        if (composed) hintBounds = _renderer.PlaceShortcutHint(hintBounds);
+        bool transientHint = _statusUntil != 0 || _feedbackUntil != 0;
+        if (composed) hintBounds = _renderer.PlaceOverlayHint(hintBounds, transientHint);
         bool empty = blank && hintBounds.IsEmpty;
         int surfaceWidth = composed && empty ? 1 : width;
         int surfaceHeight = composed && empty ? 1 : ShotPath == null && hintBounds.IsEmpty ? _renderer.OverlaySurfaceHeight : height;
@@ -1005,9 +1029,9 @@ internal sealed class DanmakuOverlayForm : Form
             else
             {
                 _renderer.Draw(_canvasGraphics);
-                hintBounds = _renderer.PlaceShortcutHint(hintBounds);
+                hintBounds = _renderer.PlaceOverlayHint(hintBounds, transientHint);
             }
-            if (_hintImage != null) _canvasGraphics.DrawImageUnscaled(_hintImage, hintBounds.Location);
+            if (_hintImage != null && !hintBounds.IsEmpty) _canvasGraphics.DrawImageUnscaled(_hintImage, hintBounds.Location);
             Rectangle next = Rectangle.Intersect(new Rectangle(0, 0, surfaceWidth, surfaceHeight), _renderer.PaintBounds);
             if (next.Width <= 0 || next.Height <= 0) next = Rectangle.Empty;
             Rectangle dirty = _painted.IsEmpty ? next : next.IsEmpty ? _painted : Rectangle.Union(_painted, next);
@@ -1589,6 +1613,32 @@ internal sealed class DanmakuOverlayForm : Form
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
 
     // ------------------------------------------------------------------ 收件箱
+    // Dropping the oldest message on each arrival can leave an overlay
+    // permanently empty if the queue fills before the chosen delay elapses.
+    // Pace extra arrivals by their actual receipt time and preserve deadlines.
+    private bool KeepDelayedMessage(DanmakuItem item, long arrivedAt)
+    {
+        int count = _pendingDanmaku.Count;
+        if (count >= MaxPendingDanmaku) return false;
+        if (count < DelayWarmup || _config.DanmakuDelayMs <= 0)
+        {
+            _delayCredits = DelayBurst;
+            _lastDelayArrival = arrivedAt;
+            return true;
+        }
+        long elapsed = Math.Max(0, arrivedAt - _lastDelayArrival);
+        _lastDelayArrival = Math.Max(_lastDelayArrival, arrivedAt);
+        int regular = MaxPendingDanmaku - DelayWarmup - DelayBurst - DelayReserve;
+        _delayCredits = Math.Min(DelayBurst, _delayCredits +
+            elapsed * (1000.0 / Stopwatch.Frequency) * regular / _config.DanmakuDelayMs);
+        if (_delayCredits >= 1 && count < MaxPendingDanmaku - DelayReserve)
+        {
+            _delayCredits--;
+            return true;
+        }
+        return _renderer.ImportantForDelay(item);
+    }
+
     private void DrainInbox()
     {
         long start = Stopwatch.GetTimestamp();
@@ -1611,13 +1661,12 @@ internal sealed class DanmakuOverlayForm : Form
                     PendingDanmaku pending;
                     pending.Item = danmaku;
                     pending.ArrivedAt = entry.ArrivedAt;
-                    if (_pendingDanmaku.Count >= MaxPendingDanmaku)
+                    if (!KeepDelayedMessage(danmaku, entry.ArrivedAt))
                     {
-                        _pendingDanmaku.Dequeue();
+                        // Report together with the periodic counts, never write
+                        // diagnostic files repeatedly in the hot frame path.
                         _pendingDropped++;
-                        if (_pendingDropped == 1 || _pendingDropped % 500 == 0)
-                            DanmakuHost.Log("弹幕延迟队列已满（" + MaxPendingDanmaku + "），累计丢弃最旧 "
-                                + _pendingDropped + " 条");
+                        continue;
                     }
                     _pendingDanmaku.Enqueue(pending);
                 }
@@ -2007,7 +2056,10 @@ internal sealed class DanmakuOverlayForm : Form
         // 所以给几个实测值做快捷项，而不是只让用户盲调。
         ToolStripMenuItem delay = new ToolStripMenuItem("弹幕延迟补偿："
             + (_config.DanmakuDelayMs == 0 ? "关闭" : (_config.DanmakuDelayMs / 1000.0).ToString("0.0") + " 秒"));
-        int[] delaySteps = new int[] { 0, 2000, 2500, 3000, 3500, 4000, 5000 };
+        delay.DropDownItems.Add("提前 0.1 秒", null, delegate { StepDelay(-100); }).Enabled = _config.DanmakuDelayMs > 0;
+        delay.DropDownItems.Add("推迟 0.1 秒", null, delegate { StepDelay(100); }).Enabled = _config.DanmakuDelayMs < 15000;
+        delay.DropDownItems.Add(new ToolStripSeparator());
+        int[] delaySteps = new int[] { 0, 2000, 2500, 2600, 3000, 3500, 4000, 5000 };
         foreach (int ms in delaySteps)
         {
             int value = ms;
@@ -2234,6 +2286,7 @@ internal static class DanmakuHost
         string title = "弹幕 · " + LiveHub.PlatformName(platform) + " " + room + (mode == "demo" ? "（演示）" : "");
 
         DanmakuOverlayForm form = new DanmakuOverlayForm(config, configPath, playerPid, title);
+        form.ApplyRoomOverlayMode(mode);
         form.ShotPath = shotPath;
 
         if (mode == "demo")

@@ -213,11 +213,14 @@ internal static partial class LiveHub
                     workbenchWatchGroup, workbenchSettingsGroup });
                 string[] keys = { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" };
                 string[] titles = { "我的收藏", "最近播放", "查找主播", "观看会话", "播放器与画质", "弹幕与 SC 设置", "账号与登录", "本地数据 / 平台状态" };
+                string[] compactTitles = { "收藏", "最近", "搜索", "会话", "播放器", "弹幕", "账号", "数据" };
                 string[] glyphs = { "star", "history", "search", "monitor", "settings", "chat", "user", "folder" };
                 for (int i = 0; i < keys.Length; i++)
                 {
                     string key = keys[i];
-                    WorkbenchNavigationButton nav = new WorkbenchNavigationButton { Name = "workbenchNav_" + key, Text = titles[i], Glyph = glyphs[i] };
+                    WorkbenchNavigationButton nav = new WorkbenchNavigationButton { Name = "workbenchNav_" + key, Text = titles[i],
+                        AccessibleName = titles[i], ShortTitle = compactTitles[i], Glyph = glyphs[i] };
+                    enhanceTip.SetToolTip(nav, titles[i]);
                     nav.Click += delegate { SelectWorkbenchPage(key); };
                     WorkbenchFont(nav, 10.5f, FontStyle.Regular);
                     workbenchNavigation.Add(key, nav); workbenchSidebar.Controls.Add(nav);
@@ -330,9 +333,10 @@ internal static partial class LiveHub
             ModernLabel favoritesHeading = favLabel as ModernLabel;
             if (favoritesHeading != null) favoritesHeading.Role = ModernLabel.RoleKind.Normal;
             WorkbenchFont(favLabel, 14, FontStyle.Bold);
-            workbenchFavoritesHint = WorkbenchLabel("workbenchFavoritesHint", "选择卡片回填房间；双击或回车用 mpv，Shift+回车用 PotPlayer。", true);
+            workbenchFavoritesHint = WorkbenchLabel("workbenchFavoritesHint", "双击或回车按房间偏好播放，Shift+回车用 PotPlayer。右键修改房间设置。", true);
             WorkbenchFont(workbenchFavoritesHint, 12, FontStyle.Regular);
             page.Controls.Add(workbenchFavoritesHint);
+            BuildFavoriteFilters(page);
             workbenchHomeIcon = new WorkbenchGlyph { Name = "workbenchHomeIcon", Tiled = false, IconSize = 16, Glyph = "monitor-play" };
             page.Controls.Add(workbenchHomeIcon);
             workbenchHomeHeader = WorkbenchLabel("workbenchHomeHeader", "正在观看 / 最近打开", false);
@@ -382,7 +386,8 @@ internal static partial class LiveHub
                     bufferBox.SelectedIndex = BufferIndex(row.Target);
                     danmakuBox.SelectedIndex = row.Target.DanmakuMode == "on" ? 1 : row.Target.DanmakuMode == "off" ? 2 : 0;
                 }
-                Launch(row.Session == null ? "mpv" : row.Session.Player);
+                if (row.Session != null) LaunchWithRoomOptions(row.Session.Player, null, row.Target);
+                else Launch(PreferredRoomPlayer(WorkbenchAvatarService.Key(row.Target)));
             });
             row.Card.Controls.AddRange(new Control[] { row.Avatar, row.Title, row.Meta, row.State, row.Reopen });
             workbenchHomeRows.Add(row);
@@ -407,12 +412,13 @@ internal static partial class LiveHub
             ModernLabel recentHeading = recentLabel as ModernLabel;
             if (recentHeading != null) recentHeading.Role = ModernLabel.RoleKind.Normal;
             WorkbenchFont(recentLabel, 14, FontStyle.Bold);
-            workbenchRecentHint = WorkbenchLabel("workbenchRecentHint", "双击用 mpv，Shift+回车用 PotPlayer。", true);
+            workbenchRecentHint = WorkbenchLabel("workbenchRecentHint", "双击按房间偏好播放，Shift+回车用 PotPlayer。", true);
             WorkbenchFont(workbenchRecentHint, 12, FontStyle.Regular);
             recentOpenMpv = WorkbenchButton("recentOpenMpv", "用 mpv 打开选中房间", delegate { LaunchWorkbenchRoom(recentBrowser.SelectedRoomKey, "mpv"); });
             recentOpenPot = WorkbenchButton("recentOpenPot", "用 PotPlayer 打开选中房间", delegate { LaunchWorkbenchRoom(recentBrowser.SelectedRoomKey, "potplayer"); });
             WorkbenchFont(recentOpenMpv, 12, FontStyle.Regular); WorkbenchFont(recentOpenPot, 12, FontStyle.Regular);
             recentBrowser = new WorkbenchRoomBrowser { Name = "recentBrowser", Cards = false, AccessibleName = "最近播放记录" };
+            recentBrowser.DefaultPlayer = PreferredRoomPlayer;
             recentBrowser.SelectionChanged += SelectWorkbenchRoom;
             recentBrowser.OpenRequested += LaunchWorkbenchRoom;
             page.Controls.AddRange(new Control[] { workbenchRecentHint, recentOpenMpv, recentOpenPot, recentBrowser });
@@ -431,7 +437,10 @@ internal static partial class LiveHub
             resyncSession.Name = "workbenchResyncSession"; resyncSession.Text = "重新同步";
             avSyncMark.Name = "workbenchAvSyncMark"; avSyncMark.Text = "标记音画异常";
             enhanceTip.SetToolTip(avSyncMark, "记录选中会话的最新播放器采样和中继计数。");
-            foreach (Button action in new[] { reopen, jumpLive, resyncSession, stopSession, avSyncMark })
+            alternativePlayback.Name = "workbenchAlternative"; alternativePlayback.Text = "换个方式";
+            enhanceTip.SetToolTip(alternativePlayback, "换播放器或切换 B 站直连与中转。另开窗口，保留原会话。");
+            alternativePlayback.Click += delegate { ShowAlternativePlayback(); };
+            foreach (Button action in new[] { reopen, alternativePlayback, jumpLive, resyncSession, stopSession, avSyncMark })
             {
                 action.AutoSize = false;
                 action.Size = new Size(Px(action == reopen ? 190 : action == avSyncMark ? 140 : 110), Px(30));
@@ -439,6 +448,7 @@ internal static partial class LiveHub
                 WorkbenchFont(action, 12, FontStyle.Regular);
                 workbenchSessionActions.Controls.Add(action);
             }
+            BuildMultiView();
             page.Controls.Add(workbenchSessionActions);
             BuildPlaybackHealth(page);
             stopSession.Click += delegate { CloseSelectedPlayback(false); };
@@ -618,6 +628,7 @@ internal static partial class LiveHub
             if (workbenchPage != key)
             {
                 badgeGeneration++; playbackInputRevision++;
+                verificationReturn = null;
                 InvalidateRoomPreview();
             }
             if (key != "favorites") CancelFavoriteShare();
@@ -647,7 +658,7 @@ internal static partial class LiveHub
             if (currentLaunch == null && (string.IsNullOrEmpty(status.Text)
                 || status.Text.StartsWith("选房间", StringComparison.Ordinal) || status.Text == workbenchIdleHint))
             {
-                workbenchIdleHint = key == "favorites" ? "输入房间或选择收藏，回车用 mpv 打开。"
+                workbenchIdleHint = key == "favorites" ? "输入房间或选择收藏，回车按房间偏好打开。"
                     : key == "recent" ? "选择一条记录，可用 mpv 或 PotPlayer 打开。"
                     : key == "lookup" ? "输入昵称、房间链接或抖音号，回车查询。"
                     : key == "sessions" ? "选择会话后可按原播放器和参数重新打开。"
@@ -682,19 +693,25 @@ internal static partial class LiveHub
         private void SelectWorkbenchRoom(string key)
         {
             Target target = Parse(key, platform);
-            if (target != null && target.Platform == platform)
+            if (target != null && CanUseRoomKey(key, target))
             {
-                input.Text = target.Platform == "bili" ? target.Room : key;
+                input.Text = target.Platform == "bili" && platform == "bili" ? target.Room : key;
                 RefreshWorkbenchAvatar(target);
             }
             SyncWorkbenchActions();
+        }
+
+        private bool CanUseRoomKey(string key, Target target)
+        {
+            return target.Platform == platform || (workbenchPage == "favorites" && allPlatforms.Selected
+                && favoritesBrowser.Room(key) != null);
         }
 
         private void LaunchWorkbenchRoom(string key, string player)
         {
             if (!CanStartPlayback) return;
             Target target = Parse(key, platform);
-            if (target == null || target.Platform != platform) return;
+            if (target == null || !CanUseRoomKey(key, target)) return;
             RefreshWorkbenchAvatar(target);
             input.Text = key;
             Launch(player);
@@ -751,6 +768,7 @@ internal static partial class LiveHub
                 CancelMpvSetupDownload(); return;
             }
             else if (potStylePreparation != null) potStylePreparation.Cancel();
+            else if (OfferPlaybackLogin) { RequestPlaybackLogin(); return; }
             SyncWorkbenchActions();
         }
 
@@ -781,23 +799,26 @@ internal static partial class LiveHub
         {
             if (!workbenchReady) return;
             bool canLaunch = CanStartPlayback;
-            bool showCancel = FooterCancelsLaunch || mpvDownload != null || potStylePreparation != null;
+            bool offerLogin = OfferPlaybackLogin;
+            bool showCancel = FooterCancelsLaunch || mpvDownload != null || potStylePreparation != null || offerLogin;
             bool visibilityChanged = workbenchStatusCancelVisible != showCancel;
             workbenchStatusCancelVisible = showCancel;
             if (visibilityChanged) RefreshHealthActions(SelectedPlaybackSession());
             workbenchStatusCancel.Text = FooterCancelsLaunch ? "取消启动" : mpvDownload != null ? "取消下载"
-                : potStylePreparation != null ? "取消外观准备" : "取消启动";
+                : potStylePreparation != null ? "取消外观准备"
+                : offerLogin ? (verificationReturn != null && verificationReturn.Stamp != null ? "继续原房间" : "验证抖音") : "取消启动";
             sidebarMpv.Text = mpvDownload != null ? "取消下载" : "更新 mpv";
             getMpv.Text = mpvDownload != null ? "取消下载" : "安装或更新 mpv";
             sidebarMpv.Enabled = getMpv.Enabled = mpvDownload != null ? !mpvDownload.IsCancellationRequested : !pickingPlaybackTool;
             pickPlayer.Enabled = playerBox.Enabled = !pickingPlaybackTool;
             workbenchStatusCancel.Visible = showCancel;
             workbenchStatusCancel.Enabled = FooterCancelsLaunch ? cancelLaunch.Enabled : mpvDownload != null
-                ? !mpvDownload.IsCancellationRequested : potStylePreparation != null && !potStylePreparation.IsCancellationRequested;
+                ? !mpvDownload.IsCancellationRequested : potStylePreparation != null ? !potStylePreparation.IsCancellationRequested : offerLogin;
             recentOpenMpv.Enabled = recentOpenPot.Enabled = canLaunch && recentBrowser.SelectedRoomKey != null;
             favoritesBrowser.Enabled = recentBrowser.Enabled = canLaunch;
             addFav.Enabled = importFav.Enabled = exportFav.Enabled = !favoritesTransferBusy;
             delFav.Enabled = !favoritesTransferBusy && favoritesBrowser.SelectedRoomKey != null;
+            RefreshRoomHint();
             foreach (HomeSessionRow row in workbenchHomeRows) row.Reopen.Enabled = canLaunch && row.Target != null;
             foreach (KeyValuePair<string, ModernButton> pair in recentPlatformButtons) pair.Value.Selected = pair.Key == platform;
             if (visibilityChanged) LayoutWorkbench(true);
@@ -845,6 +866,7 @@ internal static partial class LiveHub
         private void RefreshWorkbenchHomeSession()
         {
             if (!workbenchReady) return;
+            RefreshWatching();
             List<PlaybackSession> recentSessions = new List<PlaybackSession>();
             List<KeyValuePair<string, HistoryEntry>> recentHistory = new List<KeyValuePair<string, HistoryEntry>>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -933,19 +955,20 @@ internal static partial class LiveHub
         private void RefreshWorkbenchRooms()
         {
             if (!workbenchReady) return;
-            List<WorkbenchRoomItem> favoriteItems = new List<WorkbenchRoomItem>();
-            foreach (KeyValuePair<string, string> entry in currentFavorites)
+            homeItems.Clear();
+            foreach (KeyValuePair<string, string> entry in HomeSource)
             {
-                Target target = Parse(entry.Value, "bili");
-                if (target == null) continue;
-                RoomStateKind kind; bool known = roomBadges.TryGetValue(target.Platform + ":" + target.Room, out kind);
-                favoriteItems.Add(new WorkbenchRoomItem { Key = target.Platform + ":" + target.Room, Name = entry.Key, Room = target.Room,
-                    AvatarUrl = workbenchAvatars.Get(target.Platform + ":" + target.Room),
-                    AvatarPng = workbenchAvatars.ImageBytes(target.Platform + ":" + target.Room),
-                    Meta = PlatformName(target.Platform) + " · " + target.Room,
-                    State = known ? RoomStateLabel(target.Platform, kind) : badgeScheduler.IsPending(target.Platform + ":" + target.Room) ? "查询中" : "待检测",
-                    StateHint = BadgeHint(target.Platform + ":" + target.Room), Live = known && kind == RoomStateKind.Live,
-                    Accent = PlatformAccent(target.Platform) });
+                string key = favoriteKeysByValue[entry.Value];
+                Target target = badgeCandidates[key];
+                RoomStateKind kind; bool known = roomBadges.TryGetValue(key, out kind);
+                var card = new WorkbenchRoomItem { Key = key, Name = entry.Key, Room = target.Room,
+                    AvatarUrl = workbenchAvatars.Get(key), AvatarPng = workbenchAvatars.ImageBytes(key),
+                    State = known ? RoomStateLabel(target.Platform, kind) : badgeScheduler.IsPending(key) ? "查询中" : "待检测",
+                    Starred = IsStarred(key), Watching = watching.Contains(key), Live = known && kind == RoomStateKind.Live,
+                    Accent = PlatformAccent(target.Platform) };
+                card.Meta = FavoriteMeta(card);
+                card.StateHint = FavoriteTip(card);
+                homeItems.Add(key, card);
             }
             List<WorkbenchRoomItem> recentItems = new List<WorkbenchRoomItem>();
             foreach (HistoryEntry entry in currentHistory)
@@ -959,8 +982,8 @@ internal static partial class LiveHub
                     StateHint = BadgeHint(platform + ":" + entry.Room), Live = known && kind == RoomStateKind.Live,
                     Accent = PlatformAccent(platform) });
             }
-            favoritesBrowser.SetItems(favoriteItems); recentBrowser.SetItems(recentItems);
-            SyncWorkbenchActions();
+            recentBrowser.SetItems(recentItems);
+            FilterHomeCards();
             PumpWorkbenchAvatars();
         }
 
@@ -1090,17 +1113,23 @@ internal static partial class LiveHub
             int inner = width - pad * 2;
             int y = Px(8), x = pad;
             // Platform bar inside the launch card (draft: 30px pills, quiet help link).
+            bool compact = inner < Px(700);
+            bool fold = compact && form.ClientSize.Height < Px(680) && inner >= Px(350);
+            bool expanded = !fold || showCompactOptions;
             int tabGap = Px(6);
-            int tabWidth = Math.Min(Px(72), Math.Max(Px(46), (inner - Px(120)) / 4));
+            int tabWidth = Math.Min(Px(72), Math.Max(Px(40), (inner - Px(fold ? 186 : 120)) / 4));
             foreach (string p in platforms)
             {
                 platformButtons[p].SetBounds(x, y, tabWidth, Px(30)); x += tabWidth + tabGap;
             }
-            inputHelp.SetBounds(width - pad - Px(88), y, Px(88), Px(30));
+            int helpWidth = Px(fold ? 66 : 88);
+            inputHelp.SetBounds(width - pad - helpWidth, y, helpWidth, Px(30));
+            compactOptions.Visible = fold;
+            compactOptions.Text = expanded ? "收起选项" : "播放选项";
+            compactOptions.SetBounds(inputHelp.Left - gap - Px(76), y, Px(76), Px(30));
             workbenchPlatformStrip.SetBounds(pad - Px(3), y - Px(3),
                 4 * tabWidth + 3 * tabGap + Px(6), Px(36));
             y += Px(30) + Px(8);
-            bool compact = inner < Px(700);
             if (!compact)
             {
                 int cancelWidth = Px(72), potWidth = Px(160), mpvWidth = Px(155);
@@ -1113,19 +1142,21 @@ internal static partial class LiveHub
             else
             {
                 input.SetBounds(pad, y, inner, Px(36)); y += Px(36) + Px(6);
-                int cancelWidth = Px(56);
+                int cancelWidth = Px(70);
                 int playWidth = Math.Max(Px(110), (inner - gap * 2 - cancelWidth) / 2);
                 openMpv.SetBounds(pad, y, playWidth, Px(32)); openPot.SetBounds(openMpv.Right + gap, y, playWidth, Px(32));
                 cancelLaunch.SetBounds(openPot.Right + gap, y, Math.Max(Px(48), width - pad - openPot.Right - gap), Px(32));
-                y += Px(32) + Px(10);
+                y += Px(32) + (expanded ? Px(10) : 0);
             }
             Control[] labels = { qualityLabel, bufferLabel, danmakuLabel, scLabel, enhanceLabel };
             ComboBox[] boxes = { qualityBox, bufferBox, danmakuBox, scBox, enhanceBox };
-            int columns = inner >= Px(680) ? 5 : inner >= Px(420) ? 3 : 2;
+            int columns = inner >= Px(680) ? 5 : inner >= Px(380) ? 3 : 2;
             int columnGap = Px(10), cell = (inner - columnGap * (columns - 1)) / columns;
             int labelHeight = Px(14), comboHeight = Px(27);
             for (int i = 0; i < boxes.Length; i++)
             {
+                boxes[i].Visible = labels[i].Visible = workbenchScopeLabels[i].Visible = expanded;
+                if (!expanded) continue;
                 int left = pad + (i % columns) * (cell + columnGap);
                 int top = y + (i / columns) * (labelHeight + Px(3) + comboHeight + Px(8));
                 ((Label)labels[i]).TextAlign = ContentAlignment.MiddleLeft;
@@ -1139,6 +1170,8 @@ internal static partial class LiveHub
                 labels[i].SetBounds(left, top, Math.Max(Px(40), cell - scopeWidth - Px(4)), labelHeight);
                 boxes[i].SetBounds(left, top + labelHeight + Px(3), cell, comboHeight);
             }
+            int collapsedBottom = y + Px(8);
+            workbenchLaunchHint.Visible = danmakuSettings.Visible = expanded;
             int rows = (boxes.Length + columns - 1) / columns;
             y += rows * (labelHeight + Px(3) + comboHeight) + (rows - 1) * Px(8) + Px(6);
             int hintWidth = Math.Max(Px(100), inner - Px(140));
@@ -1147,24 +1180,11 @@ internal static partial class LiveHub
             workbenchLaunchHint.SetBounds(pad, y, hintWidth, hintHeight);
             int noteHeight = Math.Max(hintHeight, Px(24));
             danmakuSettings.SetBounds(width - pad - Px(104), y + Math.Max(0, (noteHeight - Px(24)) / 2), Px(104), Px(24));
-            int launchBottom = y + noteHeight + Px(8);
+            int launchBottom = expanded ? y + noteHeight + Px(8) : collapsedBottom;
             int origin = page.AutoScrollPosition.Y;
             workbenchLaunch.SetBounds(0, origin, width, launchBottom);
-            y = origin + launchBottom + Px(12);
-            // 收藏区标题 + 四个操作按钮：导入 / 导出 / 加入 / 删除（右对齐）。
-            // 窄窗口（页面宽 < 760）按 Rust 版收窄按钮并换短文案，保证不重叠、不被裁切。
-            bool tight = width < Px(760);
-            int actionWidth = tight ? Px(80) : Px(104);
-            int actionGap = Px(6);
-            int actionSpan = actionWidth * 4 + actionGap * 3;
-            importFav.Text = tight ? "导入" : "导入收藏";
-            exportFav.Text = tight ? "导出" : "导出收藏";
-            favLabel.SetBounds(0, y + Px(5), Math.Max(Px(80), width - actionSpan - Px(10)), Px(20));
-            importFav.SetBounds(width - actionSpan, y, actionWidth, Px(30));
-            exportFav.SetBounds(importFav.Right + actionGap, y, actionWidth, Px(30));
-            addFav.SetBounds(exportFav.Right + actionGap, y, actionWidth, Px(30));
-            delFav.SetBounds(addFav.Right + actionGap, y, actionWidth, Px(30));
-            y += Px(30) + Px(6);
+            y = origin + launchBottom + Px(expanded ? 12 : 6);
+            y = LayoutFavoriteBar(width, y);
             // 宽窗口把「正在观看 / 最近打开」放到收藏卡右侧：横向用满宽度、纵向省掉一整段
             // （用户原话「上下太长、左右宽度不够」）。窄窗口保持原来的上下堆叠。
             bool wideTail = inner >= Px(960);

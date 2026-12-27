@@ -42,6 +42,8 @@ internal static partial class LiveHub
     private static string RelayUrlCachedKey;
     private static string RelayUrlCachedUrl;
     private static long RelayUrlCachedAt;
+    private static long verifyUntil;
+    private static string verifyKey;
     private static string RelayReplayUnavailableKey;
     private static string RelayReplayUnavailableState;
     private static long RelayReplayUnavailableUntil;
@@ -172,6 +174,19 @@ internal static partial class LiveHub
         }
         string failureReason;
         string direct = adapter.ResolveStreamUrl(target, out offline, out failureReason);
+        if (platform == "douyin")
+        {
+            lock (relayResolveGate)
+            {
+                verifyKey = room;
+                verifyUntil = failureReason == "VERIFICATION" ? PlaybackMs() + 15000 : 0;
+            }
+            if (failureReason == "VERIFICATION")
+            {
+                PlatformHealth.Record(platform, "playback", "auth-required");
+                return null;
+            }
+        }
         PlatformHealth.ResolutionResult(platform, direct, offline);
         if (direct != null) return direct;
         if (offline) return null;      // 上游明确没在播（能判的平台自己会置位）

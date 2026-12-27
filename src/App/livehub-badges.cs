@@ -20,6 +20,7 @@ internal sealed class BadgeScheduler
     private readonly Dictionary<string, DateTime> platformCooldown = new Dictionary<string, DateTime>(StringComparer.Ordinal);
     private readonly HashSet<string> pending = new HashSet<string>(StringComparer.Ordinal);
     private DateTime nextStart;
+    private bool lastWasReminder;
 
     internal bool IsPending(string room) { return pending.Contains(room); }
 
@@ -37,6 +38,12 @@ internal sealed class BadgeScheduler
 
     internal string TryStart(IList<string> orderedKeys, ISet<string> visible, DateTime now)
     {
+        return TryStartWithReminders(orderedKeys, visible, null, now);
+    }
+
+    internal string TryStartWithReminders(IList<string> orderedKeys, ISet<string> visible,
+        ISet<string> reminders, DateTime now)
+    {
         if (pending.Count >= MaxInFlight || now < nextStart) return null;
         string best = null, bestPlatform = null;
         int bestPriority = int.MaxValue;
@@ -49,7 +56,10 @@ internal sealed class BadgeScheduler
             Attempt prior;
             bool visited = attempts.TryGetValue(key, out prior);
             if (visited && now < prior.Due) continue;
-            int priority = (visited ? 2 : 0) + (visible.Contains(key) ? 0 : 1);
+            // A long first sweep must not postpone an opt-in reminder for
+            // hours. Alternate that priority with regular checks under load.
+            int priority = (visited ? 3 : 0) + (visible.Contains(key) ? 0 : 2);
+            if (!lastWasReminder && reminders != null && reminders.Contains(key)) priority = Math.Min(priority, 1);
             DateTime lastResult = visited ? prior.LastResult : DateTime.MinValue;
             if (priority > bestPriority || (priority == bestPriority && lastResult >= oldest)) continue;
             best = key; bestPlatform = platform; bestPriority = priority; oldest = lastResult;
@@ -57,6 +67,7 @@ internal sealed class BadgeScheduler
         }
         if (best != null)
         {
+            lastWasReminder = reminders != null && reminders.Contains(best);
             pending.Add(best);
             nextStart = now.AddMilliseconds(150);
             nextPlatformStart[bestPlatform] = now.AddMilliseconds(500);

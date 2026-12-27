@@ -351,8 +351,8 @@ internal static partial class LiveHub
             failureReason = null;
             if (target != null)
             {
-                string url = ResolveDouyinUrl(target.Room, out offline);
-                if (url == null && !offline) failureReason = "未解析到可用直链";
+                string url = ResolveDouyinForRelay(target.Room, out offline, out failureReason);
+                if (url == null && !offline && failureReason == null) failureReason = "未解析到可用直链";
                 return url;
             }
             failureReason = "房间参数无效";

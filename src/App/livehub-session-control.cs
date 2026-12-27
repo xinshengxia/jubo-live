@@ -80,8 +80,47 @@ internal static partial class LiveHub
         catch (Exception ex) { error = "停止会话失败：" + ex.GetType().Name; return false; }
     }
 
+    // Explicit retries never take ownership of the original player. Keep its
+    // launch choices, but not connection handles, signed URLs or live counters.
+    private static Target AlternateTarget(Target source, string player, bool flipRoute)
+    {
+        Target target = ReplacementTarget(source, 0);
+        target.KeepPlaybackRoute = true;
+        if (flipRoute && source.Platform == "bili") target.RelayBiliFlv = !source.RelayBiliFlv;
+        if (player != "mpv") target.Economical = false;
+        if (player != "potplayer") target.PotResume = false;
+        return target;
+    }
+
     private sealed partial class LauncherUi
     {
+        private readonly ModernButton alternativePlayback = new ModernButton();
+
+        private void ShowAlternativePlayback()
+        {
+            PlaybackSession session = SelectedPlaybackSession();
+            if (session == null || !CanStartPlayback) return;
+            string other = session.Player == "potplayer" ? "mpv" : "potplayer";
+            var menu = new ContextMenuStrip { ShowImageMargin = false };
+            menu.Items.Add("另开 " + (other == "mpv" ? "mpv" : "PotPlayer"), null,
+                delegate { OpenAlternativePlayback(session, other, false); });
+            if (session.Target.Platform == "bili")
+                menu.Items.Add(session.Target.RelayBiliFlv ? "另开 B 站直连" : "另开 B 站，优先中转 FLV", null,
+                    delegate { OpenAlternativePlayback(session, session.Player, true); });
+            menu.Closed += delegate { menu.Dispose(); };
+            menu.Show(alternativePlayback, new System.Drawing.Point(0, alternativePlayback.Height));
+        }
+
+        private async void OpenAlternativePlayback(PlaybackSession session, string player, bool flipRoute)
+        {
+            if (!CanStartPlayback || !ReferenceEquals(SelectedPlaybackSession(), session)
+                || !sessions.Contains(session)) return;
+            if (!PlayerFileLooksValid(CurrentToolPath(player)) && !await SelectPlayerProgram(player, true)) return;
+            if (form.IsDisposed || !CanStartPlayback || !ReferenceEquals(SelectedPlaybackSession(), session)
+                || !sessions.Contains(session)) return;
+            LaunchTarget(AlternateTarget(session.Target, player, flipRoute), player);
+        }
+
         private PlaybackSession SelectedPlaybackSession()
         {
             return sessionsList.SelectedItems.Count == 0 ? null : sessionsList.SelectedItems[0].Tag as PlaybackSession;
@@ -99,7 +138,10 @@ internal static partial class LiveHub
             resyncSession.Enabled = CanStartPlayback && attached;
             // 重新打开保留原语义：会话结束后仍可用（就是「重开刚才的房间」）。
             reopen.Enabled = CanStartPlayback && session != null;
+            alternativePlayback.Enabled = CanStartPlayback && session != null;
             RefreshHealthActions(session);
+            if (workbenchReady && workbenchPage == "sessions" &&
+                (OfferPlaybackLogin || workbenchStatusCancel.Text == "验证抖音")) SyncWorkbenchActions();
             UpdateSessionSyncDiagnostics();
         }
 

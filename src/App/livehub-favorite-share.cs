@@ -16,6 +16,23 @@ internal static partial class LiveHub
     private sealed class RoomInputTextBox : TextBox
     {
         private const int PasteMessage = 0x0302;
+        private bool composing;
+        internal Action<bool> Submit;
+
+        protected override bool IsInputKey(Keys key)
+        {
+            return (key & Keys.KeyCode) == Keys.Enter || base.IsInputKey(key);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (!composing && e.KeyCode == Keys.Enter)
+            {
+                e.Handled = e.SuppressKeyPress = true;
+                if (Submit != null && (e.KeyData == Keys.Enter || e.KeyData == (Keys.Shift | Keys.Enter))) Submit(e.Shift);
+            }
+            base.OnKeyDown(e);
+        }
 
         private bool PasteMultilineShare()
         {
@@ -37,6 +54,8 @@ internal static partial class LiveHub
 
         protected override void WndProc(ref Message message)
         {
+            if (message.Msg == 0x010D) composing = true;       // WM_IME_STARTCOMPOSITION
+            if (message.Msg == 0x010E || message.Msg == 0x0008) composing = false;
             if (message.Msg != PasteMessage || !PasteMultilineShare()) base.WndProc(ref message);
         }
     }

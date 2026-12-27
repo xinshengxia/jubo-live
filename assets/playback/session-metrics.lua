@@ -6,6 +6,8 @@ if not state or state == "" then return end
 local pid = mp.get_property_number("pid")
 if not pid then return end
 local loaded, generation = false, 0
+local entry_id, owned, restart_seen = "", false, false
+local early_generation, early_entry
 local retrying, detached = false, false
 local route_timer, sample_timer
 local pending_phase = false
@@ -40,7 +42,7 @@ local function sample()
     if detached and not pending_phase and sample_timer then sample_timer:kill() end
     local now = os.time()
     local values = {"-", "-", "-", "-"}
-    if loaded and not mp.get_property_native("idle-active") then
+    if owned and loaded and not mp.get_property_native("idle-active") then
         values[1] = number("avsync", 1000, "%.3f", true)
         values[2] = number("decoder-frame-drop-count", 1, "%.0f")
         values[3] = number("frame-drop-count", 1, "%.0f")
@@ -53,29 +55,61 @@ local function sample()
         elseif mp.get_property_native("pause") then mode = "paused"
         elseif mp.get_property_native("seeking") then mode = "seeking"
         elseif retrying or mp.get_property_native("eof-reached") then mode = "retrying"
-        elseif mp.get_property_native("idle-active") or not loaded then mode = "idle"
+        elseif mp.get_property_native("idle-active") or not loaded or not owned then mode = "idle"
         elseif mp.get_property_native("paused-for-cache") then mode = "buffering" end
         f:write(string.format("v3 %d %d %s %s %s %s %d\n", now, pid, table.concat(values, " "),
-            loaded and phase == "playing" and "playing" or "waiting",
-            detached and "-" or number("time-pos", 1000, "%.0f"), mode, generation))
+            owned and loaded and phase == "playing" and "playing" or "waiting",
+            (detached or not owned) and "-" or number("time-pos", 1000, "%.0f"), mode, generation))
         f:close()
     end
 end
-mp.register_script_message("livehub-retry-state", function(value)
+local function confirm_media()
+    if detached or not loaded or not owned or not restart_seen then return end
+    for _, track in ipairs(mp.get_property_native("track-list") or {}) do
+        if track.selected and (track.type == "audio" or track.type == "video") then
+            playback_phase("playing")
+            sample()
+            return
+        end
+    end
+end
+
+mp.register_script_message("livehub-retry-state", function(value, serial, entry)
     if detached then return end
-    retrying = value == "busy"
     if value == "detached" then
-        detached, loaded = true, false
+        detached, loaded, owned = true, false, false
         if route_timer then route_timer:kill() end
         playback_phase("detached")
         sample()
+        return
+    end
+    -- The resync script owns the replacement decision. A different file
+    -- can already be playing before its detach message reaches this script.
+    -- Acknowledge only a matching, internally accepted reload, in either
+    -- event order. Do not transmit a URL or a path between scripts.
+    local n, id = tonumber(serial), tostring(entry or "")
+    if n and n ~= generation then
+        if value == "clear" and n == generation + 1 then
+            early_generation, early_entry = n, id
+        end
+        return
+    end
+    if n and id ~= entry_id then return end
+    retrying = value == "busy"
+    if value == "clear" and n == generation and generation > 1 then
+        owned = true
+        confirm_media()
     end
 end)
 playback_phase("waiting")
 flush_phase()
-mp.register_event("start-file", function()
+mp.register_event("start-file", function(event)
     if detached then return end
     quality, loaded, generation = 0, false, generation + 1
+    entry_id, restart_seen = tostring(event and event.playlist_entry_id or ""), false
+    owned = generation == 1 or (early_generation == generation and early_entry == entry_id)
+    if owned then retrying = false end
+    early_generation, early_entry = nil, nil
     playback_phase("loading")
     sample()
 end)
@@ -86,17 +120,12 @@ mp.register_event("file-loaded", function()
 end)
 mp.register_event("playback-restart", function()
     if not loaded then return end
-    for _, track in ipairs(mp.get_property_native("track-list") or {}) do
-        if track.selected and (track.type == "audio" or track.type == "video") then
-            playback_phase("playing")
-            sample()
-            return
-        end
-    end
+    restart_seen = true
+    confirm_media()
 end)
 mp.register_event("end-file", function(event)
     if detached then return end
-    loaded = false
+    loaded, restart_seen = false, false
     if event.reason == "error" or event.reason == "eof" then playback_phase("retrying")
     else playback_phase("ended") end
     sample()
@@ -105,7 +134,7 @@ sample_timer = mp.add_periodic_timer(1, sample)
 -- The launcher only writes this file when the Windows playback endpoint changes.
 local route_sequence = 0
 local function follow_default_audio_device()
-    if detached then return end
+    if detached or not owned then return end
     local f = io.open(state .. ".audio-route", "rb")
     if not f then return end
     local owner, sequence = (f:read(64) or ""):match("^(%d+) (%d+)\n$")

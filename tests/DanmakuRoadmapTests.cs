@@ -14,6 +14,11 @@ internal static partial class HardeningTests
     {
         TestRunner.Add("弹幕-完善", "逆向、混排、缩放及高级文字降级", TestRoadmapDirections);
         TestRunner.Add("弹幕-完善", "准入洪水、队列上限和统计守恒", TestRoadmapAdmission);
+        TestRunner.Add("弹幕-完善", "长延迟洪水仍按时显示", TestPacedDelay);
+        TestRunner.Add("弹幕-完善", "八小时虚拟时钟事件与留言回收", TestLongChatClock);
+        TestRunner.Add("弹幕-完善", "自动限流保留高亮与新消息", TestAdaptiveAdmission);
+        TestRunner.Add("弹幕-完善", "满载事件去重与进场过滤", TestRollingEventHistory);
+        TestRunner.Add("弹幕-完善", "临时缩小与留言遮挡", TestCollapsedResizeAndHints);
         TestRunner.Add("弹幕-完善", "排队重复合并与限时释放", TestRoadmapQueuedMerge);
         TestRunner.Add("弹幕-完善", "新帧入队前回收超时消息", TestAdmissionExpiryBeforeFrame);
         TestRunner.Add("弹幕-完善", "系统校时不影响短队列", TestAdmissionClockJump);
@@ -59,6 +64,166 @@ internal static partial class HardeningTests
             Check((string)DanmakuScene.Get(last, "Label") == "高级内容纯文字", "高级 JSON 只显示文字内容");
             long unsupported = RoadmapCounter(scene, "Unsupported"); scene.Add("script-like text", 8);
             Check(RoadmapCounter(scene, "Unsupported") == unsupported + 1, "脚本模式不执行并有不支持统计");
+        }
+    }
+    private static void TestLongChatClock()
+    {
+        // 1,920 bursts spanning eight virtual hours. This checks deadlines,
+        // replay IDs and bounded histories, not a real-time soak or GPU load.
+        using (var scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "ShowGift", true);
+            scene.Configure();
+            IList cards = (IList)DanmakuScene.Get(scene.Renderer, "_superChats");
+            IList events = (IList)DanmakuScene.Get(scene.Renderer, "_events");
+            int peak = 0;
+            for (int slot = 1; slot <= 1920; slot++)
+            {
+                now = now.AddSeconds(15);
+                scene.Call("Advance", now, 15f);
+                object card = Activator.CreateInstance(DanmakuType("SuperChatItem"));
+                DanmakuScene.Set(card, "Id", (long)slot);
+                DanmakuScene.Set(card, "DurationSec", 60);
+                DanmakuScene.Set(card, "ExpiresAt", now.AddSeconds(60));
+                scene.Call("AddSuperChat", card);
+                if (slot % 5 == 0) scene.Call("RemoveSuperChat", (long)slot);
+                scene.Call("AddSuperChat", card);
+                peak = Math.Max(peak, cards.Count);
+                if (slot % 5 == 0)
+                    foreach (object row in cards)
+                        if ((long)DanmakuScene.Get(row, "Id") == slot) throw new Exception("撤回后又补回");
+                for (int n = 0; n < 10; n++)
+                    scene.Call("AddLiveEvent", RoadmapEvent("Gift", 101, slot + "-" + n, 1, false));
+                if (events.Count != 1 || (int)DanmakuScene.Get(events[0], "Delta") != 10)
+                    throw new Exception("礼物合并跨过了失效时间");
+            }
+            Check(peak == 4 && ((ICollection)DanmakuScene.Get(scene.Renderer, "_scHistory")).Count == 1024,
+                "八小时虚拟时钟下，同屏留言最多四张，重播记录按上限轮换");
+            now = now.AddSeconds(61);
+            scene.Call("Advance", now, 61f);
+            Check(cards.Count == 0 && events.Count == 0 && (long)DanmakuScene.Get(scene.Renderer, "EventReceived") == 19200,
+                "虚拟长播结束后所有卡片与事件行释放");
+        }
+    }
+    private static void TestPacedDelay()
+    {
+        foreach (int rate in new[] { 100, 500 })
+        using (var scene = new DanmakuScene(1280, 720))
+        {
+            var start = DateTime.UtcNow;
+            var now = start;
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "DanmakuDelayMs", 15000);
+            DanmakuScene.Set(scene.Config, "BlockDuplicate", true);
+            DanmakuScene.Set(scene.Config, "PinKeywords", new[] { "重点" });
+            scene.Configure();
+            object form = LogicAuditOverlay(scene);
+            long tick = 0;
+            DanmakuScene.Set(form, "ArrivalClock", new Func<long>(delegate { return tick; }));
+            var queue = (ICollection)DanmakuScene.Get(form, "_pendingDanmaku");
+            int peak = 0, first = -1, visibleSeconds = 0;
+            long last = 0;
+            for (int ms = 0; ms < 22000; ms += 1000 / rate)
+            {
+                tick = LogicAuditMs(ms);
+                now = start.AddMilliseconds(ms);
+                LogicAuditPost(form, ms == 5010 ? "重点" : "合成 " + ms / 1000);
+                peak = Math.Max(peak, queue.Count);
+                if (ms % 40 == 0)
+                {
+                    LogicAuditRelease(form, tick);
+                    scene.Call("Advance", now, 0.04f);
+                    long received = RoadmapCounter(scene, "Received");
+                    if (received > 0 && first < 0) first = ms;
+                    if (ms % 1000 == 0 && ms >= 15000)
+                    {
+                        if (received > last) visibleSeconds++;
+                        last = received;
+                    }
+                }
+            }
+            long count = RoadmapCounter(scene, "Received");
+            Console.WriteLine("paced-delay rate={0} peak={1} firstMs={2} delivered={3} nonEmptySeconds={4}", rate, peak, first, count, visibleSeconds);
+            Check(peak <= 2048 && first == 15000 && visibleSeconds == 7, "高负载保证延迟下界和连续投递，输入 " + rate + " 条/秒");
+            Check(count > 0 && (rate != 100 || count >= 690), "额定流量不因长延迟而被提前挤出");
+            bool hasPin = false;
+            foreach (object row in scene.Flying)
+                if ((bool)DanmakuScene.Get(DanmakuScene.Get(row, "Source"), "Pinned")) hasPin = true;
+            Check(hasPin, "压力流中保留置顶消息");
+        }
+    }
+    private static void TestAdaptiveAdmission()
+    {
+        using (var scene = new DanmakuScene(1280, 720))
+        {
+            var now = DateTime.UtcNow;
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "SmoothDanmaku", true);
+            DanmakuScene.Set(scene.Config, "MaxOnScreen", 40);
+            DanmakuScene.Set(scene.Config, "QueueWaitMs", 800);
+            DanmakuScene.Set(scene.Config, "HighlightKeywords", new[] { "重点" });
+            scene.Configure();
+            scene.Add("首条", 1);
+            for (int n = 0; n < 100; n++) scene.Add("普通 " + n, 1);
+            scene.Add("重点", 1);
+            Check(RoadmapCounter(scene, "Pending") == 4, "五条每秒对应八百毫秒最多四个候选");
+            now = now.AddMilliseconds(200);
+            scene.Add("后来", 1);
+            scene.Call("Advance", now, 0.2f);
+            Check(scene.Flying.Count == 2 && LogicAuditFlyingText(scene, 1) == "重点",
+                "新收件不能越过已排队的高亮");
+            Check(RoadmapCounter(scene, "QueueFull") + RoadmapCounter(scene, "Pending") + RoadmapCounter(scene, "Displayed") == 103,
+                "自动队列淘汰计数守恒");
+        }
+    }
+    private static void TestRollingEventHistory()
+    {
+        using (var scene = new DanmakuScene(1280, 720))
+        {
+            DateTime now = DateTime.UtcNow;
+            scene.SimulateClock(delegate { return now; });
+            DanmakuScene.Set(scene.Config, "ShowGift", true);
+            DanmakuScene.Set(scene.Config, "ShowEnterMessage", true);
+            DanmakuScene.Set(scene.Config, "BlockKeywords", new[] { "进入直播间" });
+            scene.Configure();
+            for (int n = 1; n <= 513; n++) scene.Call("AddLiveEvent", RoadmapEvent("Gift", 101, "send-" + n, 1, false));
+            scene.Call("AddLiveEvent", RoadmapEvent("Gift", 101, "send-512", 1, false));
+            var active = (IList)DanmakuScene.Get(scene.Renderer, "_events");
+            Check((int)DanmakuScene.Get(active[0], "Delta") == 513, "跨过 512 条去重边界仍忽略近期重播");
+            scene.Call("AddLiveEvent", RoadmapEvent("Enter", 102, "send-511", 1, false));
+            scene.Call("AddLiveEvent", RoadmapEvent("Follow", 102, "send-511", 1, false));
+            Check(active.Count == 2 && (long)DanmakuScene.Get(scene.Renderer, "EventFiltered") == 1,
+                "进场和关注可单独过滤，不同事件类型的同号消息独立去重");
+            now = now.AddSeconds(16);
+            scene.Call("AddLiveEvent", RoadmapEvent("Gift", 101, "send-512", 1, false));
+            Check(active.Count == 1 && (int)DanmakuScene.Get(active[0], "Delta") == 1, "过期去重记录释放");
+        }
+    }
+    private static void TestCollapsedResizeAndHints()
+    {
+        using (var scene = new DanmakuScene(360, 240))
+        {
+            scene.Add("在飞", 1);
+            scene.Step(1f);
+            float remaining = FlightRemaining(scene, scene.Flying[0]);
+            Check((bool)scene.Call("WaitForResize", 24, 24, TimeSpan.Zero)
+                && (bool)scene.Call("WaitForResize", 24, 24, TimeSpan.FromMilliseconds(100)), "全屏过渡不按瞬时缩略图重排");
+            Check(!(bool)scene.Call("WaitForResize", 1280, 720, TimeSpan.FromMilliseconds(110)), "恢复正常画面立即更新");
+            scene.Resize(1280, 720);
+            Check(scene.Flying.Count == 1 && Math.Abs(FlightRemaining(scene, scene.Flying[0]) - remaining) < 0.01f,
+                "跨过瞬时尺寸后飞行时钟连续");
+            Check((bool)scene.Call("WaitForResize", 28, 24, TimeSpan.FromSeconds(1))
+                && !(bool)scene.Call("WaitForResize", 28, 24, TimeSpan.FromSeconds(1.13)), "常驻小窗可重新排版");
+            scene.Resize(360, 240);
+            Rectangle hint = new Rectangle(8, 205, 140, 22);
+            DanmakuScene.Set(scene.Renderer, "_scReserved", new RectangleF(0, 6, 190, 230));
+            Rectangle moved = (Rectangle)scene.Call("PlaceOverlayHint", hint, false);
+            Check(moved.Left >= 190 && moved.Right <= 360, "满高左侧留言让常驻提示移到右侧");
+            DanmakuScene.Set(scene.Renderer, "_scReserved", new RectangleF(0, 6, 330, 230));
+            Check(((Rectangle)scene.Call("PlaceOverlayHint", hint, false)).IsEmpty
+                && !((Rectangle)scene.Call("PlaceOverlayHint", hint, true)).IsEmpty, "无空间隐藏常驻文字，保留错误提示");
         }
     }
     private static void TestRoadmapAdmission()

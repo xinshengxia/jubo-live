@@ -8,6 +8,38 @@ using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
+    // The native response is already available when the launcher chooses
+    // between FLV and HLS. Reuse only a known FLV CDN for that fresh relay.
+    // Unknown CDN families still go through normal resolution in the child.
+    private static bool IsBiliFirstAddress(string url)
+    {
+        Uri uri;
+        return !string.IsNullOrEmpty(url) && url.Length <= 4096
+            && System.Text.Encoding.UTF8.GetByteCount(url) <= 4096
+            && !Regex.IsMatch(url, @"[\x00-\x20\x7f\\]") && Uri.TryCreate(url, UriKind.Absolute, out uri)
+            && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+            && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Fragment)
+            && uri.HostNameType == UriHostNameType.Dns
+            && (uri.IdnHost.EndsWith(".bilivideo.com", StringComparison.OrdinalIgnoreCase)
+                || uri.IdnHost.EndsWith(".bilivideo.cn", StringComparison.OrdinalIgnoreCase)
+                || uri.IdnHost.EndsWith(".bilivideo.net", StringComparison.OrdinalIgnoreCase))
+            && uri.AbsolutePath.EndsWith(".flv", StringComparison.OrdinalIgnoreCase)
+            && IsSafeRemoteHttpUrlSyntax(url);
+    }
+
+    private static void AcceptBiliFirstAddress(Stream input, string room)
+    {
+        string first = ReadFirstMediaAddress(input);
+        if (!IsBiliFirstAddress(first) || GuardRelayUpstream(first) == null) return;
+        lock (relayResolveGate)
+        {
+            RelayUrlCachedKey = "bili:" + room + ":" + RelayQuality;
+            RelayUrlCachedUrl = first;
+            RelayUrlCachedAt = PlaybackMs();
+        }
+        RelayLog("bili_initial=native");
+    }
+
     // Match the login check and danmaku client. A structured mirror can
     // outlive a replaced or removed Netscape file and belong to another user.
     private static List<CookieRecord> BiliPlaybackCookies(string path)

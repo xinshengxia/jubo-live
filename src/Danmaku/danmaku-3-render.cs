@@ -1150,6 +1150,21 @@ internal sealed partial class DanmakuRenderer : IDisposable
             (int)Math.Round(color.A * _config.OpacityPercent / 100.0), color.R, color.G, color.B);
     }
 
+    private TimeSpan? _collapsedAt;
+
+    // A video window can pass through a temporary thumbnail when entering
+    // fullscreen. Refitting flights to that one frame destroys their lanes.
+    internal bool WaitForResize(int width, int height, TimeSpan now)
+    {
+        if ((width < 80 || height < 60) && _width >= 80 && _height >= 60)
+        {
+            if (!_collapsedAt.HasValue) _collapsedAt = now;
+            if ((now - _collapsedAt.Value).TotalMilliseconds < 120) return true;
+        }
+        _collapsedAt = null;
+        return false;
+    }
+
     public void Resize(int width, int height)
     {
         if (width < 16) width = 16;
@@ -1628,7 +1643,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     internal RectangleF CompositionScReservation { get { return _scReserved; } }
     internal int CompositionTextOpacity { get { return _config.TextOpacityPercent; } }
 
-    // 提示整体向上找空位，不改变固定弹幕轨道。小窗没有空间时保留原提示。
+    // 先整体上移。左侧留言占满高度时尝试右侧，错误提示在极小窗口仍须可见。
     internal Rectangle PlaceShortcutHint(Rectangle original)
     {
         Rectangle hint = original;
@@ -1642,10 +1657,30 @@ internal sealed partial class DanmakuRenderer : IDisposable
                 foreach (FlyingDanmaku row in _flying)
                     if (row.Fixed && new RectangleF(row.X, row.Y, row.Width, row.Height).IntersectsWith(hint))
                         top = Math.Min(top, (int)Math.Floor(row.Y) - hint.Height);
-            if (top < 0) return original;
+            if (top < 0)
+            {
+                int rightX = (int)Math.Ceiling(_scReserved.Right) + 2;
+                if (!_scReserved.IsEmpty && _scReserved.IntersectsWith(original)
+                    && rightX > hint.X && rightX + original.Width <= _width)
+                {
+                    hint = new Rectangle(rightX, original.Y, original.Width, original.Height);
+                    continue;
+                }
+                return original;
+            }
             if (top >= hint.Top) return hint;
             hint.Y = top;
         }
+    }
+
+    internal Rectangle PlaceOverlayHint(Rectangle original, bool transient)
+    {
+        Rectangle placed = PlaceShortcutHint(original);
+        // Give paid messages precedence over a persistent reminder. Status
+        // and hotkey feedback are transient and must never silently vanish.
+        if (!transient && !_scReserved.IsEmpty && _scReserved.IntersectsWith(placed))
+            return Rectangle.Empty;
+        return placed;
     }
 
     internal void PrepareDraw()

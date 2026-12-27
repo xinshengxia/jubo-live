@@ -71,6 +71,88 @@ internal static partial class LiveHub
         return true;
     }
 
+    // A positive position can be carried over from the initial seek. Require
+    // two fresh, advancing readings from the same playback window. A pause is
+    // never treated as an error or permission to switch to another stream.
+    internal sealed class PotProgressGate
+    {
+        private long previousWindow, previousPosition, previousTime;
+
+        internal bool Observe(long window, int state, long positionMs, long elapsedMs)
+        {
+            if (window == 0 || state != 2 || positionMs <= 0 || elapsedMs < 0)
+            {
+                previousWindow = 0;
+                return false;
+            }
+            bool moving = previousWindow == window && positionMs > previousPosition
+                && elapsedMs > previousTime && elapsedMs - previousTime <= 5000;
+            previousWindow = window;
+            previousPosition = positionMs;
+            previousTime = elapsedMs;
+            return moving;
+        }
+    }
+
+    private static PlaybackReading SamplePotStartup(PlaybackSession session)
+    {
+        try
+        {
+            var process = session.Process;
+            int pid = session.PlayerProcessId;
+            if (pid <= 0 || process == null || process.HasExited || process.Id != pid
+                || process.StartTime.ToUniversalTime() != session.PlayerStartedUtc) return null;
+            var sample = new PlaybackReading();
+            if (!ReadPotClock(FindPotPlayerWindow(pid), pid, sample) || process.HasExited) return null;
+            sample.At = PlaybackMs();
+            return sample;
+        }
+        catch (InvalidOperationException) { return null; }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    private sealed partial class LauncherUi
+    {
+        private void PumpPotStartups()
+        {
+            long now = PlaybackMs();
+            foreach (PlaybackSession session in sessions)
+            {
+                if (session.Player != "potplayer" || session.Ended || session.UserStopped
+                    || session.HistoryRecorded || session.PotAdvanced || session.SamplingPotStartup
+                    || now < session.NextPotStartup) continue;
+                session.SamplingPotStartup = true;
+                // Window messages have a bounded wait, but never put them in
+                // the UI's fast timer. At most one worker per unconfirmed player.
+                session.NextPotStartup = now + (session.PotPaused || session.PlaybackPhase == "unconfirmed" ? 1500 : 250);
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    PlaybackReading sample = SamplePotStartup(session);
+                    try
+                    {
+                        form.BeginInvoke((System.Windows.Forms.MethodInvoker)delegate
+                        {
+                            session.SamplingPotStartup = false;
+                            if (session.Ended || session.UserStopped || session.HistoryRecorded
+                                || !sessions.Contains(session)) return;
+                            bool wasPaused = session.PotPaused;
+                            session.PotPaused = sample != null && sample.Mode == "paused";
+                            session.PotAdvanced = sample != null && PlaybackMs() - sample.At <= 1500
+                                ? session.PotProgress.Observe(sample.Generation, session.PotPaused ? 1 : 2, sample.Position, sample.At)
+                                : session.PotProgress.Observe(0, 0, 0, 0);
+                            if (session.PotAdvanced || session.PotPaused != wasPaused) RefreshSessions();
+                        });
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        // The launcher can close before the worker posts.
+                        if (!form.IsDisposed && !form.Disposing) Diagnostics.Report("返回播放器起播采样", ex);
+                    }
+                });
+            }
+        }
+    }
+
     private static string PotPlaybackStatus(PlaybackSession session)
     {
         // Query the owned process only, with a bounded wait if its UI is busy.
@@ -144,9 +226,14 @@ internal static partial class LiveHub
 
     private static bool ReadMpvClock(PlaybackReading result, string statePath, int pid, long now)
     {
+        return ReadMpvClockSample(result, statePath, pid, now, false);
+    }
+
+    private static bool ReadMpvClockSample(PlaybackReading result, string statePath, int pid, long now, bool requirePlaying)
+    {
         long stamp, position = -1, generation;
         var fields = LatestMpvSlot(statePath, pid, now, out stamp);
-        if (fields == null || fields[0] != "v3" || (fields[7] != "playing" && fields[7] != "waiting")
+        if (fields == null || fields[0] != "v3" || (fields[7] != "playing" && (requirePlaying || fields[7] != "waiting"))
             || !long.TryParse(fields[10], NumberStyles.None, MetricCulture, out generation) || generation <= 0
             || (fields[8] != "-" && (!long.TryParse(fields[8], NumberStyles.None, MetricCulture, out position)
                 || position > 100000000000L))) return false;

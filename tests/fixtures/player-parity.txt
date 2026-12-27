@@ -1,0 +1,39 @@
+# Both products run these vectors offline. Fields are separated by |.
+# room | input | canonical platform:room or reject
+room|https://live.bilibili.com/h5/13579?from=test|bili:13579
+room|https://live.bilibili.com/blanc/24680|bili:24680
+room|https://m.douyu.com/demo55|douyu:demo55
+room|https://m.huya.com/demo55|huya:demo55
+room|https://live.douyin.com/2468013579|douyin:2468013579
+room|bili:13579|bili:13579
+room|https://live.bilibili.com.example.invalid/123|reject
+room|https://www.douyu.com:8443/123|reject
+room|https://www.huya.com/|reject
+room|https://example.invalid/777|reject
+# quality | requested | AVC/FLV alternatives | expected
+quality|250|10000,400,150|150
+quality|10000|150,400|400
+quality|250|10000,400|400
+quality|400|150,400,250|400
+quality|250|400,400,400,400,400,400,400,400,250|250
+# progress | window,state,position_ms,time_ms ; ... | confirmation at final sample
+progress|1,2,0,0;1,2,0,250|0
+progress|1,2,50,0;1,2,50,250|0
+progress|1,1,500,0;1,2,700,250|0
+progress|1,2,500,0;1,1,700,250|0
+progress|1,2,10,0;2,2,100,250|0
+progress|1,2,10,0;1,2,100,250|1
+progress|1,2,10,0;1,2,100,5400|0
+progress|1,2,80,0;1,2,70,250;1,2,100,500|1
+progress|1,2,10,0;1,0,-1,250;1,2,100,500|0
+# capacity | max | wait_ms | rate | expected
+capacity|64|300|20|6
+capacity|5|300|20|5
+capacity|128|0|10|1
+capacity|200|1500|150|120
+capacity|64|450|18.75|9
+# delay | current_ms | direction | expected_ms
+delay|0|-1|0
+delay|700|1|800
+delay|500|-1|400
+delay|15000|1|15000

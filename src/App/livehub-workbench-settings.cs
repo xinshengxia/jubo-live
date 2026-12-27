@@ -111,7 +111,7 @@ internal static class WorkbenchDanmakuUi
                 delegate(DanmakuConfig c) { return c.OpacityPercent; }, delegate(DanmakuConfig c, object v) { c.OpacityPercent = Int(v); });
             AddCombo(display, "DisplayAreaPercent", "显示区域", Objects(100, 75, 50, 25), new[] { "全屏", "3/4 屏", "半屏", "1/4 屏" },
                 delegate(DanmakuConfig c) { return c.DisplayAreaPercent; }, delegate(DanmakuConfig c, object v) { c.DisplayAreaPercent = Int(v); });
-            AddCombo(display, "DanmakuDelayMs", "弹幕延迟补偿", Objects(0, 2000, 2500, 3000, 3500, 4000, 5000),
+            AddCombo(display, "DanmakuDelayMs", "弹幕延迟补偿（±0.1 秒）", Objects(0, 2000, 2500, 3000, 3500, 4000, 5000),
                 new[] { "关闭（不补偿）", "2.0 秒", "2.5 秒", "3.0 秒", "3.5 秒", "4.0 秒", "5.0 秒" },
                 delegate(DanmakuConfig c) { return c.DanmakuDelayMs; }, delegate(DanmakuConfig c, object v) { c.DanmakuDelayMs = Int(v); });
             AddCombo(display, "MaxOnScreen", "弹幕密度", Objects(400, 150, 80, 40), new[] { "不限", "正常", "较少", "最少" },
@@ -317,6 +317,20 @@ internal static class WorkbenchDanmakuUi
             return grid;
         }
 
+        private sealed class DelayLine : Panel, IDpiScaled
+        {
+            public void OnDpiScaled(float scale)
+            {
+                // Docked controls keep their logical bounds in DpiForm, so
+                // scale the two dimensions owned by this row explicitly.
+                Height = DpiForm.Scale(28, scale);
+                foreach (Control child in Controls)
+                    if (child is Button) child.Width = DpiForm.Scale(34, scale);
+            }
+        }
+
+        private static string DelayLabel(int ms) { return (ms / 1000.0).ToString("0.0##", CultureInfo.InvariantCulture) + " 秒"; }
+
         private void AddCombo(FlowLayoutPanel grid, string name, string caption, object[] values, string[] labels,
             Func<DanmakuConfig, object> read, Action<DanmakuConfig, object> write, params string[] extraFields)
         {
@@ -326,14 +340,66 @@ internal static class WorkbenchDanmakuUi
             ModernComboBox box = new ModernComboBox { Name = "workbenchSetting_" + name,
                 AccessibleName = caption, Dock = DockStyle.Bottom };
             List<object> choices = new List<object>(values); box.Items.AddRange(labels);
-            field.Controls.Add(box); field.Controls.Add(label); grid.Controls.Add(field);
             Binding binding = new Binding { Name = name, Control = box, ExtraFields = extraFields };
+            if (name == "DanmakuDelayMs")
+            {
+                // Keep the common presets short. Fine adjustment edits the
+                // same binding and must not write through before Save.
+                DelayLine line = new DelayLine { Dock = DockStyle.Bottom, Height = 28 };
+                box.Dock = DockStyle.Fill;
+                line.Controls.Add(box);
+                foreach (int direction in new[] { -1, 1 })
+                {
+                    int step = direction;
+                    var button = new ModernButton {
+                        Name = step < 0 ? "workbenchDelayEarlier" : "workbenchDelayLater",
+                        Text = step < 0 ? "−" : "+", Width = 34, Dock = DockStyle.Right,
+                        AccessibleName = step < 0 ? "弹幕提前 0.1 秒" : "弹幕推迟 0.1 秒"
+                    };
+                    tips.SetToolTip(button, button.AccessibleName);
+                    button.Click += delegate
+                    {
+                        if (box.SelectedIndex < 0) return;
+                        int current = Int(choices[box.SelectedIndex]);
+                        int next = DanmakuRenderer.FineDelay(current, step);
+                        if (next == current) return;
+                        int index = choices.IndexOf(next);
+                        if (index < 0)
+                        {
+                            if (choices.Count > values.Length)
+                            {
+                                index = values.Length;
+                                choices[index] = next;
+                                box.Items[index] = DelayLabel(next);
+                            }
+                            else
+                            {
+                                choices.Add(next); index = box.Items.Add(DelayLabel(next));
+                            }
+                        }
+                        box.SelectedIndex = index;
+                        if (!loading) Changed(binding);
+                    };
+                    line.Controls.Add(button);
+                }
+                field.Controls.Add(line);
+            }
+            else field.Controls.Add(box);
+            field.Controls.Add(label); grid.Controls.Add(field);
             binding.Load = delegate(DanmakuConfig config)
             {
                 object value = read(config); int index = choices.IndexOf(value);
                 if (index < 0)
                 {
-                    choices.Add(value); box.Items.Add(Convert.ToString(value, CultureInfo.InvariantCulture) + "（当前自定义值）"); index = choices.Count - 1;
+                    if (name == "DanmakuDelayMs" && choices.Count > values.Length)
+                    {
+                        index = values.Length; choices[index] = value; box.Items[index] = DelayLabel(Int(value));
+                    }
+                    else
+                    {
+                        choices.Add(value); index = box.Items.Add(name == "DanmakuDelayMs" ? DelayLabel(Int(value))
+                            : Convert.ToString(value, CultureInfo.InvariantCulture) + "（当前自定义值）");
+                    }
                 }
                 box.SelectedIndex = index;
             };

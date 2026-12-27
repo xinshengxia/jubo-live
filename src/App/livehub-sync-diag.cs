@@ -110,9 +110,9 @@ internal static partial class LiveHub
         {
             Dictionary<string, string> diag = ParseRelayDiag(ReadRelayDiagText(session.Target));
             StringBuilder line = new StringBuilder();
-            line.Append("[音画异常标记] session=").Append(session.Target.SessionId == null ? "(未记录)" : session.Target.SessionId);
+            string incident = Guid.NewGuid().ToString("N");
+            line.Append("[音画异常标记] incident=").Append(incident);
             line.Append(" platform=").Append(session.Target.Platform);
-            line.Append(" room=").Append(session.Target.Room);
             line.Append(" player=").Append(session.Player == "potplayer" ? "potplayer" : "mpv");
             line.Append(" sync=").Append(SafeLogField(PlaybackSyncSummary(session.Player, session.Target)));
             line.Append(" 播放器采样=").Append(PlayerMetricsSummary(session, true));
@@ -129,6 +129,8 @@ internal static partial class LiveHub
                 line.Append(",dropped_tags:").Append(DiagLong(diag, "dropped_tags"));
                 line.Append(",bytes:").Append(DiagLong(diag, "bytes"));
             }
+            long now = PlaybackMs();
+            line.Append(" before_ms=").Append(session.Trace.Before(now));
             bool written = BoundedLog.TryAppend(SyncMarkLogPath(), line.ToString());
             if (!written)
             {
@@ -136,7 +138,8 @@ internal static partial class LiveHub
                 message = "音画异常标记写入失败：本地日志不可写。";
                 return false;
             }
-            message = "已记录音画异常标记（时间、会话、播放器采样与中继计数）。";
+            session.Trace.Mark(now, incident);
+            message = "已标记音画异常。保留前 30 秒可用采样，并在本场继续播放时追加 15 秒。";
             return true;
         }
         catch (Exception ex)
@@ -179,12 +182,28 @@ internal static partial class LiveHub
                 text = PlayerMetricsSummary(session) + "\r\n同步基线：" + sync + "\r\n中继：" + relay;
                 string details = HealthDetails(session);
                 if (details.Length > 0) text = details + "\r\n" + text;
+                if (!session.HistoryRecorded && !session.Ended && session.Target.Relayed)
+                {
+                    string hint = PendingMediaHint(ReadRelayFlow(session.Target.SessionId));
+                    if (hint != null) text = hint + "\r\n" + text;
+                }
             }
             if (workbenchSessionSync.Text != text)
             {
                 workbenchSessionSync.Text = text;
                 if (workbenchReady && workbenchPage == "sessions") LayoutWorkbenchSessions();
             }
+        }
+
+        internal static string PendingMediaHint(PlaybackReading flow)
+        {
+            if (flow == null || flow.State == "waiting" || flow.Active > 1) return null;
+            if (flow.State == "retrying") return "上游线路正在重试，若持续无画面可选择「换个方式」。";
+            if (flow.Disconnected) return "播放器已断开中转连接，正在等待重新连接。";
+            if (flow.State == "streaming" && flow.Video > 0)
+                return "中转已收到视频，等待播放器进度。若已暂停，请先继续播放。";
+            if (flow.State == "connecting") return "播放器已连接中转，正在等待上游媒体。";
+            return null;
         }
 
         private void MarkSelectedAvSyncIssue()

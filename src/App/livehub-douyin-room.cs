@@ -514,8 +514,16 @@ internal static partial class LiveHub
 
     private static string ResolveDouyinUrl(string room, out bool offline)
     {
+        string reason;
+        return ResolveDouyinForRelay(room, out offline, out reason);
+    }
+
+    private static string ResolveDouyinForRelay(string room, out bool offline, out string reason)
+    {
         offline = false;
-        DouyinRoom info = FetchDouyinRoomResult(room, false, "playback", CurrentPlaybackCancellation).Room;
+        var result = FetchDouyinRoomResult(room, false, "playback", CurrentPlaybackCancellation);
+        reason = result.Failure == DouyinFailureKind.Captcha ? "VERIFICATION" : null;
+        DouyinRoom info = result.Room;
         if (info == null) return null;                       // 页面没抓到：临时故障
         if (info.Status == 4) { offline = true; return null; }   // 只有已知状态 4 才明确下播
         if (info.Status != 2)
@@ -541,12 +549,18 @@ internal static partial class LiveHub
         var result = FetchDouyinRoomResult(target.Room, false, "playback", CurrentPlaybackCancellation);
         if (result.Failure == DouyinFailureKind.Captcha)
         {
-            if (NeedsDouyinLoginRepair()) throw new InvalidOperationException(DouyinLoginRepairMessage);
+            if (NeedsDouyinLoginRepair()) throw new PlaybackLoginRequired(DouyinLoginRepairMessage);
             if (!InteractivePlaybackVerification)
                 throw new InvalidOperationException("抖音需要网页验证，请在启动器账号页完成验证后重试。");
             CurrentPlaybackCancellation.ThrowIfCancellationRequested();
-            if (DouyinGuard.Verify(null, target.Room, CurrentPlaybackCancellation))
-                result = FetchDouyinRoomResult(target.Room, false, "playback", CurrentPlaybackCancellation);
+            if (verificationWindow != null) verificationWindow(true);
+            bool verified;
+            try { verified = DouyinGuard.Verify(null, target.Room, CurrentPlaybackCancellation); }
+            finally { if (verificationWindow != null) verificationWindow(false); }
+            CurrentPlaybackCancellation.ThrowIfCancellationRequested();
+            if (verified) result = FetchDouyinRoomResult(target.Room, false, "playback", CurrentPlaybackCancellation);
+            if (result.Failure == DouyinFailureKind.Captcha)
+                throw new PlaybackLoginRequired("抖音网页验证尚未完成。可在专属窗口验证登录后继续原房间。");
         }
         DouyinRoom info = result.Room;
         if (info == null)

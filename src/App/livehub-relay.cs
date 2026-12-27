@@ -42,14 +42,16 @@ internal static partial class LiveHub
             + " " + NormalizeQuality(target.Quality) + (target.BufferMode == "follow" ? " follow" : "") + ChildProcessPathArguments());
         // Transfer the one pre-resolved address through the child input pipe.
         // It must not appear in process arguments, the environment or relay files.
-        string initial = target.Platform == "douyin" ? target.DouyinFirstAddress : null;
+        string initial = target.Platform == "douyin" && IsDouyinFirstAddress(target.DouyinFirstAddress) ? target.DouyinFirstAddress :
+            target.Platform == "bili" && IsBiliFirstAddress(target.BiliFirstAddress) ? target.BiliFirstAddress : null;
         target.DouyinFirstAddress = null;
+        target.BiliFirstAddress = null;
         psi.UseShellExecute = initial == null;
         if (initial != null)
         {
             psi.RedirectStandardInput = true;
             psi.CreateNoWindow = true;
-            psi.EnvironmentVariables["JUBO_DOUYIN_FIRST"] = "native";
+            psi.EnvironmentVariables[target.Platform == "bili" ? "JUBO_BILI_FIRST" : "JUBO_DOUYIN_FIRST"] = "native";
         }
         psi.WorkingDirectory = Path.GetDirectoryName(exe);
         Process relay = Process.Start(psi);
@@ -273,7 +275,7 @@ internal static partial class LiveHub
             }
             var start = new ProcessStartInfo(Application.ExecutablePath,
                 "--danmaku " + target.Platform + " " + target.Room + " " + target.SessionId
-                + " " + player.Id + " overlay" + ChildProcessPathArguments());
+                + " " + player.Id + " " + RoomOverlayMode(target) + ChildProcessPathArguments());
             start.UseShellExecute = true;
             start.WorkingDirectory = Path.GetDirectoryName(Application.ExecutablePath);
             using (Process danmaku = Process.Start(start))
@@ -438,10 +440,17 @@ internal static partial class LiveHub
         }
     }
 
+    private static bool RelayVerificationAllowed(long started, long now)
+    {
+        return now >= started && now - started < 600000;
+    }
+
     private static string ReadActiveRelayState(string platform, string room)
     {
         lock (relayResolveGate)
         {
+            if (platform == "douyin" && verifyKey == room && PlaybackMs() < verifyUntil)
+                return "VERIFICATION";
             if (RelayReplayRemainingMs(platform + ":" + room + ":" + RelayQuality) > 0)
                 return RelayReplayUnavailableState;
         }
@@ -450,6 +459,8 @@ internal static partial class LiveHub
             string path = ActiveRelayStatePath(platform, room);
             string state = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8).Trim() : "";
             // 状态文件只向播放器展示重播提示。下一轮网络失败不能沿用过期的房态。
+            // Only Douyin has a short-lived verification result above.
+            if (platform == "douyin" && state == "VERIFICATION") return "";
             return state.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal) ? "" : state;
         }
         catch (Exception) { return ""; }
@@ -535,6 +546,12 @@ internal static partial class LiveHub
             using (var input = Console.OpenStandardInput())
                 AcceptDouyinFirstAddress(input, room);
         }
+        if (platform == "bili" && RelaySessionId != null && Environment.GetEnvironmentVariable("JUBO_BILI_FIRST") == "native")
+        {
+            Environment.SetEnvironmentVariable("JUBO_BILI_FIRST", null);
+            using (var input = Console.OpenStandardInput())
+                AcceptBiliFirstAddress(input, room);
+        }
         string upstream = ResolveRelayUrl(platform, room, false, out startupOffline);
         RelayLog("resolve_ms=" + startup.ElapsedMilliseconds);
         var firstAddress = new RelayFirstAddress(RelaySessionId == null && platform == "douyu" ? upstream : null);
@@ -550,7 +567,8 @@ internal static partial class LiveHub
         if (upstream == null)
         {
             string state = ReadActiveRelayState(platform, room);
-            if (!state.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal))
+            if (!state.StartsWith("REPLAY-UNAVAILABLE|", StringComparison.Ordinal)
+                && !(platform == "douyin" && state == "VERIFICATION"))
             { PublishRelayStatus(statusFile, "ERROR"); listener.Stop(); return; }
             PublishRelayState(platform, room, state);
         }
@@ -576,21 +594,21 @@ internal static partial class LiveHub
         long lastClient = started;
         int[] active = new int[1];
         bool served = false;
-        bool watchingMpv = false;
+        bool watchingPlayer = false;
         long lastFlow = -1;
         while (true)
         {
             long now = PlaybackMs();
             if (now / 500 != lastFlow)
             {
-                bool? exited = channel.MpvExited();
-                if (exited == true) { RelayLog("本次 mpv 已退出或切换媒体，中转结束"); break; }
-                watchingMpv = exited.HasValue;
+                bool? exited = channel.ShouldStop(Volatile.Read(ref active[0]) != 0 || listener.Pending(), now);
+                if (exited == true) { RelayLog("本次播放器已退出或切换媒体，中转结束"); break; }
+                watchingPlayer = exited.HasValue;
                 ownership.Startup.Expire();
                 channel.Write(ownership, now);
                 lastFlow = now / 500;
             }
-            if (!watchingMpv && RelayShouldExit(served, Volatile.Read(ref active[0]), started,
+            if (!watchingPlayer && RelayShouldExit(served, Volatile.Read(ref active[0]), started,
                 Volatile.Read(ref lastClient), now)) break;
             if (!listener.Pending()) { Thread.Sleep(served ? 60 : 15); continue; }
             // PotPlayer 会先开一个连接探测、再开一个正式播放；必须并发服务，否则第二个连接被堵住（表现为有码率但黑屏）
@@ -731,6 +749,7 @@ internal static partial class LiveHub
         var mediaTracks = new RelayTrackProgress();
         byte trackFlags = 0;
         Stopwatch consecutiveOutage = Stopwatch.StartNew();
+        long verificationStarted = -1;
         // 连续「没有有效媒体进展」预算：CDN 正常分段续接后有效音视频 tag 会复位，
         // 只有反复连上却拿不到可播放音视频才累计失败（替代旧的累计 500 次重连上限）。
         RelayProgressBudget budget = new RelayProgressBudget();
@@ -805,6 +824,20 @@ internal static partial class LiveHub
                     if (relayWaitAfterOffline) consecutiveOutage.Restart();
                     continue;
                 }
+                if (platform == "douyin" && resolverState == "VERIFICATION")
+                {
+                    // Leave a bounded opportunity to finish a human challenge.
+                    // Probe failures between challenges must not reset the cap.
+                    long now = PlaybackMs();
+                    if (verificationStarted < 0) verificationStarted = now;
+                    if (!RelayVerificationAllowed(verificationStarted, now)) break;
+                    consecutiveOutage.Restart();
+                    flow.State("waiting");
+                    publishedState = "VERIFICATION";
+                    ownership.Publish(connection, true, delegate { PublishRelayState(platform, room, "VERIFICATION"); });
+                    if (!WaitRelayRetry(client, 10000)) return;
+                    continue;
+                }
                 flow.State(resolverState.StartsWith("VERIFICATION", StringComparison.Ordinal) ? "waiting" : "retrying");
                 if (publishedState != "RECONNECTING")
                 {
@@ -853,7 +886,7 @@ internal static partial class LiveHub
                         // 这里和下面转发 tag 一样按「播放器断开」处理，直接结束这条连接，
                         // 别掉进 catch 被当成上游异常，白解析一次地址再重连。
                         if (warm != null) warm.Remember(flvHeader);
-                        try { output.Send(flvHeader, false); }
+                        try { deadline.Send(output, flvHeader, false); }
                         catch (Exception)
                         {
                             if (warm != null && pot) handedBack = ownership.Startup.ReturnProbe(warm);
@@ -863,7 +896,7 @@ internal static partial class LiveHub
                         totalBytes += flvHeader.Length;
                         trackFlags = flvHeader[4];
                     }
-                    deadline.Expect(trackFlags);
+                    deadline.Expect(mediaTracks.Begin(trackFlags));
                     firstUpstream = false;
                     timeline.BeginReconnect();
                     while (true)
@@ -895,7 +928,7 @@ internal static partial class LiveHub
                                 + " 原始跳变=" + timeline.LastJumpMs + "ms 累计修正=" + timeline.Corrections
                                 + " 跨代际跳变=" + timeline.Jumps);
                         int advancedTrack = mediaTracks.Observe(tag);
-                        try { output.Send(tag, advancedTrack == 1); }
+                        try { deadline.Send(output, tag, advancedTrack == 1); }
                         catch (Exception)
                         {
                             if (warm != null && pot) handedBack = ownership.Startup.ReturnProbe(warm);
@@ -914,7 +947,11 @@ internal static partial class LiveHub
                             bool allTracksActive = deadline.Advance(advancedTrack);
                             advancedThisAttempt = forwardedMedia = true;
                             mediaProgress.Restart();
-                            if (allTracksActive) consecutiveOutage.Restart();
+                            if (allTracksActive)
+                            {
+                                verificationStarted = -1;
+                                consecutiveOutage.Restart();
+                            }
                             segmentProgress.Observe(tag);
                             if (segmentProgress.Stable && allTracksActive)
                             {
@@ -993,7 +1030,7 @@ internal static partial class LiveHub
             reconnects++;
             if (attemptConfirmed && !deadline.MediaStalled) budget.Recover(); else budget.FailedAttempt();
             RelayLog("准备重连 #" + reconnects + "（已转发 " + (totalBytes / 1024 / 1024) + " MB）");
-            if (!WaitRelayRetry(client, segmentProgress.Stable ? 150 : 1000)) return;
+            if (!WaitRelayRetry(client, segmentProgress.Stable && !deadline.MediaStalled ? 150 : 1000)) return;
         }
         // 以前这里无条件写空串（= 一切正常）。但能走到这一行，要么重连次数打满、要么重开等待超时，
         // 都是「中转要结束了」——写空串等于骗播放器说一切正常：画面停住却没有任何提示。

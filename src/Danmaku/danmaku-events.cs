@@ -149,9 +149,10 @@ internal sealed partial class DanmakuRenderer
     private readonly List<ActiveEvent> _events = new List<ActiveEvent>();
     private sealed class LiveStatus { internal string Text; internal DateTime Seen; }
     private readonly Dictionary<string, LiveStatus> _liveStatus = new Dictionary<string, LiveStatus>();
-    private readonly Dictionary<string, DateTime> _eventIds = new Dictionary<string, DateTime>();
+    private readonly HashSet<string> _eventIds = new HashSet<string>();
+    private readonly Queue<KeyValuePair<string, TimeSpan>> _eventOrder = new Queue<KeyValuePair<string, TimeSpan>>();
     private RectangleF _eventReserved;
-    private DateTime _eventWindow = DateTime.MinValue;
+    private TimeSpan? _eventWindow;
     private int _eventWindowCount;
     internal long EventReceived, EventDisplayed, EventMerged, EventDropped, EventFiltered;
     private bool EventEnabled(LiveEvent item)
@@ -160,7 +161,10 @@ internal sealed partial class DanmakuRenderer
     private static string Bounded(string value, int limit) { return value == null || value.Length <= limit ? value : value.Substring(0, limit); }
     private bool EventBlocked(LiveEvent item)
     {
+        string label = item.Kind == LiveEventKind.Enter ? "进入直播间" : item.Kind == LiveEventKind.Follow ? "关注了主播"
+            : item.Kind == LiveEventKind.Gift ? "赠送" : item.Kind == LiveEventKind.Notice ? "公告" : null;
         return _rules.User(EventUser(item), _config.BlockUsers) || _rules.Any(item.Text, _config.BlockKeywords)
+            || (label != null && _rules.Any(label, _config.BlockKeywords))
             || (item.Kind == LiveEventKind.Gift && !string.IsNullOrEmpty(item.GiftName)
                 && _rules.Any(item.GiftName, _config.BlockKeywords));
     }
@@ -195,11 +199,18 @@ internal sealed partial class DanmakuRenderer
         string key = item.Platform + ":" + item.Kind + ":" + item.UserId + ":" + item.UserName + ":"
             + (item.Kind == LiveEventKind.Notice ? item.Text : item.GiftId ?? item.GiftName);
         if (!string.IsNullOrEmpty(item.ComboId)) key += ":" + item.ComboId;
+        TimeSpan tick = AdmissionNow;
         if (!string.IsNullOrEmpty(item.EventId))
         {
-            string id = item.Platform + ":" + item.Kind + ":" + item.EventId; DateTime seen;
-            if (_eventIds.TryGetValue(id, out seen) && (Now - seen).TotalSeconds < 15) { EventMerged++; return; }
-            if (_eventIds.Count >= 512) _eventIds.Clear(); _eventIds[id] = Now;
+            string id = item.Platform + ":" + item.Kind + ":" + item.EventId;
+            // A reconnect during a gift burst must not forget every recent ID
+            // just because the next one reaches the bounded history limit.
+            while (_eventOrder.Count > 0 && (tick - _eventOrder.Peek().Value).TotalSeconds >= 15)
+                _eventIds.Remove(_eventOrder.Dequeue().Key);
+            if (_eventIds.Contains(id)) { EventMerged++; return; }
+            if (_eventOrder.Count >= 512) _eventIds.Remove(_eventOrder.Dequeue().Key);
+            _eventOrder.Enqueue(new KeyValuePair<string, TimeSpan>(id, tick));
+            _eventIds.Add(id);
         }
         foreach (ActiveEvent active in _events)
         {
@@ -212,14 +223,15 @@ internal sealed partial class DanmakuRenderer
             }
             EventMerged++; return;
         }
-        if ((Now - _eventWindow).TotalSeconds >= 1) { _eventWindow = Now; _eventWindowCount = 0; }
+        if (!_eventWindow.HasValue || (tick - _eventWindow.Value).TotalSeconds >= 1) { _eventWindow = tick; _eventWindowCount = 0; }
         bool priority = item.Kind == LiveEventKind.Guard || item.Kind == LiveEventKind.Notice;
         if (_eventWindowCount >= _config.EventRatePerSecond + (priority ? 1 : 0)) { EventDropped++; return; }
         _eventWindowCount++;
         if (_events.Count >= _config.EventMaxVisible)
         {
             if (!priority) { EventDropped++; return; }
-            _events.RemoveAt(0); EventDropped++;
+            int ordinary = _events.FindIndex(row => row.Item.Kind != LiveEventKind.Guard && row.Item.Kind != LiveEventKind.Notice);
+            _events.RemoveAt(Math.Max(0, ordinary)); EventDropped++;
         }
         ActiveEvent added = new ActiveEvent(); added.Item = item; added.Key = key; added.Created = Now;
         added.Expires = Now.AddSeconds(_config.EventDurationSeconds); added.Delta = item.Cumulative ? 0 : Math.Max(1, item.Count); added.Reported = item.Cumulative ? Math.Max(1, item.Count) : 0;
@@ -249,6 +261,7 @@ internal sealed partial class DanmakuRenderer
     {
         for (int i = _events.Count - 1; i >= 0; i--)
             if (_events[i].Expires <= now || !EventEnabled(_events[i].Item)) _events.RemoveAt(i);
+        if (_liveStatus.Count == 0) return;
         List<string> expired = new List<string>();
         foreach (KeyValuePair<string, LiveStatus> item in _liveStatus)
             if (!_config.ShowLiveStats || (now - item.Value.Seen).TotalSeconds >= 30) expired.Add(item.Key);

@@ -21,7 +21,7 @@ internal static partial class LiveHub
     private static bool IsDouyinFirstAddress(string url)
     {
         Uri uri;
-        return !string.IsNullOrWhiteSpace(url) && url.Length <= 4096
+        return !string.IsNullOrWhiteSpace(url) && url.Length <= 4096 && Encoding.UTF8.GetByteCount(url) <= 4096
             && !Regex.IsMatch(url, @"[\x00-\x20\x7f\\]") && Uri.TryCreate(url, UriKind.Absolute, out uri)
             && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
             && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Fragment)
@@ -30,6 +30,14 @@ internal static partial class LiveHub
     }
 
     private static string ReadDouyinFirstAddress(Stream input)
+    {
+        string first = ReadFirstMediaAddress(input);
+        return IsDouyinFirstAddress(first) ? first : null;
+    }
+
+    // Shared bounded decoding only. Each platform has its own host, format
+    // and network validation before the relay can use the value.
+    private static string ReadFirstMediaAddress(Stream input)
     {
         var bytes = new byte[4097];
         int length = 0;
@@ -40,10 +48,8 @@ internal static partial class LiveHub
             length += n;
         }
         if (length == 0 || length == bytes.Length) return null;
-        string first;
-        try { first = new UTF8Encoding(false, true).GetString(bytes, 0, length); }
+        try { return new UTF8Encoding(false, true).GetString(bytes, 0, length); }
         catch (DecoderFallbackException) { return null; }
-        return IsDouyinFirstAddress(first) ? first : null;
     }
 
     private static void AcceptDouyinFirstAddress(Stream input, string room)

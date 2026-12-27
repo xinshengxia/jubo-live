@@ -525,6 +525,40 @@ internal static partial class HardeningTests
         });
     }
 
+    private static void TestPotLauncherRequiresProgress()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form);
+            object ui = form.Tag;
+            var sessions = (IList)LookupGet(ui, "sessions");
+            using (var process = new System.Diagnostics.Process())
+            {
+                object target = Call("Parse", "bili:777777", "bili");
+                LookupSet(target, "SessionId", Guid.NewGuid().ToString("N"));
+                LookupSet(target, "MonitorRoom", false);
+                object session = NewWorkbenchSession(LookupType("PlaybackSession"), target, "potplayer", false);
+                LookupSet(session, "Process", process);
+                LookupSet(session, "PlayerProcessId", 79);
+                sessions.Add(session);
+                foreach (string stale in new[] { "播放中 · 播放位置 0.0 s", "暂停 · 播放位置 3.0 s", "状态不可用" })
+                {
+                    LookupSet(session, "PotStatusAt", System.Diagnostics.Stopwatch.GetTimestamp());
+                    LookupSet(session, "PotStatus", stale);
+                    LookupSet(session, "PotPaused", stale.StartsWith("暂停", StringComparison.Ordinal));
+                    LookupCall(ui, "RefreshSessions");
+                    Check(!(bool)LookupGet(session, "HistoryRecorded"), "缓存文案不能单独确认起播 " + stale);
+                }
+                LookupSet(session, "PotAdvanced", true);
+                LookupCall(ui, "RefreshSessions");
+                var writes = (SemaphoreSlim)LookupGet(ui, "historyWrites");
+                LookupPumpUntil(delegate { return writes.CurrentCount == 1; }, 5000);
+                Check((bool)LookupGet(session, "HistoryRecorded") && (string)LookupGet(session, "PlaybackPhase") == "playing",
+                    "确认本场进度后写入历史");
+            }
+        });
+    }
+
     private static void TestLauncherScrollHints()
     {
         RunUiPolish(delegate

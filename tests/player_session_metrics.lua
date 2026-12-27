@@ -1,6 +1,6 @@
 -- Lua 5.1+ / LuaJIT. Synthetic mpv state, no files or actual audio devices.
 local script = assert(loadfile("assets/playback/session-metrics.lua"))
-local function trial(played, failure)
+local function trial(played, failure, replacement)
     local props = {pid=41, ["time-pos"]=12.5, ["current-ao"]="openal", ["audio-device"]="auto",
         ["options/script-opts"]={live_title_state_file="fixture"},
         ["track-list"]={{type="video",selected=true}}}
@@ -48,7 +48,39 @@ local function trial(played, failure)
     end
     os.time=function() return 100 end
     script()
-    events["start-file"]()
+    events["start-file"]({playlist_entry_id=11})
+    if replacement then
+        events["end-file"]({reason="stop"})
+        local report=messages["livehub-retry-state"]
+        if replacement=="early" then report("clear","2","12") end
+        events["start-file"]({playlist_entry_id=12})
+        events["file-loaded"]()
+        events["playback-restart"]()
+        local function played_now()
+            return slots["fixture.metrics0"]:find(" playing ",1,true)~=nil
+        end
+        if replacement=="early" then
+            assert(played_now(),"accept an internal reload announced before start-file")
+            return
+        end
+        report("clear","1","11")
+        report("clear","2","13")
+        report("clear")
+        timers[1]()
+        assert(not played_now(),"a new entry cannot claim the old stream's history")
+        marker="41 1\n";timers[0.5]()
+        assert(switches==0,"do not reroute a pending replacement")
+        if replacement=="late" then
+            report("clear","2","12")
+            assert(played_now(),"confirmed internal reload can arrive after playback-restart")
+        else
+            report("detached","2","12")
+            report("clear","2","12")
+            assert(not played_now(),"late clear must never reclaim detached media")
+            assert(phase:find(" detached 0 0",1,true),"do not persist a foreign start")
+        end
+        return
+    end
     events["file-loaded"]()
     if played then
         fail_next=failure
@@ -89,3 +121,4 @@ for _,failure in ipairs({false,"open","write","close"}) do
     trial(false,failure)
     trial(true,failure)
 end
+for _,order in ipairs({"early","late","unrelated"}) do trial(false,false,order) end

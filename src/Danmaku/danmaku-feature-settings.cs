@@ -146,12 +146,15 @@ internal sealed class DanmakuFeatureSettings
         number(traffic, "短队列容量", config.QueueCapacity, 1, 200, delegate(int v) { config.QueueCapacity = v; });
         check(traffic, "拥挤时缩小普通弹幕", config.ShrinkWhenCrowded, delegate(bool v) { config.ShrinkWhenCrowded = v; });
         number(traffic, "拥挤字号 %", config.CrowdedScalePercent, 70, 100, delegate(int v) { config.CrowdedScalePercent = v; });
+        number(traffic, "事件每秒上限", config.EventRatePerSecond, 1, 5, delegate(int v) { config.EventRatePerSecond = v; });
+        number(traffic, "事件同时显示条数", config.EventMaxVisible, 1, 5, delegate(int v) { config.EventMaxVisible = v; });
+        number(traffic, "事件显示秒数", config.EventDurationSeconds, 2, 10, delegate(int v) { config.EventDurationSeconds = v; });
         check(traffic, "送礼提示", config.ShowGift, delegate(bool v) { config.ShowGift = v; });
         check(traffic, "进场/关注提示", config.ShowEnterMessage, delegate(bool v) { config.ShowEnterMessage = v; });
         check(traffic, "上舰提示", config.ShowGuardEvents, delegate(bool v) { config.ShowGuardEvents = v; });
         check(traffic, "平台公告", config.ShowNotice, delegate(bool v) { config.ShowNotice = v; });
         check(traffic, "看过 / 点赞 / 高能榜人数", config.ShowLiveStats, delegate(bool v) { config.ShowLiveStats = v; });
-        Label eventsHelp = new ModernLabel(); eventsHelp.Text = "当前接入 B站礼物、上舰、进场/关注、公告和人数统计。独立提示条参与避让；默认关闭以保留画面。";
+        Label eventsHelp = new ModernLabel(); eventsHelp.Text = "事件提示默认关闭。可在屏蔽词中加入“进入直播间”或“关注了主播”，分别过滤进场或关注。";
         row(traffic, "事件说明", eventsHelp, 68);
         Panel safeTab = flat ? new DanmakuCard { Dock = DockStyle.Top, Height = 400,
             Margin = new Padding(0, 0, 0, 14), Padding = new Padding(16) } : tabs.AddPage("画面安全区");
@@ -230,6 +233,8 @@ internal sealed class DanmakuFeatureSettings
         { "平滑弹幕准入", "SmoothDanmaku" }, { "每秒上限（0 为自动）", "AdmissionPerSecond" },
         { "短队列等待毫秒", "QueueWaitMs" }, { "短队列容量", "QueueCapacity" },
         { "拥挤时缩小普通弹幕", "ShrinkWhenCrowded" }, { "拥挤字号 %", "CrowdedScalePercent" },
+        { "事件每秒上限", "EventRatePerSecond" }, { "事件同时显示条数", "EventMaxVisible" },
+        { "事件显示秒数", "EventDurationSeconds" },
         { "送礼提示", "ShowGift" }, { "进场/关注提示", "ShowEnterMessage" }, { "上舰提示", "ShowGuardEvents" },
         { "平台公告", "ShowNotice" }, { "看过 / 点赞 / 高能榜人数", "ShowLiveStats" }
     };

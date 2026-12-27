@@ -1004,6 +1004,12 @@ internal static partial class HardeningTests
         TestRunner.Add("播放", "mpv 直播音频时钟与缓冲画质策略", TestMpvLiveClockPolicy);
         TestRunner.Add("播放", "所选播放器指标的来源、丢帧与过期", TestPlayerMetrics);
         TestRunner.Add("播放", "播放确认归属、加载与实际画质", TestOwnedPlaybackPhase);
+        if (Environment.GetEnvironmentVariable("JUBO_TEST_RELAY_VOLUME") == "1")
+            TestRunner.Add("快速长播", "大流量分块中转跨越双边界", TestChunkedRelayVolume);
+        TestRunner.Add("快速长播", "八小时双轨时间线与重连", TestEightHourTimeline);
+        TestRunner.Add("快速长播", "八小时交替断流与暂停", TestLongPlaybackHealth);
+        TestRunner.Add("抖音", "抖音验证窗口互斥与原房间继续", TestVerificationReturn);
+        TestRunner.Add("双版一致性", "房间、选档、起播、弹幕与延迟", TestPlayerParity);
         TestRunner.Add("播放恢复", "进度停滞、时钟丢失与误操作保护", TestPlaybackIncidents);
         TestRunner.Add("播放恢复", "动态时移窗口与大流量边界", TestPotProgress);
         TestRunner.Add("播放恢复", "共享计数与并发探测隔离", TestRelayChannel);
@@ -1017,7 +1023,10 @@ internal static partial class HardeningTests
         TestRunner.Add("播放", "取消启动会中断外部解析等待", TestLaunchCaptureCancellation);
         TestRunner.Add("播放", "预连接与探测后复用", TestRelayProbeHandoff);
         TestRunner.Add("播放", "中转直播积压与起播关键帧", TestLiveEdge);
+        TestRunner.Add("多看", "组合校验与导出隔离、跨屏布局和控制请求", TestMultiView);
+        TestRunner.Add("多看", "会话管理入口、复用既有房间与切片保护", TestMultiWorkbench);
         TestRunner.Add("播放", "PotPlayer 有归属窗口才确认同档换线", TestPotCandidatePolicy);
+        TestRunner.Add("播放", "PotPlayer 确认进度才写观看历史", TestPotLauncherRequiresProgress);
         TestRunner.Add("解析", "B站原生流格式优先级与失败回退", TestBiliPlaybackUrl);
         TestRunner.Add("中转", "关闭等待后本次会话持续返回下播", TestStopAfterOffline);
         TestRunner.Add("凭据", "当前用户加密、临时解析与无损回退", TestReversibleLoginStorage);
@@ -1096,6 +1105,7 @@ internal static partial class HardeningTests
         RegisterFavoritesTransferCases();
         RegisterLoginHealthCases();
         RegisterWorkbenchUiCases();
+        RegisterRoomPreferenceCases();
         RegisterWorkbenchDataCases();
         RegisterWorkbenchSettingsCases();
         RegisterWorkbenchContinuationCases();

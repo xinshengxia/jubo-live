@@ -15,6 +15,7 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
@@ -70,7 +71,7 @@ internal static partial class LiveHub
         // 会话号在这里兜底生成：中转 URL 拿它当令牌，状态文件也按它命名，必须早于任何拼串
         CurrentPlaybackCancellation.ThrowIfCancellationRequested();
         if (target.SessionId == null) target.SessionId = NewSessionId();
-        if (allowNetwork && target.RecoveryStarted == 0)
+        if (allowNetwork && target.RecoveryStarted == 0 && !target.KeepPlaybackRoute)
         {
             var preferences = DanmakuConfig.Load(DanmakuHost.ConfigPath());
             target.MonitorRoom = preferences.MonitorPlaybackRoom;
@@ -82,6 +83,7 @@ internal static partial class LiveHub
             if (CheckRoomState(target.Platform, target.Room, out note) == RoomStateKind.Offline)
                 throw new InvalidOperationException(OfflinePlaybackMessage(target));
         }
+        if (player == "mpv" && allowNetwork && allowSideEffects) CheckRoomDevice(target, Mpv);
         return player == "potplayer"
             ? ResolvePotPlayerPlan(target, allowNetwork, allowSideEffects)
             : ResolveMpvPlan(target, allowNetwork, allowSideEffects);
@@ -92,8 +94,62 @@ internal static partial class LiveHub
         return PlatformName(target.Platform) + " " + target.Room + " 主播已下播，当前未开播。";
     }
 
+    // Start the selected player's bounded local preflight while the platform
+    // resolves its media. Keep the same executable open for the duration of
+    // the check; a path or policy change falls back to normal preparation.
+    // No player is launched here and no results survive this request.
+    private static ProcessStartInfo PrepareLiveLaunch(Target target, string player, out LaunchPlan plan)
+    {
+        CurrentPlaybackCancellation.ThrowIfCancellationRequested();
+        string selected = player == "mpv" ? Mpv : PotPlayer;
+        bool enabled = player == "mpv" || DanmakuConfig.Load(DanmakuHost.ConfigPath()).CustomPotPlayerStyle;
+        FileStream lease = null;
+        if (enabled && !string.IsNullOrWhiteSpace(selected) && Path.IsPathRooted(selected) && LooksLikeExecutable(selected))
+        {
+            try { lease = File.Open(selected, FileMode.Open, FileAccess.Read, FileShare.Read); }
+            catch (IOException ex) { Diagnostics.Report("播放器预检改为顺序执行", ex); }
+            catch (UnauthorizedAccessException ex) { Diagnostics.Report("播放器无法提前读取，改为顺序检查", ex); }
+        }
+        using (lease)
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(CurrentPlaybackCancellation))
+        {
+            CancellationToken token = stop.Token;
+            Task<string> pending = lease == null ? null : Task.Run(delegate
+            {
+                var previous = launchCancellation;
+                launchCancellation = token;
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (player == "potplayer") return PrepareStyledPotPlayer(selected);
+                    string profile = RequireMpvOpenAlConfiguration();
+                    RequireMpvOpenAl(selected);
+                    return profile;
+                }
+                finally { launchCancellation = previous; }
+            });
+            try
+            {
+                plan = ResolvePlan(target, player, true, true);
+                bool same = string.Equals(selected, plan.FileName, StringComparison.OrdinalIgnoreCase);
+                return Launch(plan, same ? pending : null);
+            }
+            finally
+            {
+                if (pending != null)
+                {
+                    if (!pending.IsCompleted) stop.Cancel();
+                    // Observe abandoned errors without replacing the room's
+                    // original failure or waiting on an unrelated slow request.
+                    pending.ContinueWith(delegate(Task<string> failed) { var observed = failed.Exception; },
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                }
+            }
+        }
+    }
+
     // 唯一做副作用的地方：起中转 → 等 READY 拿到实际端口 → 回填 → 返回播放器启动信息
-    private static ProcessStartInfo Launch(LaunchPlan plan)
+    private static ProcessStartInfo Launch(LaunchPlan plan, Task<string> pending)
     {
         CurrentPlaybackCancellation.ThrowIfCancellationRequested();
         string arguments = plan.Arguments;
@@ -121,8 +177,12 @@ internal static partial class LiveHub
         var style = DanmakuConfig.Load(DanmakuHost.ConfigPath());
         if (plan.Player == "mpv")
         {
-            openAlConfig = RequireMpvOpenAlConfiguration();
-            RequireMpvOpenAl(plan.FileName);
+            if (pending != null) openAlConfig = pending.GetAwaiter().GetResult();
+            else
+            {
+                openAlConfig = RequireMpvOpenAlConfiguration();
+                RequireMpvOpenAl(plan.FileName);
+            }
             if (style.CustomMpvStyle)
             {
                 string directory = Path.Combine(PlayerStyleDirectory(), "mpv");
@@ -133,7 +193,7 @@ internal static partial class LiveHub
         }
         else if (style.CustomPotPlayerStyle)
         {
-            try { executable = PrepareStyledPotPlayer(executable); }
+            try { executable = pending == null ? PrepareStyledPotPlayer(executable) : pending.GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
@@ -193,7 +253,8 @@ internal static partial class LiveHub
             return new ProcessStartInfo(offline.FileName, offline.Arguments);
         }
         if (player != "mpv" && target.BufferMode == "follow") target.BufferMode = "low";
-        return Launch(ResolvePlan(target, player, true, true));
+        LaunchPlan plan;
+        return PrepareLiveLaunch(target, player, out plan);
     }
 
     /// <summary>能不能当程序启动：至少 1KB 且是 PE（MZ）。0 字节占位文件会让 Process.Start 抛 Win32 193。</summary>
@@ -268,7 +329,10 @@ internal static partial class LiveHub
                 common += " --vo=gpu-next,gpu --profile=high-quality";   // GPU 翻倍
         }
         catch (Exception ex) { Diagnostics.Report("读取画质增强开关", ex); }
-        return common + MpvAudioOutputArgs + " --video-sync=audio --framedrop=vo" + (target.BufferMode == "low" || target.BufferMode == "follow"
+        string audio = IsRoomDevice(target.MpvOutputDevice)
+            ? " --ao=wasapi --audio-device=" + target.MpvOutputDevice + " --autosync=30 --stop-playback-on-init-failure=yes"
+            : MpvAudioOutputArgs;
+        return common + audio + " --video-sync=audio --framedrop=vo" + (target.BufferMode == "low" || target.BufferMode == "follow"
             ? " --cache=yes --cache-secs=3 --demuxer-readahead-secs=2"
             : " --cache=yes --cache-secs=15 --demuxer-readahead-secs=10");
     }
@@ -280,7 +344,10 @@ internal static partial class LiveHub
         if (player == "potplayer")
             return "PotPlayer 自身同步（本程序不传 video-sync/framedrop/autosync/audio-delay）· 缓冲档="
                 + (target != null && (target.BufferMode == "low" || target.BufferMode == "follow") ? "低延迟" : "稳定");
-        return "OpenAL → WASAPI（ALSOFT_DRIVERS=wasapi） · video-sync=audio · framedrop=vo · autosync=30（延迟读数平滑）"
+        string output = target != null && IsRoomDevice(target.MpvOutputDevice) ? "WASAPI（房间指定设备）"
+            : (target != null && target.MpvDeviceUnavailable ? "房间音频设备不可用，已沿用默认输出 · " : "")
+                + "OpenAL → WASAPI（ALSOFT_DRIVERS=wasapi）";
+        return output + " · video-sync=audio · framedrop=vo · autosync=30（延迟读数平滑）"
             + " · audio-delay=未显式设置（mpv 默认 0） · 缓存="
             + (target != null && (target.BufferMode == "low" || target.BufferMode == "follow")
                 ? (target.BufferMode == "follow" && target.Relayed ? "跟紧直播" : "低延迟") + "（cache-secs=3 / demuxer-readahead-secs=2）"
@@ -353,6 +420,38 @@ internal static partial class LiveHub
         return "--load-stats-overlay=no " + QuoteWindowsArg("--script=" + script.Replace('\\', '/')) + " " + arguments;
     }
 
+    // The two optional Bili labels are independent requests. Overlap their
+    // latency, but bound outstanding workers and keep the original request
+    // limits, caller cancellation and the synchronous diagnostic path.
+    private static readonly SemaphoreSlim BiliLabelWorkers = new SemaphoreSlim(3);
+    private static string[] BiliLabelPair(Func<string> anchor, Func<string> title, bool launch)
+    {
+        CancellationToken cancel = CurrentPlaybackCancellation;
+        cancel.ThrowIfCancellationRequested();
+        if (!launch || !BiliLabelWorkers.Wait(0)) return new[] { anchor(), title() };
+        System.Threading.Tasks.Task<string> pending;
+        try
+        {
+            pending = System.Threading.Tasks.Task.Run(delegate
+            {
+                var previous = launchCancellation;
+                launchCancellation = cancel;
+                try { return anchor(); }
+                catch (OperationCanceledException) { return null; }
+                finally
+                {
+                    launchCancellation = previous;
+                    BiliLabelWorkers.Release();
+                }
+            });
+        }
+        catch { BiliLabelWorkers.Release(); throw; }
+        string room = title();
+        string name = pending.GetAwaiter().GetResult();
+        cancel.ThrowIfCancellationRequested();
+        return new[] { name, room };
+    }
+
     // mpv 的**纯计划**：只做网络解析与拼参数，不起任何进程。
     // 端口不在这里分配——命令行里放 {relay-port} 占位符，由 Launch 阶段在中转真的绑定端口后回填。
     private static LaunchPlan ResolveMpvPlan(Target target, bool allowNetwork, bool allowSideEffects)
@@ -372,13 +471,16 @@ internal static partial class LiveHub
         if (target.Platform == "bili")
         {
             // 每次打开原房间地址先尝试平台接口。保留 ytdl_hook 参数供回退使用。
-            string anchor = allowNetwork ? FetchBiliAnchor(target.Room) : null;
-            string roomTitle = allowNetwork ? FetchBiliRoomTitle(target.Room) : null;
-            string baseTitle = JoinTitle(anchor, roomTitle, "B站直播 " + target.Room);
+            string[] labels = allowNetwork ? BiliLabelPair(delegate { return FetchBiliAnchor(target.Room); },
+                delegate { return FetchBiliRoomTitle(target.Room); }, allowSideEffects) : new string[2];
+            string roomTitle = labels[1];
+            string baseTitle = JoinTitle(labels[0], roomTitle, "B站直播 " + target.Room);
             mediaTitle = CreatePlaybackTitleInfo(baseTitle, roomTitle).RoomTitle;
             string baseFile = allowSideEffects ? WriteBaseHint(target, baseTitle) : null;
             string nativeScript = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "playback", "bili-native.lua");
-            plan.NeedsRelay = allowNetwork && target.RelayBiliFlv && TryBiliPlaybackUrl(target.Room, target.Quality, Cookie, true) != null;
+            string first = allowNetwork && target.RelayBiliFlv ? TryBiliPlaybackUrl(target.Room, target.Quality, Cookie, true) : null;
+            plan.NeedsRelay = first != null;
+            if (allowSideEffects) target.BiliFirstAddress = first;
             string args = MpvWindowArgs + MpvBufferArgs(target)
                 + (plan.NeedsRelay ? " --ytdl=no" : " " + QuoteWindowsArg("--script=" + nativeScript.Replace('\\', '/')))
                 + " " + QuoteWindowsArg("--script=" + LiveTitleScript.Replace('\\', '/'));
@@ -482,10 +584,11 @@ internal static partial class LiveHub
         var cancellation = CurrentPlaybackCancellation;
         var pending = System.Threading.Tasks.Task.Run(delegate
         {
+            var previous = launchCancellation;
             launchCancellation = cancellation;
             try { return fetch(); }
             catch (Exception) { return null; }
-            finally { launchCancellation = default(CancellationToken); }
+            finally { launchCancellation = previous; }
         });
         if (pending.Wait(250, CurrentPlaybackCancellation) && !string.IsNullOrWhiteSpace(pending.Result))
             return pending.Result;
@@ -564,6 +667,7 @@ internal static partial class LiveHub
             plan.NeedsRelay = target.RelayBiliFlv && bili.Count != 0 && bili[0].Format == "flv";
             BiliStreamCandidate first = bili.Count == 0 ? null : bili[0];
             url = first == null ? null : first.Url;
+            if (allowSideEffects) target.BiliFirstAddress = plan.NeedsRelay ? url : null;
             if (first != null && !plan.NeedsRelay)
             {
                 target.ActualBiliQuality = first.Quality;
@@ -577,8 +681,9 @@ internal static partial class LiveHub
             string room = first == null ? target.Room : first.CanonicalRoom ?? target.Room;
             baseTitle = QuickTitle(target, allowSideEffects, delegate
             {
-                string anchor = FetchBiliAnchor(room);
-                return PotRoomTitle(anchor, FetchBiliRoomTitle(room), "B站直播 " + target.Room);
+                string[] labels = BiliLabelPair(delegate { return FetchBiliAnchor(room); },
+                    delegate { return FetchBiliRoomTitle(room); }, allowSideEffects);
+                return PotRoomTitle(labels[0], labels[1], "B站直播 " + target.Room);
             });
             if (allowSideEffects) WriteBaseHint(target, baseTitle);
         }

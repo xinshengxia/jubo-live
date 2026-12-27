@@ -60,6 +60,10 @@ internal static partial class LiveHub
             RelayChannel.RegisterMpv(target, process);
             FollowDefaultAudioDevice(process, target);
         }
+        else if (process != null && player == "potplayer" && target.Relayed)
+        {
+            RelayChannel.RegisterPotPlayer(target, process);
+        }
         if (process == null || player != "potplayer" || choices == null || choices.Count < 2) return process;
         try
         {

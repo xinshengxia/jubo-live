@@ -55,6 +55,12 @@ local ok, failure = pcall(function()
         package.loaded.mp = fake
         dofile(source)
         properties.width, properties.height = nil, nil
+        if platform == "douyin" then
+            write(state, "OFFLINE"); write(relay, "VERIFICATION"); timers[2]()
+            check(properties.title == full_title .. "  [等待网页验证]", "中转等待验证时不沿用过期的下播标题")
+            check(osd and osd:find("观看会话",1,true), "未起播时给出返回会话页的操作入口")
+            write(state, "LIVE")
+        end
         write(relay, "RECONNECTING"); timers[2]()
         check(properties.title == full_title .. "  [重连中]", platform .. " 首帧前也能看见重连状态")
         write(relay, "ONLINE"); timers[2]()

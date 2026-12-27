@@ -14,7 +14,8 @@ internal static partial class LiveHub
         {
             if (pid <= 0 || session.Process == null || session.Process.HasExited || session.Process.Id != pid ||
                 session.Process.StartTime.ToUniversalTime() != session.PlayerStartedUtc) return null;
-            var r = ReadRelayFlow(session.Target.SessionId);
+            var r = session.Target.Relayed ? ReadRelayFlow(session.Target.SessionId)
+                : new PlaybackReading { At = PlaybackMs() };
             if (r == null) return null;
             bool valid = session.Player == "potplayer"
                 ? ReadPotClock(FindPotPlayerWindow(pid), pid, r)
@@ -49,7 +50,8 @@ internal static partial class LiveHub
             Platform = original.Platform, Room = original.Room, Url = original.Url, SessionId = NewSessionId(),
             Quality = original.Quality, DanmakuMode = original.DanmakuMode, BufferMode = original.BufferMode,
             MonitorRoom = original.MonitorRoom, RelayBiliFlv = original.RelayBiliFlv, MpvEnhancement = original.MpvEnhancement,
-            Economical = original.Economical, PotResume = original.PotResume, RecoveryStarted = now
+            Economical = original.Economical, PotResume = original.PotResume, RecoveryStarted = now,
+            MpvOutputDevice = original.MpvOutputDevice, RoomScMode = original.RoomScMode
         };
     }
 
@@ -163,7 +165,8 @@ internal static partial class LiveHub
         {
             foreach (PlaybackSession session in sessions)
             {
-                if (session.Ended || session.UserStopped || PlaybackDetached(session) || !session.Target.Relayed || session.SamplingHealth) continue;
+                if (session.Ended || session.UserStopped || PlaybackDetached(session) || session.SamplingHealth
+                    || (!session.Target.Relayed && !session.HistoryRecorded)) continue;
                 session.SamplingHealth = true;
                 long began = PlaybackMs();
                 ThreadPool.QueueUserWorkItem(delegate
@@ -178,6 +181,16 @@ internal static partial class LiveHub
                             long now = PlaybackMs();
                             if (now - began >= 2000 || session.LiveState == RoomStateKind.Offline ||
                                 session.PlaybackPhase == "retrying") reading = null;
+                            string post = session.Trace.Record(now, reading, session.Target.Relayed);
+                            if (post != null)
+                            {
+                                ThreadPool.QueueUserWorkItem(delegate
+                                {
+                                    BoundedLog.TryAppend(SyncMarkLogPath(), post);
+                                });
+                            }
+                            // A direct stream has no upstream/transfer evidence.
+                            if (!session.Target.Relayed) return;
                             long before = session.Health.Alert(now);
                             string report = session.Health.Observe(session.Player == "potplayer", now, reading);
                             if (report != null)

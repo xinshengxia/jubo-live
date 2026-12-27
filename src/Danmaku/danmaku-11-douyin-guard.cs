@@ -128,7 +128,11 @@ internal static class DouyinGuard
             _lastSilentAttempt = DateTime.UtcNow;
             _silentRunning = true;
         }
-        try { return RefreshSilentlyCore(room, cancel); }
+        try
+        {
+            using (var lease = TryOpenVerificationLease())
+                return lease != null && RefreshSilentlyCore(room, cancel);
+        }
         finally { lock (SilentGate) { _silentRunning = false; } }
     }
 
@@ -238,9 +242,8 @@ internal static class DouyinGuard
         // 存下一份完全没用的 cookie，下次照样被拦。
         if (!HasCookie(cookies, "ttwid")) return false;
         if (!string.IsNullOrEmpty(title) && title.Contains("验证码中间页")) return false;
-        // 标题拿不到（如静默重取时页面还没起完）时，只要 cookie 里已经有登录态就算过
-        if (string.IsNullOrEmpty(title)) return IsLoggedIn(cookies);
-        return true;
+        // Saved credentials can already be present on about:blank. Wait for the page.
+        return !string.IsNullOrWhiteSpace(title);
     }
 
     // null means the launch or the login snapshot was superseded. Only an
@@ -272,11 +275,32 @@ internal static class DouyinGuard
         return saved;
     }
 
+    // Both the user window and a background attempt use the same browser
+    // profile. A per-data-root lease also covers a separate relay process.
+    private static FileStream TryOpenVerificationLease()
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(LiveHub.RuntimeDir)) return null;
+            Directory.CreateDirectory(LiveHub.RuntimeDir);
+            return new FileStream(Path.Combine(LiveHub.RuntimeDir, "douyin-verification.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     /// 启动 Edge 让用户过验证码，成功后把 cookie 取回来。
     /// 返回 true = 拿到了可用 cookie。
     internal static bool Verify(IWin32Window owner, string room, CancellationToken cancel = default(CancellationToken))
     {
         if (cancel.IsCancellationRequested) return false;
+        using (var lease = TryOpenVerificationLease())
+            return lease != null && VerifyOwned(owner, room, cancel);
+    }
+
+    private static bool VerifyOwned(IWin32Window owner, string room, CancellationToken cancel)
+    {
         var initial = LoginHealth.ReadLocal("douyin");
         string edge = FindEdge();
         if (cancel.IsCancellationRequested) return false;

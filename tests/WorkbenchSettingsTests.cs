@@ -44,6 +44,14 @@ internal static partial class HardeningTests
                     string[] names = { "FontScalePercent", "SpeedPercent", "OpacityPercent", "DisplayAreaPercent", "DanmakuDelayMs", "MaxOnScreen", "DuplicateMode", "DuplicateWindowMs", "FontName", "ScMode", "ScMaxStack", "ScCorner", "MpvQuality" };
                     foreach (string name in names) Check(page.Controls.Find("workbenchSetting_" + name, true).Length == 1, "弹幕设置保留下拉选项：" + name);
                     Check(((ComboBox)page.Controls.Find("workbenchSetting_ScMode", true)[0]).Items.Count == 4, "SC 四种模式全部保留");
+                    var delay = (ComboBox)page.Controls.Find("workbenchSetting_DanmakuDelayMs", true)[0];
+                    delay.SelectedIndex = 2;
+                    var later = page.Controls.Find("workbenchDelayLater", true)[0];
+                    var earlier = page.Controls.Find("workbenchDelayEarlier", true)[0];
+                    later.GetType().GetMethod("OnClick", ReviewInstance).Invoke(later, new object[] { EventArgs.Empty });
+                    later.GetType().GetMethod("OnClick", ReviewInstance).Invoke(later, new object[] { EventArgs.Empty });
+                    earlier.GetType().GetMethod("OnClick", ReviewInstance).Invoke(earlier, new object[] { EventArgs.Empty });
+                    Check(delay.Text.Contains("2.6") && delay.Items.Count == 8, "0.1 秒微调只使用一个自定义位置");
                     ComboBox opacity = (ComboBox)page.Controls.Find("workbenchSetting_OpacityPercent", true)[0];
                     Check(opacity.Text.Contains("90"), "非预设不透明度90不伪装成100");
                     ComboBox window = (ComboBox)page.Controls.Find("workbenchSetting_DuplicateWindowMs", true)[0];
@@ -54,6 +62,7 @@ internal static partial class HardeningTests
                     Check((bool)configType.GetMethod("Save", ReviewInstance).Invoke(latest, new object[] { configPath }), "合成首页偏好修改已保存");
                     Check(WaitWorkbenchSettingsSave(page), "工作台设置可保存");
                     object result = configType.GetMethod("Load", ReviewStatic).Invoke(null, new object[] { configPath });
+                    Check((int)configType.GetField("DanmakuDelayMs").GetValue(result) == 2600, "微调值按毫秒保存");
                     Check((int)configType.GetField("FontScalePercent").GetValue(result) == 130, "保存本页实际修改的字号");
                     Check((string)configType.GetField("ScMode").GetValue(result) == "badge", "未编辑的SC保留首页最新值");
                     Check((string)configType.GetField("MpvQuality").GetValue(result) == "high", "未编辑的画质增强保留首页最新值");

@@ -43,6 +43,8 @@ artifacts/
 .env.*
 !.env.example
 *.dpapi
+*.rooms.json
+*.multi.json
 *-cookies.txt
 *-cookies.txt.json
 *-login-profile/

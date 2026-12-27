@@ -18,6 +18,36 @@ internal static partial class HardeningTests
 
     private static void TestPotCandidatePolicy()
     {
+        var progress = RelayPolicy("PotProgressGate");
+        Check(!(bool)CallPolicy(progress, "Observe", 7L, 2, 0L, 0L)
+            && !(bool)CallPolicy(progress, "Observe", 7L, 2, 300L, 100L)
+            && !(bool)CallPolicy(progress, "Observe", 7L, 2, 300L, 200L),
+            "播放状态为真但缺少进度、只有一次正值或停在同一位置，不写历史");
+        Check(!(bool)CallPolicy(progress, "Observe", 7L, 1, 400L, 300L)
+            && !(bool)CallPolicy(progress, "Observe", 7L, 2, 550L, 400L)
+            && !(bool)CallPolicy(progress, "Observe", 8L, 2, 650L, 500L)
+            && !(bool)CallPolicy(progress, "Observe", 8L, 2, 850L, 5700L)
+            && !(bool)CallPolicy(progress, "Observe", 8L, 2, 800L, 5800L),
+            "暂停、换窗、采样断档及进度回退后重新确认");
+        Check((bool)CallPolicy(progress, "Observe", 8L, 2, 980L, 6000L),
+            "同一播放器窗口的连续新鲜采样确认播放");
+        object source = Call("Parse", "bili:9876", "bili");
+        LookupSet(source, "SessionId", Guid.NewGuid().ToString("N"));
+        LookupSet(source, "Quality", "smooth");
+        LookupSet(source, "BufferMode", "stable");
+        LookupSet(source, "Relayed", true);
+        LookupSet(source, "RelayBiliFlv", true);
+        LookupSet(source, "PotResume", true);
+        LookupSet(source, "ActualBiliQuality", 250);
+        object retry = Call("AlternateTarget", source, "potplayer", true);
+        Check((bool)LookupGet(retry, "KeepPlaybackRoute") && !(bool)LookupGet(retry, "RelayBiliFlv")
+            && (bool)LookupGet(source, "RelayBiliFlv") && (string)LookupGet(retry, "Quality") == "smooth"
+            && (string)LookupGet(retry, "BufferMode") == "stable" && (int)LookupGet(retry, "ActualBiliQuality") == 0
+            && (string)LookupGet(retry, "SessionId") != (string)LookupGet(source, "SessionId"),
+            "改用 B 站直连保留本场选项，原会话与原设置均不修改");
+        object mpv = Call("AlternateTarget", source, "mpv", false);
+        Check(!(bool)LookupGet(mpv, "PotResume") && (bool)LookupGet(mpv, "RelayBiliFlv"),
+            "改用 mpv 不继承 PotPlayer 无人值守恢复");
         const string testUrl = "https://media.example.invalid/room.flv?a=1&b=2";
         string direct = (string)Call("PotPlayerArguments", testUrl, "频道 标题", true);
         string normal = (string)Call("PotPlayerArguments", testUrl, "频道 标题", false);

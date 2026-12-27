@@ -45,6 +45,7 @@ internal static partial class LiveHub
 
     private static void FollowDefaultAudioDevice(Process player, Target target)
     {
+        if (IsRoomDevice(target.MpvOutputDevice)) return;
         int pid = player.Id;
         string statePath = SessionRoomStatePath(target);
         string marker = statePath + ".audio-route";

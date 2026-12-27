@@ -122,6 +122,11 @@ internal sealed class WorkbenchNavigationButton : Button
 {
     private bool selected, hover, pressed;
     private string glyph = "";
+    internal string ShortTitle;
+    internal string DisplayCaption
+    {
+        get { return Width < DpiLayout.S(this, 124) && !string.IsNullOrEmpty(ShortTitle) ? ShortTitle : Text; }
+    }
     private Font emphasisFont;
     private string emphasisKey;
 
@@ -227,8 +232,10 @@ internal sealed class WorkbenchNavigationButton : Button
         DrawGlyph(g, icon, iconColor, glyph);
         Rectangle text = new Rectangle(DpiLayout.S(this, 31), DpiLayout.S(this, 2),
             Math.Max(0, Width - DpiLayout.S(this, 37)), Math.Max(0, Height - DpiLayout.S(this, 4)));
-        TextRenderer.DrawText(g, Text, selected && Enabled ? EmphasisFont() : Font, text, textColor,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        string caption = DisplayCaption;
+        TextRenderer.DrawText(g, caption, selected && Enabled ? EmphasisFont() : Font, text, textColor,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
+            | (caption == Text ? TextFormatFlags.WordBreak : TextFormatFlags.NoPadding | TextFormatFlags.SingleLine));
         if (Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(rect, -DpiLayout.S(this, 4), -DpiLayout.S(this, 4)), textColor, fill);
     }
@@ -312,7 +319,7 @@ internal sealed class WorkbenchRoomItem
     // Cached 48px PNG from the on-disk avatar cache; lets the first paint show
     // the account image without another network request.
     internal byte[] AvatarPng;
-    internal bool Live;
+    internal bool Live, Starred, Watching;
     internal Color Accent;
 }
 
@@ -330,7 +337,15 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     private readonly List<ItemLayout> layouts = new List<ItemLayout>();
     private bool cards = true, arranging;
     private int selectedIndex = -1, columns = 1, hoverItem = -1, hoverAction, pressedItem = -1, pressedAction;
-    private string doubleClickRoom;
+    private string doubleClickRoom, rightClickRoom;
+    internal Func<string, string> DefaultPlayer;
+    internal event Action<string> EditRequested;
+    private string emptyText;
+    internal string EmptyText
+    {
+        get { return emptyText; }
+        set { if (emptyText != value) { emptyText = value; if (items.Count == 0) Invalidate(); } }
+    }
     private Font boldFont, smallFont;
     private string fontKey;
     internal readonly LiveHub.LookupAvatarCache Avatars = new LiveHub.LookupAvatarCache();
@@ -397,6 +412,21 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     public event Action<string> ChooseRequested;
     public event Action<string> DeleteRequested;
 
+    private string PreferredPlayer(int index)
+    {
+        return DefaultPlayer == null || DefaultPlayer(RoomKey(index)) != "potplayer" ? "mpv" : "potplayer";
+    }
+
+    internal void RefreshRoom(string key)
+    {
+        int index = FindRoom(key);
+        if (index < 0) return;
+        InvalidateRoom(index);
+        if (index == hoverItem) RefreshStateTip();
+        if (index == selectedIndex) UpdateAccessibleDescription();
+        if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.NameChange, index + 1);
+    }
+
     public void SetItems(List<WorkbenchRoomItem> values)
     {
         string selectedKey = SelectedRoomKey;
@@ -410,7 +440,8 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
                 WorkbenchRoomItem before = items[i], after = values[i];
                 bool avatar = before.AvatarUrl != after.AvatarUrl || !ReferenceEquals(before.AvatarPng, after.AvatarPng);
                 if (avatar || before.Name != after.Name || before.Meta != after.Meta || before.State != after.State
-                    || before.StateHint != after.StateHint || before.Live != after.Live || before.Accent != after.Accent)
+                    || before.StateHint != after.StateHint || before.Live != after.Live || before.Accent != after.Accent
+                    || before.Starred != after.Starred || before.Watching != after.Watching)
                     InvalidateRoom(i);
             }
         items.Clear();
@@ -424,7 +455,9 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
                 if (!indices.ContainsKey(key)) accessibleItems.Remove(key);
             selectedIndex = FindRoom(selectedKey);
             hoverItem = pressedItem = -1; hoverAction = pressedAction = 0;
-            ArrangeItems();
+            // Room geometry depends on count and viewport, never on order.
+            if (layouts.Count == items.Count) Invalidate();
+            else ArrangeItems();
         }
         RefreshStateTip();
         UpdateAccessibleDescription();
@@ -591,7 +624,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         Point scroll = AutoScrollPosition;
         if (items.Count == 0)
         {
-            TextRenderer.DrawText(g, cards ? "还没有收藏，输入房间号后可加入收藏。" : "还没有最近播放记录。", Font,
+            TextRenderer.DrawText(g, cards ? EmptyText ?? "还没有收藏，输入房间号后可加入收藏。" : "还没有最近播放记录。", Font,
                 new Rectangle(Px(12), Px(18), Math.Max(0, ClientSize.Width - Px(24)), Px(60)), ModernTheme.TextSecondary,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             return;
@@ -659,7 +692,18 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             TextRenderer.DrawText(g, "选择", smallFont, choose, chosen ? ModernTheme.SelectionText : ModernTheme.Text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             int bodyTop = box.Top + Px(CardCover);
-            DrawText(g, item.Name, boldFont, new Rectangle(box.Left + inner, bodyTop + Px(8), Math.Max(0, box.Width - inner * 2), Px(20)), ModernTheme.Text);
+            int nameX = box.Left + inner;
+            if (item.Starred)
+            {
+                DrawText(g, "★", boldFont, new Rectangle(nameX, bodyTop + Px(8), Px(18), Px(20)), ModernTheme.AccentText);
+                nameX += Px(18);
+            }
+            if (item.Watching)
+            {
+                DrawText(g, "观看中", smallFont, new Rectangle(nameX, bodyTop + Px(8), Px(43), Px(20)), ModernTheme.Success);
+                nameX += Px(46);
+            }
+            DrawText(g, item.Name, boldFont, new Rectangle(nameX, bodyTop + Px(8), Math.Max(0, box.Right - inner - nameX), Px(20)), ModernTheme.Text);
             DrawText(g, item.Meta, smallFont, new Rectangle(box.Left + inner, bodyTop + Px(29), Math.Max(0, box.Width - inner * 2), Px(17)), ModernTheme.TextSecondary);
         }
         else
@@ -846,6 +890,12 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
+        rightClickRoom = null;
+        if (Enabled && e.Button == MouseButtons.Right && EditRequested != null)
+        {
+            int ignored;
+            rightClickRoom = RoomKey(HitTest(e.Location, out ignored));
+        }
         if (Enabled && e.Button == MouseButtons.Left)
         {
             Focus();
@@ -867,6 +917,13 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     protected override void OnMouseUp(MouseEventArgs e)
     {
         int action, index = HitTest(e.Location, out action);
+        if (Enabled && e.Button == MouseButtons.Right && rightClickRoom != null && rightClickRoom == RoomKey(index))
+        {
+            string key = rightClickRoom;
+            rightClickRoom = null;
+            Action<string> edit = EditRequested;
+            if (edit != null) edit(key);
+        }
         bool open = Enabled && e.Button == MouseButtons.Left && index >= 0
             && index == pressedItem && action == pressedAction && action > 0;
         pressedItem = -1; pressedAction = 0; Invalidate();
@@ -890,7 +947,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         {
             int action, index = HitTest(e.Location, out action);
             if (doubleClickRoom != null && action == 0 && RoomKey(index) == doubleClickRoom)
-                RequestOpen(index, "mpv");
+                RequestOpen(index, PreferredPlayer(index));
             doubleClickRoom = null;
         }
         base.OnMouseDoubleClick(e);
@@ -911,7 +968,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         {
             // Don't let a modified Enter or an empty list launch the form's default room.
             if (keyData == Keys.Enter || keyData == (Keys.Shift | Keys.Enter))
-                RequestOpen(selectedIndex, keyData == Keys.Enter ? "mpv" : "potplayer");
+                RequestOpen(selectedIndex, keyData == Keys.Enter ? PreferredPlayer(selectedIndex) : "potplayer");
             return true;
         }
         return base.ProcessDialogKey(keyData);
@@ -927,7 +984,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         }
         int next = selectedIndex, step = cards ? columns : 1;
         bool handled = true;
-        if (e.KeyCode == Keys.Enter) RequestOpen(selectedIndex, e.Shift ? "potplayer" : "mpv");
+        if (e.KeyCode == Keys.Enter) RequestOpen(selectedIndex, e.Shift ? "potplayer" : PreferredPlayer(selectedIndex));
         else if (e.KeyCode == Keys.Delete)
         {
             Action<string> handler = DeleteRequested;
@@ -1011,9 +1068,9 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         {
             WorkbenchRoomItem item = items[selectedIndex];
             AccessibleDescription = (item.Name ?? "") + "，房间 " + (item.Room ?? "") + "，" + (item.State ?? "")
-                + "。Enter 用 mpv 打开，Shift+Enter 用 PotPlayer 打开" + (cards ? "，Delete 删除收藏。" : "。");
+                + "。Enter 用 " + PreferredPlayer(selectedIndex) + " 打开，Shift+Enter 用 PotPlayer 打开" + (cards ? "，Delete 删除收藏。" : "。");
         }
-        else AccessibleDescription = "共 " + items.Count + " 个房间。方向键选择，Enter 用 mpv 打开，Shift+Enter 用 PotPlayer 打开。";
+        else AccessibleDescription = "共 " + items.Count + " 个房间。方向键选择，Enter 按房间偏好打开，Shift+Enter 用 PotPlayer 打开。";
     }
 
     private void UpdateTheme()
@@ -1088,7 +1145,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         public override AccessibleRole Role { get { return action == 0 ? AccessibleRole.ListItem : AccessibleRole.PushButton; } }
         public override Rectangle Bounds { get { return browser.AccessibleBounds(Index, action); } }
         public override AccessibleObject Parent { get { return action == 0 ? browser.AccessibilityObject : room; } }
-        public override string DefaultAction { get { return action == 2 ? "用 PotPlayer 打开" : "用 mpv 打开"; } }
+        public override string DefaultAction { get { return action == 2 || action == 0 && browser.PreferredPlayer(Index) == "potplayer" ? "用 PotPlayer 打开" : "用 mpv 打开"; } }
         public override AccessibleStates State
         {
             get
@@ -1113,7 +1170,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
             if ((flags & AccessibleSelection.TakeFocus) != 0) browser.Focus();
             browser.SelectIndex(Index, true);
         }
-        public override void DoDefaultAction() { browser.RequestOpen(Index, action == 2 ? "potplayer" : "mpv"); }
+        public override void DoDefaultAction() { browser.RequestOpen(Index, action == 0 ? browser.PreferredPlayer(Index) : action == 2 ? "potplayer" : "mpv"); }
         public override AccessibleObject Navigate(AccessibleNavigation direction)
         {
             int index = Index;

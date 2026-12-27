@@ -24,3 +24,21 @@ pwsh -NoProfile -File tools\Verify-CleanBuild.ps1 -Workspace .\artifacts\clean-c
 - 提交和上传前分别检查实际源码、提交范围与身份、最终 ZIP 及嵌套内容、清单、二进制字符串、许可和 CI 日志。候选人工复核；未解决或未覆盖时不上传。ZIP 文件变更后重新生成清单与 SHA-256。附件名为 `jubo-live-<版本>-win-x64-<full|lite>.zip` 和同名 `.zip.sha256`，显示标签留空。
 
 中转测试会并行运行八个独立回环客户端，每路模拟上游掉线并核对恢复后的视频帧。合成数据用于验证恢复逻辑，无法说明实际平台可用性或长时间音画同步。
+
+## 快速验证长播边界
+
+常规离线测试会检查两版共用的房间输入、清晰度、起播、弹幕及延迟向量，见 [player-parity.txt](../tests/fixtures/player-parity.txt)。修改行为时同步更新两仓向量和实现。另用实际时间线连续处理 216 万个合成音视频标签，以媒体时间覆盖八小时，包含 180 次上游时钟重置。播放监控另用模拟单调时钟验证停滞、恢复、主动暂停与定位。
+
+需要验证实际字节数时，在隔离检出中运行以下命令。通过本地环回地址发送超过 8 GiB 的合成流，不保留媒体文件。客户端中途停止读取 13 秒，用于区分播放器阻塞与上游断流。
+
+~~~powershell
+$env:JUBO_TEST_RELAY_VOLUME = '1'
+try {
+    & .\tests\HardeningTests.exe --exe .\看直播-mpv.exe --src . --filter 大流量分块 --verbose
+    if ($LASTEXITCODE) { throw '中转测试未通过' }
+} finally {
+    Remove-Item Env:JUBO_TEST_RELAY_VOLUME
+}
+~~~
+
+以上步骤针对时间线、流量计数和故障恢复，不能证明网络、账号、硬件驱动和资源占用在真实八小时内都没有异常。

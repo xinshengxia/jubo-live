@@ -142,6 +142,30 @@ internal static partial class LiveHub
         }
     }
 
+    // Never infer an exit from a short disconnect. A custom launcher can
+    // hand off playback to a second process without owning a PotPlayer window.
+    // In that case preserve the normal unregistered idle/reconnect policy.
+    private sealed class PotRelayLifetime
+    {
+        private bool windowSeen;
+        private long quietSince = -1;
+
+        internal bool? Observe(bool ownsWindow, bool? exited, bool hasClients, long now)
+        {
+            if (ownsWindow && exited == false) windowSeen = true;
+            if (!windowSeen || !exited.HasValue) return null;
+            if (!exited.Value || hasClients)
+            {
+                quietSince = -1;
+                return null;
+            }
+            if (quietSince < 0 || now < quietSince) quietSince = now;
+            return now - quietSince >= 2000;
+        }
+
+        internal bool WindowSeen { get { return windowSeen; } }
+    }
+
     // The relay owns the flow frame. A separate tail is used only once by the
     // launcher. No media, title, URL or credentials enter the mapping.
     // Sampling on the accept loop also covers a stalled upstream read or write.
@@ -150,7 +174,8 @@ internal static partial class LiveHub
         private const int Capacity = 512;
         // Preserve the entire original frame for old readers. The tail holds
         // the relay PID, then the published player PID and its creation time.
-        private const int PlayerPid = Capacity + 4, PlayerCreated = Capacity + 8, TotalCapacity = Capacity + 16;
+        private const int PlayerPid = Capacity + 4, PlayerCreated = Capacity + 8;
+        private const int PlayerKind = Capacity + 16, TotalCapacity = Capacity + 20;
         private MemoryMappedFile mapping;
         private MemoryMappedViewAccessor view;
         private int revision;
@@ -159,6 +184,7 @@ internal static partial class LiveHub
         private readonly string statePath;
         private int watchedPid;
         private long nextMediaCheck;
+        private PotRelayLifetime pot;
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, int pid);
@@ -187,6 +213,16 @@ internal static partial class LiveHub
 
         internal static void RegisterMpv(Target target, Process process)
         {
+            Register(target, process, false);
+        }
+
+        internal static void RegisterPotPlayer(Target target, Process process)
+        {
+            Register(target, process, true);
+        }
+
+        private static void Register(Target target, Process process, bool potPlayer)
+        {
             Process relay = target.PendingRelay;
             if (!target.Relayed || relay == null || string.IsNullOrEmpty(target.SessionId)) return;
             try
@@ -197,6 +233,7 @@ internal static partial class LiveHub
                 {
                     if (writer.ReadInt32(Capacity) != relay.Id || writer.ReadInt32(PlayerPid) != 0) return;
                     writer.Write(PlayerCreated, process.HasExited ? 0L : process.StartTime.ToFileTimeUtc());
+                    writer.Write(PlayerKind, potPlayer ? 1 : 0);
                     Thread.MemoryBarrier();
                     writer.Write(PlayerPid, process.Id); // Commit only after the timestamp is visible.
                 }
@@ -204,10 +241,9 @@ internal static partial class LiveHub
             catch (Exception ex) { Diagnostics.Report("登记中转播放器", ex); }
         }
 
-        // null keeps the previous idle policy for standalone relays, PotPlayer
-        // and unavailable watches. Keep a read-only handle so PID reuse cannot
-        // attach this session to a later process.
-        internal bool? MpvExited()
+        // Keep a read-only handle so PID reuse cannot attach this session
+        // to a later process. Missing evidence keeps the idle policy.
+        internal bool? RegisteredPlayerExited()
         {
             if (view == null || watchUnavailable) return null;
             if (player == null)
@@ -215,6 +251,7 @@ internal static partial class LiveHub
                 int pid = view.ReadInt32(PlayerPid);
                 if (pid <= 0) return null;
                 Thread.MemoryBarrier();
+                if (pot == null && view.ReadInt32(PlayerKind) == 1) pot = new PotRelayLifetime();
                 long expected = view.ReadInt64(PlayerCreated);
                 if (expected == 0) return true;
                 const uint synchronize = 0x00100000, queryLimited = 0x1000;
@@ -242,6 +279,7 @@ internal static partial class LiveHub
             if (state == 0) return true;
             if (state == 258) // WAIT_TIMEOUT: a live window may have switched files.
             {
+                if (pot != null) return false;
                 long now = PlaybackMs();
                 if (now < nextMediaCheck) return false;
                 nextMediaCheck = now + 1000;
@@ -251,6 +289,15 @@ internal static partial class LiveHub
             player = null;
             watchUnavailable = true;
             return null;
+        }
+
+        internal bool? ShouldStop(bool hasClients, long now)
+        {
+            bool? exited = RegisteredPlayerExited();
+            if (pot == null) return exited;
+            bool ownsWindow = !pot.WindowSeen && exited == false && FindPotPlayerWindow(watchedPid) != IntPtr.Zero
+                && WaitForSingleObject(player, 0) == 258;
+            return pot.Observe(ownsWindow, exited, hasClients, now);
         }
 
         internal void Write(RelayOutputOwnership ownership, long now)

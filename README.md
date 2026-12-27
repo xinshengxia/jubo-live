@@ -20,7 +20,7 @@ B站　·　虎牙　·　斗鱼　·　抖音
 ## 第一次看直播
 
 1. 第一次用，推荐 **win-x64-full.zip**，自带 mpv。已有播放器可选 **win-x64-lite.zip**。完整解压，运行 `看直播.exe`。
-2. 在 **我的收藏** 粘贴直播间链接，按回车用 mpv 打开。也可以选择 **用 PotPlayer 打开**。
+2. 在 **我的收藏** 粘贴直播间链接，按回车用首选播放器打开，默认是 mpv。按 **Shift+回车** 可指定 PotPlayer。
 3. 轻量版提示下载时，选 **是** 获取 mpv，选 **否** 指定已有程序或快捷方式。完整版一般会直接开始播放。
 
 在主界面左下角点 **更新 mpv**，首次使用也能一键安装。应用从 [shinchiro 正式发布页](https://github.com/shinchiro/mpv-winbuild-cmake/releases/latest) 获取普通 Windows x64 构建（约 35 MB），核对大小和 SHA-256，检测 OpenAL 后切换播放器。取消或失败时保留原设置。

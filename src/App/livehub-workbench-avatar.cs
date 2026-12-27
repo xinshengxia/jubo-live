@@ -355,6 +355,12 @@ internal static partial class LiveHub
         private void ApplyWorkbenchAvatar(string key, string url, byte[] png)
         {
             if (favoritesBrowser != null) favoritesBrowser.UpdateAvatar(key, url, png);
+            WorkbenchRoomItem hidden;
+            if (homeItems.TryGetValue(key, out hidden))
+            {
+                if (url != null) hidden.AvatarUrl = url;
+                if (png != null) hidden.AvatarPng = png;
+            }
             if (recentBrowser != null) recentBrowser.UpdateAvatar(key, url, png);
             foreach (HomeSessionRow row in workbenchHomeRows)
                 if (row.Target != null && WorkbenchAvatarService.Key(row.Target) == key) row.Avatar.SetAvatar(png);

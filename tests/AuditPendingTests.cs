@@ -641,7 +641,7 @@ internal static partial class HardeningTests
             if (File.Exists(logPath))
             {
                 string log = File.ReadAllText(logPath, Encoding.UTF8);
-                Check(log.Contains("音画异常标记") && log.Contains("reconnects:3")
+                Check(log.Contains("音画异常标记") && log.Contains("incident=") && !log.Contains("session=") && log.Contains("reconnects:3")
                     && log.Contains("discarded_epoch_tail:75"), "同步诊断：记录会话与中继计数");
                 Check(log.Contains("-1.40 ms") && log.Contains("解码 0 / 输出 31") && log.Contains("1.80 s"), "异常标记保存播放采样");
                 Check(log.IndexOf("http://", StringComparison.OrdinalIgnoreCase) < 0
