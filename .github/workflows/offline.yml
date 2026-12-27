@@ -3,7 +3,8 @@ on: [push, pull_request, workflow_dispatch]
 jobs:
   net48:
     runs-on: windows-2022
-    timeout-minutes: 15
+    # Both independent compiler paths and the relay benchmark run sequentially.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:

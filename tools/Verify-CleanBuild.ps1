@@ -36,14 +36,18 @@ try {
     Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'legacy' -Encoding ascii
     $legacyArguments = @('-NoProfile','-File',(Join-Path $checkout 'Build-Hardened.ps1'),'-Out',$legacyExe,'-Report',(Join-Path $Workspace 'legacy-tests.json'))
     if ($Headless) { $legacyArguments += '-Headless' }
-    Invoke-BoundedProcess -FilePath 'pwsh' -Arguments $legacyArguments -Log (Join-Path $Workspace 'legacy-build.log') -TimeoutSeconds 360
+    # Build-Hardened already bounds the test process to 480 seconds. Allow time
+    # outside that guard for compilation, packaged assets and startup recovery.
+    $testTimeoutSeconds = 480
+    $buildOverheadSeconds = 240
+    Invoke-BoundedProcess -FilePath 'pwsh' -Arguments $legacyArguments -Log (Join-Path $Workspace 'legacy-build.log') -TimeoutSeconds ($testTimeoutSeconds + $buildOverheadSeconds)
     Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'sdk-build' -Encoding ascii
     Invoke-BoundedProcess -FilePath 'dotnet' -Arguments @('build',(Join-Path $checkout 'live-hub.csproj'),'-c','Release',"-p:OutputPath=$sdk\",'-p:AppendTargetFrameworkToOutputPath=false',"-p:RestoreSources=$emptySource") -Log (Join-Path $Workspace 'sdk-build.log') -TimeoutSeconds 180
     Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'sdk-tests' -Encoding ascii
     $sdkExe = Join-Path $sdk '看直播-mpv.exe'
     $sdkArguments = @('--exe',$sdkExe,'--src',$checkout,'--report',(Join-Path $Workspace 'sdk-tests.json'))
     if ($Headless) { $sdkArguments += '--headless' }
-    Invoke-BoundedProcess -FilePath (Join-Path $legacy 'tests\HardeningTests.exe') -Arguments $sdkArguments -Log (Join-Path $Workspace 'sdk-tests.log') -TimeoutSeconds 300
+    Invoke-BoundedProcess -FilePath (Join-Path $legacy 'tests\HardeningTests.exe') -Arguments $sdkArguments -Log (Join-Path $Workspace 'sdk-tests.log') -TimeoutSeconds $testTimeoutSeconds
     Invoke-BoundedProcess -FilePath $sdkExe -Arguments @('--self-test') -Log (Join-Path $Workspace 'sdk-selftest.log') -TimeoutSeconds 30
     & (Join-Path $checkout 'tests/Test-UpdateStartup.ps1') -Source $checkout -Launcher $sdkExe -Workspace (Join-Path $Workspace 'sdk-update-startup')
     Set-Content -LiteralPath (Join-Path $Workspace 'verification-stage.txt') -Value 'privacy' -Encoding ascii
