@@ -1318,12 +1318,17 @@ internal sealed class WorkbenchFillStrip : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
             | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw
             | ControlStyles.SupportsTransparentBackColor, true);
-        BackColor = Color.Transparent;
+        BackColor = ModernTheme.Hover;
         TabStop = false;
         ModernTheme.Changed += OnThemeChanged;
     }
 
-    private void OnThemeChanged() { if (!IsDisposed) Invalidate(); }
+    private void OnThemeChanged()
+    {
+        if (IsDisposed) return;
+        BackColor = ModernTheme.Hover;
+        Invalidate(true);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {

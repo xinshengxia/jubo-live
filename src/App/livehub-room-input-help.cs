@@ -32,7 +32,8 @@ internal static partial class LiveHub
         content.Inner.ReadOnly = true;
         content.Inner.WordWrap = true;
         content.Inner.ScrollBars = ScrollBars.Vertical;
-        content.Text = "直接输入房间号时，先选择对应平台；带平台前缀或完整链接时，会自动识别平台。\r\n"
+        content.Text = "只输房号时，先在顶部选平台。选「全部」时沿用最近的平台，初始为 B站。\r\n"
+            + "带平台前缀或完整链接时，按输入识别平台，收藏筛选保持不变。\r\n"
             + "链接请包含 http:// 或 https://，可保留 ? 后的分享参数。以下号码仅作格式示例。\r\n\r\n"
             + "【B站】数字直播房间号（含短号）\r\n"
             + "7777  或  bili:7777\r\n"

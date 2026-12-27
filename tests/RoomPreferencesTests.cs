@@ -16,6 +16,7 @@ internal static partial class HardeningTests
         TestRunner.Add("房间偏好", "本场醒目留言样式、快捷键、双窗隔离和热重载", TestRoomOverlayStyle);
         TestRunner.Add("房间偏好", "开播提醒只在已确认的转换触发", TestRoomReminders);
         TestRunner.Add("房间偏好", "跨平台收藏、搜索、分组、在播筛选与快捷键", TestFavoriteOverview);
+        TestRunner.Add("房间偏好", "首页五个互斥平台入口和同号房间", TestFavoritePlatformTabs);
         TestRunner.Add("房间偏好", "长列表增量排序和目标身份", TestFavoriteIncrementalOrder);
         TestRunner.Add("房间偏好", "房间设置的仅本次和重置保持关注", TestRoomPreferenceDialog);
         TestRunner.AddDesktop("房间偏好", "收藏工具栏在窄窗、多倍率和主题下可见", TestFavoriteBarSizing);
@@ -264,6 +265,77 @@ internal static partial class HardeningTests
         });
     }
 
+    private static void TestFavoritePlatformTabs()
+    {
+        WithWorkbenchForm(1, delegate(Form form)
+        {
+            StopWorkbenchTimers(form);
+            object ui = form.Tag;
+            var entries = (IList<KeyValuePair<string, string>>)LookupGet(ui, "favorites");
+            entries.Clear();
+            string[] keys = { "bili", "huya", "douyu", "douyin" };
+            foreach (string source in keys)
+                entries.Add(new KeyValuePair<string, string>("合成" + source, source + ":123456"));
+            LookupCall(ui, "RefreshLists");
+            Control strip = WorkbenchFind(form, "workbenchPlatformStrip");
+            var tabs = strip.Controls.Cast<Control>().ToArray();
+            var cards = WorkbenchFind(form, "favoritesBrowser");
+            var items = (IList)LookupGet(cards, "Items");
+            var input = WorkbenchField(form, "input");
+            Func<Control, bool> selected = tab => (bool)LookupGet(tab, "Selected");
+            Action<int> pick = index => LookupCall(tabs[index], "OnClick", EventArgs.Empty);
+            Check(tabs.Select(tab => tab.Text).SequenceEqual(new[] { "全部", "B站", "虎牙", "斗鱼", "抖音" })
+                && tabs.Count(selected) == 1 && selected(tabs[0]) && items.Count == 4, "默认只选全部，四站同号都显示");
+            for (int i = 1; i < tabs.Length; i++)
+            {
+                pick(i);
+                pick(i);
+                string key = keys[i - 1] + ":123456";
+                Check(tabs.Count(selected) == 1 && selected(tabs[i]) && items.Count == 1
+                    && (string)LookupGet(items[0], "Key") == key, "直接切换或重复点击 " + tabs[i].Text);
+                LookupSet(cards, "SelectedIndex", 0);
+                Check((string)LookupGet(LookupCall(ui, "RoomForEditor"), "Platform") == keys[i - 1], "回填同号房间仍属于 " + tabs[i].Text);
+            }
+            pick(0);
+            pick(0);
+            Check(items.Count == 4 && tabs.Count(selected) == 1 && selected(tabs[0])
+                && (string)LookupGet(ui, "platform") == "douyin", "重选全部保留房号默认平台");
+            pick(1);
+            Check(input.Text == "" && LookupGet(cards, "SelectedRoomKey") == null && !WorkbenchField(form, "delFav").Enabled,
+                "换台清除已隐藏卡片的回填和删除目标");
+            input.Text = "123456";
+            pick(3);
+            Check(input.Text == "123456" && (string)LookupGet(LookupCall(ui, "RoomForEditor"), "Platform") == "douyu",
+                "手输数字后可以改选平台");
+            input.Text = "https://www.huya.com/123456";
+            Check((string)LookupGet(LookupCall(ui, "RoomForEditor"), "Platform") == "huya" && selected(tabs[3]),
+                "完整链接按自身平台打开，不改变收藏筛选");
+            var search = WorkbenchFind(form, "favoriteSearch");
+            search.Text = "huya";
+            pick(0);
+            Check(items.Count == 1 && search.Text == "huya", "全部与搜索条件同时生效");
+            pick(4);
+            Check(items.Count == 0 && selected(tabs[4]), "没有匹配时保留单平台选择");
+            search.Text = "";
+            WorkbenchShowPage(form, "recent");
+            LookupCall(WorkbenchFind(form, "recentPlatform_huya"), "OnClick", EventArgs.Empty);
+            WorkbenchShowPage(form, "favorites");
+            Check(selected(tabs[4]) && items.Count == 1 && (string)LookupGet(items[0], "Key") == "douyin:123456",
+                "最近播放的切换不改变收藏平台");
+            LookupSet(cards, "SelectedIndex", 0);
+            search.Text = "bili";
+            pick(1);
+            Check(input.Text == "" && items.Count == 1, "经过搜索隐藏的旧卡片不会变成同号新房间");
+            Check(((Control)LookupGet(input, "Inner")).AccessibleDescription.Contains("B站"), "输入提示跟随当前平台");
+            entries.RemoveAt(3);
+            search.Text = "";
+            pick(4);
+            Check(items.Count == 0 && ((string)LookupGet(cards, "EmptyText")).Contains("全部"), "空平台提示可返回全部");
+            pick(0);
+            Check(items.Count == 3, "可以直接从空平台恢复全部");
+        });
+    }
+
     private static void TestFavoriteIncrementalOrder()
     {
         WithWorkbenchForm(1, delegate(Form form)
@@ -400,7 +472,16 @@ internal static partial class HardeningTests
                     var page = (ScrollableControl)WorkbenchFind(form, "workbenchPage_favorites");
                     page.AutoScrollPosition = Point.Empty;
                     var controls = new List<Control>();
-                    foreach (string id in new[] { "favoriteAllPlatforms", "favoriteOnlyLive", "favoriteOnlyStarred", "favoriteSearch",
+                    var strip = WorkbenchFind(page, "workbenchPlatformStrip");
+                    var tabs = strip.Controls.Cast<Control>().ToArray();
+                    Check(WorkbenchActive(strip) && tabs.Length == 5 && strip.Top >= 0
+                        && strip.Right < WorkbenchField(form, "inputHelp").Left
+                        && strip.Bottom < WorkbenchField(form, "input").Top
+                        && tabs.All(tab => WorkbenchActive(tab) && strip.ClientRectangle.Contains(tab.Bounds)
+                            && tab.Top == tabs[0].Top && tab.Width >= TextRenderer.MeasureText(tab.Text, tab.Font).Width)
+                        && tabs.Skip(1).Select((tab, index) => tab.Left > tabs[index].Right).All(v => v),
+                        "五个平台选项首行完整可点 " + dpi + " DPI " + size.Width);
+                    foreach (string id in new[] { "favoriteOnlyLive", "favoriteOnlyStarred", "favoriteSearch",
                         "favoriteGroup", "favoriteEditRoom", "importFav", "exportFav" }) controls.Add(WorkbenchFind(page, id));
                     controls.Add(WorkbenchField(form, "addFav"));
                     controls.Add(WorkbenchField(form, "delFav"));
@@ -420,7 +501,7 @@ internal static partial class HardeningTests
                     var launch = WorkbenchFind(form, "workbenchLaunch");
                     var cards = WorkbenchFind(page, "favoritesBrowser");
                     Check(WorkbenchActive(options) && cards.Bottom <= page.ClientSize.Height + 1
-                        && !options.Bounds.IntersectsWith(WorkbenchField(form, "inputHelp").Bounds), "窄窗首屏保留一排完整卡片");
+                        && strip.Right < options.Left && !options.Bounds.IntersectsWith(WorkbenchField(form, "inputHelp").Bounds), "窄窗首屏保留一排完整卡片");
                     int height = launch.Height;
                     LookupCall(options, "OnClick", EventArgs.Empty);
                     Check(launch.Height > height && WorkbenchActive(WorkbenchField(form, "qualityBox")), "展开后仍可调整全套播放选项");

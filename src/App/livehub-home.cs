@@ -34,15 +34,15 @@ internal static partial class LiveHub
         }
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+    private static extern IntPtr SetInputCue(IntPtr handle, int message, IntPtr show, string prompt);
+
     private sealed class FavoriteSearchBox : TextBox
     {
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
-        private static extern IntPtr Cue(IntPtr handle, int message, IntPtr show, string prompt);
-
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            Cue(Handle, 0x1501, IntPtr.Zero, "搜索收藏");
+            SetInputCue(Handle, 0x1501, IntPtr.Zero, "搜索收藏");
         }
 
         protected override bool ProcessCmdKey(ref Message message, Keys key)
@@ -58,6 +58,10 @@ internal static partial class LiveHub
         private readonly ModernInput favoriteSearch = new ModernInput(false, new FavoriteSearchBox());
         private readonly ModernComboBox favoriteGroup = new ModernComboBox();
         private ModernButton allPlatforms, onlyLive, onlyStarred, editRoom, compactOptions;
+        // null shows every favorite. The room parser always needs a concrete
+        // platform, even when there is no platform filter on the grid.
+        private string favoritePlatform;
+        private string filledRoomPlatform;
         private bool fillingGroups, showCompactOptions;
         private readonly List<KeyValuePair<string, string>> allFavorites = new List<KeyValuePair<string, string>>();
         private readonly Dictionary<string, WorkbenchRoomItem> homeItems = new Dictionary<string, WorkbenchRoomItem>();
@@ -76,19 +80,34 @@ internal static partial class LiveHub
 
         private List<KeyValuePair<string, string>> HomeSource
         {
-            get { return allPlatforms.Selected ? allFavorites : currentFavorites; }
+            get { return favoritePlatform == null ? allFavorites : currentFavorites; }
+        }
+
+        private void SelectFavoritePlatform(string chosen)
+        {
+            if (favoritePlatform == chosen) return;
+            favoritePlatform = chosen;
+            bool changedDefault = chosen != null && platform != chosen;
+            if (changedDefault) platform = chosen;
+            // A card filled into the launch box must not turn into a same-number
+            // room on another site. Keep a manually typed draft when switching.
+            if (chosen != null && filledRoomPlatform != null && filledRoomPlatform != chosen) input.Text = "";
+            else if (changedDefault) RoomInputChanged();
+            favoritesBrowser.AutoScrollPosition = Point.Empty;
+            RefreshLists();
+        }
+
+        private void RefreshInputCue()
+        {
+            string prompt = "房间号（默认" + PlatformName(platform) + "）、直播链接或分享文案";
+            input.Inner.AccessibleDescription = prompt;
+            if (input.Inner.IsHandleCreated) SetInputCue(input.Inner.Handle, 0x1501, new IntPtr(1), prompt);
         }
 
         private void BuildFavoriteFilters(Panel page)
         {
             try { profiles = ReadRoomPreferences(RoomPreferencesPath); }
             catch (Exception) { profileLoadFailed = true; }
-            allPlatforms = WorkbenchButton("favoriteAllPlatforms", "全部平台", delegate
-            {
-                allPlatforms.Selected = !allPlatforms.Selected;
-                RefreshLists();
-            });
-            allPlatforms.Selected = true;
             onlyLive = WorkbenchButton("favoriteOnlyLive", "只看在播", delegate
             {
                 onlyLive.Selected = !onlyLive.Selected;
@@ -107,7 +126,7 @@ internal static partial class LiveHub
             });
             WorkbenchFont(compactOptions, 12, FontStyle.Regular);
             workbenchLaunch.Controls.Add(compactOptions);
-            foreach (var b in new[] { allPlatforms, onlyLive, onlyStarred, editRoom }) WorkbenchFont(b, 12, FontStyle.Regular);
+            foreach (var b in new[] { onlyLive, onlyStarred, editRoom }) WorkbenchFont(b, 12, FontStyle.Regular);
             favoriteGroup.Name = "favoriteGroup";
             favoriteGroup.DropDownStyle = ComboBoxStyle.DropDownList;
             favoriteGroup.AccessibleName = "按收藏分组筛选";
@@ -120,8 +139,7 @@ internal static partial class LiveHub
             favoriteSearch.TextChanged += delegate { FilterHomeCards(); };
             WorkbenchFont(favoriteGroup, 12, FontStyle.Regular);
             WorkbenchFont(favoriteSearch, 12, FontStyle.Regular);
-            page.Controls.AddRange(new Control[] { allPlatforms, onlyLive, onlyStarred, favoriteGroup, favoriteSearch, editRoom });
-            enhanceTip.SetToolTip(allPlatforms, "汇总四个平台的收藏。上方平台按钮切回单个平台。");
+            page.Controls.AddRange(new Control[] { onlyLive, onlyStarred, favoriteGroup, favoriteSearch, editRoom });
             enhanceTip.SetToolTip(onlyLive, "仅显示已确认在播的房间。其他房间仍按限速规则分批查询。");
             enhanceTip.SetToolTip(favoriteSearch.Inner, "输入收藏名、平台、房间号或分组。Esc 清空。");
             enhanceTip.SetToolTip(editRoom, "选中卡片或输入房间，单独设置关注、提醒、分组和播放选项。");
@@ -251,6 +269,9 @@ internal static partial class LiveHub
             if (!workbenchReady || editRoom == null) return;
             bool share = FavoriteShareLink(input.Text) != null;
             var target = share ? null : Parse(input.Text, platform);
+            inputLabel.Text = share ? "分享链接将自动识别平台"
+                : target != null && target.Platform != platform ? "已识别为" + PlatformName(target.Platform) + "房间"
+                : target != null && favoritePlatform == null ? "按" + PlatformName(platform) + "房号打开" : "";
             bool pot = PreferredRoomPlayer(WorkbenchAvatarService.Key(target)) == "potplayer";
             openMpv.Text = share ? "解析分享（回车）" : pot ? "用 mpv 打开" : "用 mpv 打开（回车）";
             openPot.Text = pot ? "PotPlayer（回车）" : "用 PotPlayer 打开";
@@ -274,12 +295,12 @@ internal static partial class LiveHub
         private void IndexFavorite(string key, Target target, KeyValuePair<string, string> entry)
         {
             if (!favoriteBadgeKeys.Add(key)) return;
-            if (target.Platform == platform) currentFavorites.Add(entry);
+            if (target.Platform == (favoritePlatform ?? platform)) currentFavorites.Add(entry);
             allFavorites.Add(entry);
             favoriteKeysByValue[entry.Value] = key;
             RoomPreferences profile;
             if (profiles.TryGetValue(key, out profile) && profile.Notify && reminders.Add(key)) reminderKeys.Add(key);
-            if (allPlatforms.Selected || target.Platform == platform || reminders.Contains(key)) AddBadgeCandidate(target);
+            if (favoritePlatform == null || target.Platform == favoritePlatform || reminders.Contains(key)) AddBadgeCandidate(target);
         }
 
         private void RefreshGroups()
@@ -437,9 +458,10 @@ internal static partial class LiveHub
                 if (!roomBadges.TryGetValue(key, out state) || state == RoomStateKind.Unknown) pending++;
                 if (!onlyLive.Selected || card.Live) result.Add(card);
             }
-            favLabel.Text = (allPlatforms.Selected ? "收藏" : PlatformName(platform)) + " " + result.Count + "/" + HomeSource.Count;
+            favLabel.Text = (favoritePlatform == null ? "全部" : PlatformName(favoritePlatform)) + " " + result.Count + "/" + HomeSource.Count;
             enhanceTip.SetToolTip(favLabel, "显示 " + result.Count + " 个收藏，" + pending + " 个房间状态待确认。");
-            favoritesBrowser.EmptyText = HomeSource.Count == 0 ? "还没有收藏，输入房间号后可加入收藏。"
+            favoritesBrowser.EmptyText = allFavorites.Count == 0 ? "还没有收藏，输入房间号后可加入收藏。"
+                : HomeSource.Count == 0 ? PlatformName(favoritePlatform) + "还没有收藏。点上方「全部」查看其他平台。"
                 : onlyLive.Selected && pending > 0 ? "暂无确认在播的房间，另有 " + pending + " 个状态待确认。"
                 : "没有符合条件的收藏。可调整平台、分组或搜索条件。";
             favoritesBrowser.SetItems(result);
@@ -471,7 +493,7 @@ internal static partial class LiveHub
             if (!single) y += height + gap;
             int toggle = Px(tight ? 64 : 70);
             x = left;
-            foreach (Control control in new Control[] { allPlatforms, onlyLive, onlyStarred })
+            foreach (Control control in new Control[] { onlyLive, onlyStarred })
             { control.SetBounds(x, y, toggle, height); x += toggle + gap; }
             if (right - x < Px(198)) { x = left; y += height + gap; }
             int groupWidth = Math.Min(Px(126), (right - x - gap) / 2);

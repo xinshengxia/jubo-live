@@ -258,7 +258,6 @@ internal static partial class LiveHub
                 ((ModernButton)openMpv).Style = ModernButton.Kind.Primary;
                 ((ModernButton)inputHelp).Style = ModernButton.Kind.Subtle;
                 ((ModernButton)danmakuSettings).Style = ModernButton.Kind.Subtle;
-                foreach (ModernButton button in platformButtons.Values) { WorkbenchFont(button, 12, FontStyle.Regular); button.Tab = true; }
                 WorkbenchFont(inputHelp, 11, FontStyle.Regular);
                 WorkbenchFont(openMpv, 13, FontStyle.Regular);
                 WorkbenchFont(openPot, 13, FontStyle.Regular);
@@ -293,15 +292,35 @@ internal static partial class LiveHub
             Panel page = workbenchPages["favorites"];
             workbenchLaunch = new WorkbenchPanel { Name = "workbenchLaunch", IsCard = true };
             page.Controls.Add(workbenchLaunch);
-            foreach (ModernButton button in platformButtons.Values) button.Parent = workbenchLaunch;
-            // Grouped platform pills sit on a soft fill strip (draft .wb-platforms).
-            workbenchPlatformStrip = new WorkbenchFillStrip { Name = "workbenchPlatformStrip", Visible = false };
+            workbenchPlatformStrip = new WorkbenchFillStrip { Name = "workbenchPlatformStrip",
+                AccessibleName = "收藏平台", AccessibleRole = AccessibleRole.PageTabList };
             workbenchLaunch.Controls.Add(workbenchPlatformStrip);
+            allPlatforms = WorkbenchButton("favoriteAllPlatforms", "全部", delegate { SelectFavoritePlatform(null); });
+            allPlatforms.AccessibleName = "全部平台";
+            workbenchPlatformStrip.Controls.Add(allPlatforms);
+            foreach (string p in platforms)
+            {
+                ModernButton tab = platformButtons[p];
+                tab.Name = "favoritePlatform_" + p;
+                tab.AccessibleName = "收藏平台 " + PlatformName(p);
+                workbenchPlatformStrip.Controls.Add(tab);
+            }
+            foreach (ModernButton tab in workbenchPlatformStrip.Controls)
+            {
+                tab.Tab = true;
+                WorkbenchFont(tab, 12, FontStyle.Regular);
+            }
+            inputLabel.Name = "favoriteInputPlatform";
+            inputLabel.Text = "";
+            inputLabel.TextAlign = ContentAlignment.MiddleLeft;
+            ((ModernLabel)inputLabel).Role = ModernLabel.RoleKind.Secondary;
+            WorkbenchFont(inputLabel, 11, FontStyle.Regular);
+            workbenchLaunch.Controls.Add(inputLabel);
             foreach (Control child in new Control[] { input, inputHelp, openMpv, openPot, cancelLaunch,
                 qualityLabel, qualityBox, bufferLabel, bufferBox, danmakuLabel, danmakuBox,
                 scLabel, scBox, enhanceLabel, enhanceBox, danmakuSettings }) child.Parent = workbenchLaunch;
             input.Inner.AccessibleName = "房间号、直播链接或分享文案";
-            foreach (var pair in platformButtons) pair.Value.AccessibleName = "直播平台 " + PlatformName(pair.Key);
+            input.Inner.HandleCreated += delegate { RefreshInputCue(); };
             workbenchLaunchHint = WorkbenchLabel("workbenchLaunchHint", "画质、缓冲、弹幕用于本次播放。多开省资源仅本次运行有效。", true);
             WorkbenchFont(workbenchLaunchHint, 11, FontStyle.Regular);
             workbenchLaunch.Controls.Add(workbenchLaunchHint);
@@ -633,6 +652,12 @@ internal static partial class LiveHub
             }
             if (key != "favorites") CancelFavoriteShare();
             workbenchPage = key;
+            if (key == "favorites" && favoritePlatform != null && platform != favoritePlatform)
+            {
+                platform = favoritePlatform;
+                RoomInputChanged();
+                RefreshLists();
+            }
             foreach (KeyValuePair<string, Panel> pair in workbenchPages) pair.Value.Visible = pair.Key == key;
             foreach (KeyValuePair<string, WorkbenchNavigationButton> pair in workbenchNavigation) pair.Value.Selected = pair.Key == key;
             getUpdate.Style = key == "updates" ? ModernButton.Kind.Primary : ModernButton.Kind.Secondary;
@@ -695,7 +720,9 @@ internal static partial class LiveHub
             Target target = Parse(key, platform);
             if (target != null && CanUseRoomKey(key, target))
             {
-                input.Text = target.Platform == "bili" && platform == "bili" ? target.Room : key;
+                input.Text = target.Platform == "bili" && platform == "bili" && (favoritePlatform == null || favoritePlatform == "bili")
+                    ? target.Room : key;
+                filledRoomPlatform = target.Platform;
                 RefreshWorkbenchAvatar(target);
             }
             SyncWorkbenchActions();
@@ -703,8 +730,7 @@ internal static partial class LiveHub
 
         private bool CanUseRoomKey(string key, Target target)
         {
-            return target.Platform == platform || (workbenchPage == "favorites" && allPlatforms.Selected
-                && favoritesBrowser.Room(key) != null);
+            return workbenchPage == "favorites" ? favoritesBrowser.Room(key) != null : target.Platform == platform;
         }
 
         private void LaunchWorkbenchRoom(string key, string player)
@@ -714,6 +740,7 @@ internal static partial class LiveHub
             if (target == null || !CanUseRoomKey(key, target)) return;
             RefreshWorkbenchAvatar(target);
             input.Text = key;
+            filledRoomPlatform = target.Platform;
             Launch(player);
         }
 
@@ -1116,19 +1143,27 @@ internal static partial class LiveHub
             bool compact = inner < Px(700);
             bool fold = compact && form.ClientSize.Height < Px(680) && inner >= Px(350);
             bool expanded = !fold || showCompactOptions;
-            int tabGap = Px(6);
-            int tabWidth = Math.Min(Px(72), Math.Max(Px(40), (inner - Px(fold ? 186 : 120)) / 4));
-            foreach (string p in platforms)
-            {
-                platformButtons[p].SetBounds(x, y, tabWidth, Px(30)); x += tabWidth + tabGap;
-            }
             int helpWidth = Px(fold ? 66 : 88);
             inputHelp.SetBounds(width - pad - helpWidth, y, helpWidth, Px(30));
             compactOptions.Visible = fold;
             compactOptions.Text = expanded ? "收起选项" : "播放选项";
             compactOptions.SetBounds(inputHelp.Left - gap - Px(76), y, Px(76), Px(30));
-            workbenchPlatformStrip.SetBounds(pad - Px(3), y - Px(3),
-                4 * tabWidth + 3 * tabGap + Px(6), Px(36));
+            int actionsLeft = fold ? compactOptions.Left : inputHelp.Left;
+            int count = workbenchPlatformStrip.Controls.Count, inset = Px(3);
+            int tabGap = Px(compact ? 3 : 6);
+            int tabWidth = Math.Min(Px(72), (actionsLeft - pad - gap - inset - (count - 1) * tabGap) / count);
+            workbenchPlatformStrip.SetBounds(pad - inset, y - inset,
+                count * tabWidth + (count - 1) * tabGap + inset * 2, Px(30) + inset * 2);
+            x = inset;
+            foreach (Control tab in workbenchPlatformStrip.Controls)
+            {
+                tab.SetBounds(x, inset, tabWidth, Px(30));
+                x += tabWidth + tabGap;
+            }
+            int hintLeft = workbenchPlatformStrip.Right + Px(12);
+            int hintRoom = actionsLeft - gap - hintLeft;
+            inputLabel.Visible = hintRoom >= Px(134);
+            inputLabel.SetBounds(hintLeft, y, Math.Max(0, hintRoom), Px(30));
             y += Px(30) + Px(8);
             if (!compact)
             {

@@ -316,15 +316,7 @@ internal static partial class LiveHub
             button.Tag = p;
             button.Click += delegate(object sender, EventArgs e)
             {
-                string chosen = (string)((Button)sender).Tag;
-                if (allPlatforms != null && allPlatforms.Selected)
-                {
-                    allPlatforms.Selected = false;
-                    if (platform == chosen) RefreshLists();
-                }
-                if (platform == chosen) { input.Focus(); return; }
-                platform = chosen;
-                RefreshAll();
+                SelectFavoritePlatform((string)((Button)sender).Tag);
             };
             form.Controls.Add(button);
             platformButtons[p] = button;
@@ -737,11 +729,7 @@ internal static partial class LiveHub
 
         private DateTime BadgeNow() { return badgeClockEpoch + badgeClock.Elapsed; }
 
-        /// <summary>其余事件接线：输入回车、取消启动、双击开播、扫码按钮、收藏增删、关闭窗口。</summary>
-        private void WireEvents()
-        {
-        status.TextChanged += delegate { if (workbenchReady) RefreshWorkbenchStatusLayout(); else Layout(); };
-        input.TextChanged += delegate
+        private void RoomInputChanged()
         {
             playbackInputRevision++;
             int edited = Interlocked.Increment(ref roomEditRevision);
@@ -753,9 +741,13 @@ internal static partial class LiveHub
             bool share = FavoriteShareLink(input.Text) != null;
             if (!share && (workbenchPage == "favorites" || workbenchPage == "recent") && Parse(input.Text, platform) != null)
                 previewTimer.Start();
-        };
+        }
 
-
+        /// <summary>其余事件接线：输入回车、取消启动、双击开播、扫码按钮、收藏增删、关闭窗口。</summary>
+        private void WireEvents()
+        {
+        status.TextChanged += delegate { if (workbenchReady) RefreshWorkbenchStatusLayout(); else Layout(); };
+        input.TextChanged += delegate { filledRoomPlatform = null; RoomInputChanged(); };
         cancelLaunch.Click += delegate
         {
             CancelFavoriteShare();
@@ -1351,8 +1343,11 @@ internal static partial class LiveHub
 
         internal void RefreshLists()
         {
+            allPlatforms.Selected = favoritePlatform == null;
+            RefreshInputCue();
             foreach (KeyValuePair<string, ModernButton> pair in platformButtons)
-                pair.Value.Selected = pair.Key == platform;
+                pair.Value.Selected = pair.Key == favoritePlatform;
+            enhanceTip.SetToolTip(allPlatforms, "显示四个平台的收藏。只输房号时使用" + PlatformName(platform) + "，链接自动识别平台。");
             if (badgePlatform != platform) { badgePlatform = platform; badgeGeneration++; }
             badgeKeys.Clear(); badgeCandidates.Clear(); favoriteBadgeKeys.Clear(); favoriteKeysByValue.Clear();
             var retained = new HashSet<string>(StringComparer.Ordinal);
