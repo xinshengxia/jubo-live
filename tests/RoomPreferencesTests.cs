@@ -308,7 +308,8 @@ internal static partial class HardeningTests
             Check(input.Text == "123456" && (string)LookupGet(LookupCall(ui, "RoomForEditor"), "Platform") == "douyu",
                 "手输数字后可以改选平台");
             input.Text = "https://www.huya.com/123456";
-            Check((string)LookupGet(LookupCall(ui, "RoomForEditor"), "Platform") == "huya" && selected(tabs[3]),
+            Check((string)LookupGet(LookupCall(ui, "RoomForEditor"), "Platform") == "huya" && selected(tabs[3])
+                && WorkbenchFind(form, "favoriteInputPlatform").Text.Contains("虎牙"),
                 "完整链接按自身平台打开，不改变收藏筛选");
             var search = WorkbenchFind(form, "favoriteSearch");
             search.Text = "huya";
@@ -474,6 +475,12 @@ internal static partial class HardeningTests
                     var controls = new List<Control>();
                     var strip = WorkbenchFind(page, "workbenchPlatformStrip");
                     var tabs = strip.Controls.Cast<Control>().ToArray();
+                    var targetHint = WorkbenchFind(page, "favoriteInputPlatform");
+                    if (WorkbenchActive(targetHint))
+                        Check(strip.Right < targetHint.Left && targetHint.Right < WorkbenchField(form, "inputHelp").Left
+                            && targetHint.Bottom < WorkbenchField(form, "input").Top
+                            && Math.Abs((2 * strip.Top + strip.Height) - (2 * targetHint.Top + targetHint.Height)) <= 1,
+                            "来源提示在平台栏同行并避开输入框 " + dpi + " DPI " + size.Width);
                     Check(WorkbenchActive(strip) && tabs.Length == 5 && strip.Top >= 0
                         && strip.Right < WorkbenchField(form, "inputHelp").Left
                         && strip.Bottom < WorkbenchField(form, "input").Top

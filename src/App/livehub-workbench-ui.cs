@@ -310,12 +310,9 @@ internal static partial class LiveHub
                 tab.Tab = true;
                 WorkbenchFont(tab, 12, FontStyle.Regular);
             }
-            inputLabel.Name = "favoriteInputPlatform";
-            inputLabel.Text = "";
-            inputLabel.TextAlign = ContentAlignment.MiddleLeft;
-            ((ModernLabel)inputLabel).Role = ModernLabel.RoleKind.Secondary;
-            WorkbenchFont(inputLabel, 11, FontStyle.Regular);
-            workbenchLaunch.Controls.Add(inputLabel);
+            favoriteInputPlatform = WorkbenchLabel("favoriteInputPlatform", "", true);
+            WorkbenchFont(favoriteInputPlatform, 11, FontStyle.Regular);
+            workbenchLaunch.Controls.Add(favoriteInputPlatform);
             foreach (Control child in new Control[] { input, inputHelp, openMpv, openPot, cancelLaunch,
                 qualityLabel, qualityBox, bufferLabel, bufferBox, danmakuLabel, danmakuBox,
                 scLabel, scBox, enhanceLabel, enhanceBox, danmakuSettings }) child.Parent = workbenchLaunch;
@@ -1162,8 +1159,8 @@ internal static partial class LiveHub
             }
             int hintLeft = workbenchPlatformStrip.Right + Px(12);
             int hintRoom = actionsLeft - gap - hintLeft;
-            inputLabel.Visible = hintRoom >= Px(134);
-            inputLabel.SetBounds(hintLeft, y, Math.Max(0, hintRoom), Px(30));
+            favoriteInputPlatform.Visible = hintRoom >= Px(134);
+            favoriteInputPlatform.SetBounds(hintLeft, y, Math.Max(0, hintRoom), Px(30));
             y += Px(30) + Px(8);
             if (!compact)
             {

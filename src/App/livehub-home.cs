@@ -58,6 +58,7 @@ internal static partial class LiveHub
         private readonly ModernInput favoriteSearch = new ModernInput(false, new FavoriteSearchBox());
         private readonly ModernComboBox favoriteGroup = new ModernComboBox();
         private ModernButton allPlatforms, onlyLive, onlyStarred, editRoom, compactOptions;
+        private Label favoriteInputPlatform;
         // null shows every favorite. The room parser always needs a concrete
         // platform, even when there is no platform filter on the grid.
         private string favoritePlatform;
@@ -269,7 +270,7 @@ internal static partial class LiveHub
             if (!workbenchReady || editRoom == null) return;
             bool share = FavoriteShareLink(input.Text) != null;
             var target = share ? null : Parse(input.Text, platform);
-            inputLabel.Text = share ? "分享链接将自动识别平台"
+            favoriteInputPlatform.Text = share ? "分享链接将自动识别平台"
                 : target != null && target.Platform != platform ? "已识别为" + PlatformName(target.Platform) + "房间"
                 : target != null && favoritePlatform == null ? "按" + PlatformName(platform) + "房号打开" : "";
             bool pot = PreferredRoomPlayer(WorkbenchAvatarService.Key(target)) == "potplayer";
