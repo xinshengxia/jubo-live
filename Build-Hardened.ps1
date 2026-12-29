@@ -59,8 +59,10 @@ if($outDir -ne $root){
 }
 Invoke-JuboBuild -Project "$root/tests/HardeningTests.csproj" -Destination (Split-Path $testExe) -Properties @(
     "-p:BaseOutputPath=$outDir/obj/sdk-tests/", "-p:BaseIntermediateOutputPath=$outDir/obj/work-tests/")
-$runtime=& $exe --runtime-info | ConvertFrom-Json
-if ($LASTEXITCODE -or $runtime.target -cne ('.NETCoreApp,Version=v'+$resolved.Version.Major+'.0') -or $runtime.architecture -ne 'X64'){
+$runtimeBytes = & $exe --runtime-info
+if ($LASTEXITCODE -or !$runtimeBytes -or $runtimeBytes -match '[^\x20-\x7e]') { throw 'Invalid machine-readable runtime response.' }
+$runtime=$runtimeBytes | ConvertFrom-Json
+if ($LASTEXITCODE -or $runtime.product -cne '聚播（Jubo Live）' -or $runtime.target -cne ('.NETCoreApp,Version=v'+$resolved.Version.Major+'.0') -or $runtime.architecture -ne 'X64'){
     throw 'The published runtime differs from the selected SDK target.'
 }
 Write-Output ('SDK build ready: '+$runtime.version+' · '+$runtime.target+' · Windows x64')

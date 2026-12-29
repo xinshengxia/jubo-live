@@ -11,7 +11,9 @@ internal static partial class LiveHub
     internal static string RuntimeReport()
     {
         var target = typeof(LiveHub).Assembly.GetCustomAttribute<TargetFrameworkAttribute>();
-        return new JuboJson().Serialize(new {
+        // The machine-readable report also crosses legacy OEM/ANSI pipes.
+        // The default encoder escapes non-ASCII characters without changing the parsed name.
+        return System.Text.Json.JsonSerializer.Serialize(new {
             product = JuboBrand.Product, edition = "C#", version = typeof(LiveHub).Assembly.GetName().Version.ToString(3),
             runtime = RuntimeInformation.FrameworkDescription, target = target?.FrameworkName,
             architecture = RuntimeInformation.ProcessArchitecture.ToString()
