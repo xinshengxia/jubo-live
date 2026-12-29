@@ -1102,8 +1102,11 @@ internal static partial class LiveHub
                 int contentHeight = workbenchContent.ClientSize.Height;
                 // 标题与副标题原来是竖排（host 从 y=99 起）；改成同一行横排后页面从 50 起，
                 // 纵向多出约 50px 给页面内容 —— 这是「上下太长」的又一处来源。
+                // Modern WinForms includes overhang padding in Label's renderer.
+                // Reserve the same padding so four-character page titles do not elide.
                 int titleWidth = TextRenderer.MeasureText(workbenchTitle.Text, workbenchTitle.Font,
-                    Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + Px(6);
+                    Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Px(10);
+                workbenchTitle.AutoEllipsis = false;
                 titleWidth = Math.Max(Px(90), Math.Min(inner, titleWidth));
                 workbenchTitle.SetBounds(pad, Px(8), titleWidth, Px(32));
                 int subtitleLeft = pad + titleWidth + Px(14);

@@ -19,7 +19,6 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Linq;
-using System.Web.Script.Serialization;
 
 /// <summary>一条带完整元数据的 cookie。</summary>
 internal sealed class CookieRecord
@@ -84,7 +83,7 @@ internal static class CredentialCookies
         if (string.IsNullOrEmpty(json)) return records;
         try
         {
-            var serializer = new JavaScriptSerializer();
+            var serializer = new JuboJson();
             serializer.MaxJsonLength = 8 * 1024 * 1024;   // 整个浏览器的 cookie 可能不小
             var root = serializer.Deserialize<Dictionary<string, object>>(json);
             if (root == null) return records;
@@ -95,7 +94,7 @@ internal static class CredentialCookies
                 var result = root["result"] as Dictionary<string, object>;
                 if (result != null && result.ContainsKey("cookies")) cookiesObject = result["cookies"];
             }
-            var list = cookiesObject as System.Collections.ArrayList;
+            var list = cookiesObject as System.Collections.IList;
             if (list == null) return records;
             foreach (object entry in list)
             {
@@ -290,7 +289,7 @@ internal static class CredentialCookies
                 list.Add(item);
             }
             payload["cookies"] = list;
-            string json = new JavaScriptSerializer().Serialize(payload);
+            string json = new JuboJson().Serialize(payload);
             string path = SidecarPath(cookieFilePath);
             string aclNote;
             PlatformCredentialStorage.WriteText(path, json, out aclNote);
@@ -321,11 +320,11 @@ internal static class CredentialCookies
         var records = new List<CookieRecord>();
         try
         {
-            var serializer = new JavaScriptSerializer();
+            var serializer = new JuboJson();
             serializer.MaxJsonLength = 8 * 1024 * 1024;
             var root = serializer.Deserialize<Dictionary<string, object>>(json);
             if (root == null || !root.ContainsKey("cookies")) return records;
-            var list = root["cookies"] as System.Collections.ArrayList;
+            var list = root["cookies"] as System.Collections.IList;
             if (list == null) return records;
             foreach (object entry in list)
             {

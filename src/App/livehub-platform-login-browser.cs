@@ -6,7 +6,6 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -25,7 +24,7 @@ internal static class LoginCapture
                 { "path", c.Path }, { "secure", c.Secure }, { "httpOnly", c.HttpOnly }, { "expires", c.ExpiresUtc }, { "sameSite", c.SameSite ?? "" } });
         return rows;
     }
-    internal static string Json(List<CookieRecord> records) { return new JavaScriptSerializer().Serialize(new { cookies = Rows(records) }); }
+    internal static string Json(List<CookieRecord> records) { return new JuboJson().Serialize(new { cookies = Rows(records) }); }
     internal static string Fingerprint(List<CookieRecord> records)
     {
         using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Json(records)))).Replace("-", "");
@@ -77,7 +76,7 @@ internal static class PlatformLoginBrowser
     }
     internal static bool Show(IWin32Window owner, LoginPlatform platform)
     {
-        try { LiveHub.DouyinLookupBrowser.VerifyAssets(Path.GetDirectoryName(typeof(LiveHub).Assembly.Location)); }
+        try { LiveHub.DouyinLookupBrowser.VerifyAssets(LiveHub.ManagedDirectory); }
         catch (Exception)
         {
             MessageBox.Show(owner, "登录组件缺失或校验失败，请使用完整构建包。", platform.Name + "登录", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -141,7 +140,7 @@ internal static class PlatformLoginBrowser
         {
             try
             {
-                string directory = Path.GetDirectoryName(typeof(LiveHub).Assembly.Location);
+                string directory = LiveHub.ManagedDirectory;
                 try { CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(directory, "lib", "webview2", Environment.Is64BitProcess ? "x64" : "x86")); }
                 catch (InvalidOperationException) { System.Diagnostics.Debug.WriteLine("Using previously checked WebView2 loader."); }
                 string profile = Path.Combine(LiveHub.RuntimeDir, platform.Id + "-webview-login-profile");

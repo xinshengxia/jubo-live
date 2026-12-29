@@ -18,7 +18,6 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Web.Script.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -392,7 +391,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
         {
             try { ws.Options.SetRequestHeader("Origin", "https://live.bilibili.com"); }
             catch (Exception) { }
-            // 实测：net48 的 ClientWebSocketOptions 用 WebHeaderCollection，User-Agent 是受限标头，
+            // 部分旧环境的 ClientWebSocketOptions 会限制 User-Agent，
             // SetRequestHeader 会抛 ArgumentException。不设 UA 也能正常认证收包，所以不设。
 
             Uri uri = new Uri("wss://" + host + ":443/sub");
@@ -957,7 +956,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
 
     internal static Dictionary<string, object> Json(string text)
     {
-        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
+        return new JuboJson().Deserialize<Dictionary<string, object>>(text);
     }
 
     internal static object Val(Dictionary<string, object> node, string key)

@@ -25,6 +25,8 @@
 | 使用 Rust 版 | [Rust 轻量版](https://github.com/xinshengxia/jubo-live-rust/releases/latest) · `win-x64-lite.zip` | 可选已有播放器或在应用内安装 mpv |
 | 已有播放器，继续使用 C# | [C# 轻量版](https://github.com/xinshengxia/jubo-live/releases/latest) · `win-x64-lite.zip` | 同样可以在应用内安装 mpv |
 
+两个 C# 运行包均内置 Windows x64 的现代 .NET 桌面运行时，不用另外安装 .NET 或开发工具。轻量版省去的是 mpv。
+
 ## 第一次打开直播
 
 1. 首次使用推荐 `win-x64-full.zip`。完整解压后运行 `看直播.exe`。为兼容原有快捷方式和更新流程，保留这个程序文件名。
@@ -88,4 +90,4 @@
 
 [构建说明](docs/build.md) · [更新清单](docs/更新清单发布.md) · [了解 Rust 版](https://github.com/xinshengxia/jubo-live-rust)
 
-C# 版以 GPL-3.0 发布。请保留第三方许可和署名，分发衍生作品时提供对应源码。
+源码和 CI 使用当前稳定版 .NET SDK，运行目标随 SDK 主版本更新。C# 版以 GPL-3.0 发布。请保留第三方许可和署名，分发衍生作品时提供对应源码。

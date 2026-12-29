@@ -258,7 +258,7 @@ internal static partial class HardeningTests
     {
         Type budgetType = DanmakuType("MetadataRequestBudget");
         MethodInfo read = budgetType.GetMethod("ReadText", ReviewStatic);
-        var readUnwrapped = (Func<Stream, int, string>)Delegate.CreateDelegate(typeof(Func<Stream, int, string>), read);
+        var readBody = budgetType.GetMethod("ReadBudgetedText", ReviewInstance);
         using (var exact = new MemoryStream(Encoding.UTF8.GetBytes("正常")))
             Check((string)read.Invoke(null, new object[] { exact, 6 }) == "正常", "按解压后的字节接收完整 UTF-8");
         using (var excess = new MemoryStream(Encoding.UTF8.GetBytes("正常")))
@@ -281,6 +281,7 @@ internal static partial class HardeningTests
             request.Proxy = null;
             request.Timeout = request.ReadWriteTimeout = 5000;
             LookupCall(budget, "Observe", request);
+            var readUnwrapped = (Func<Stream, int, string>)Delegate.CreateDelegate(typeof(Func<Stream, int, string>), budget, readBody);
             Func<string> body = delegate
             {
                 using (var response = (HttpWebResponse)request.GetResponse())

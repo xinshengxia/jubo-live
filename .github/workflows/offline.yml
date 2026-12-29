@@ -3,9 +3,9 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  net48:
+  windows:
     runs-on: windows-2022
-    # Both independent compiler paths and the relay benchmark run sequentially.
+    # Use the latest stable SDK and its matching Windows Desktop runtime.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -15,10 +15,20 @@ jobs:
       - name: Check display names, release links and reviewed screenshots
         shell: pwsh
         run: ./tools/Test-Showcase.ps1
+      - name: Select the latest supported stable .NET SDK
+        id: stable
+        shell: pwsh
+        run: |
+          $index = Invoke-RestMethod 'https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/releases-index.json' -MaximumRetryCount 2
+          $sdk = $index.'releases-index' |
+            Where-Object { $_.'support-phase' -in 'active','maintenance' -and $_.'latest-sdk' -match '^\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.'latest-sdk' } -Descending | Select-Object -First 1 -ExpandProperty latest-sdk
+          if (!$sdk -or ([version]$sdk).Major -lt 10) { throw 'No supported stable SDK found.' }
+          "sdk=$sdk" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '8.0.x'
-      - name: Build both paths from a clean clone, without platform requests
+          dotnet-version: ${{ steps.stable.outputs.sdk }}
+      - name: Publish self-contained Windows x64 and run offline regression
         shell: pwsh
         run: ./tools/Verify-CleanBuild.ps1 -Headless -Workspace "${{ runner.temp }}/livehub-verification"
       - name: FLV relay benchmark and output verification
@@ -33,10 +43,10 @@ jobs:
           $root = $env:VERIFICATION_WORKSPACE
           $phase = Join-Path $root 'verification-stage.txt'
           $stage = if (Test-Path -LiteralPath $phase) { (Get-Content -Raw -LiteralPath $phase).Trim() } else { 'not-started' }
-          if ($stage -notin @('not-started','clone','legacy','sdk-build','sdk-tests','privacy','evidence','passed')) { $stage = 'unknown' }
+          if ($stage -notin @('not-started','clone','sdk-publish-and-tests','privacy','evidence','passed')) { $stage = 'unknown' }
           @('## Windows offline verification', '', "Commit: $env:GITHUB_SHA", "Stage: $stage", '',
             '| Compiler | Passed | Failed | Skipped | Checks |', '| --- | ---: | ---: | ---: | ---: |') >> $env:GITHUB_STEP_SUMMARY
-          foreach ($name in 'legacy','sdk') {
+          foreach ($name in 'sdk') {
             $report = Join-Path $root "$name-tests.json"
             if (!(Test-Path -LiteralPath $report)) { continue }
             $counts = (Get-Content -Raw -LiteralPath $report | ConvertFrom-Json).totals

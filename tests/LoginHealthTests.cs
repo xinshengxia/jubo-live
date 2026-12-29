@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
-using System.Web.Script.Serialization;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -143,9 +142,9 @@ internal static partial class HardeningTests
             ReviewCall(health, "CheckAndSave", "bili", ReviewCall(health, "ReadLocal", "bili"));
             object network = ReviewCall(health, "Get", "bili");
             Check(LoginState(network) == "network" && (long)LookupGet(network, "VerifiedUtc") > 0, "网络失败显示无法确认并保留上次明确有效时间");
-            var stored = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(resultPath));
+            var stored = new JuboJson().Deserialize<Dictionary<string, object>>(File.ReadAllText(resultPath));
             stored["State"] = "valid"; stored["CheckedUtc"] = DateTime.UtcNow.AddMinutes(-11).Ticks;
-            File.WriteAllText(resultPath, new JavaScriptSerializer().Serialize(stored));
+            File.WriteAllText(resultPath, new JuboJson().Serialize(stored));
             Check(LoginState(ReviewCall(health, "Get", "bili")) == "stale", "超过10分钟旧成功不继续亮绿色");
             transport.SetValue(null, LookupMakeDelegate(transport.FieldType, delegate {
                 SaveLoginFixture(path, "SESSDATA", "fixture-secret-B", ".bilibili.com", 4102444800L);

@@ -7,10 +7,10 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using MethodInvoker = System.Windows.Forms.MethodInvoker;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using AButton = AntdUI.Button;
 using ASelect = AntdUI.Select;
@@ -828,7 +828,7 @@ internal static partial class LiveHub
         internal static List<string[]> ReadFavoriteRows(string path)
         {
             List<string[]> rows = new List<string[]>(); string json = ReadJson(path); if (json == null) return rows;
-            object value = new JavaScriptSerializer().DeserializeObject(json);
+            object value = new JuboJson().DeserializeObject(json);
             IDictionary<string, object> legacy = value as IDictionary<string, object>;
             if (legacy != null)
             {
@@ -858,7 +858,7 @@ internal static partial class LiveHub
         internal static List<string[]> ReadHistoryRows(string path)
         {
             List<string[]> rows = new List<string[]>(); string json = ReadJson(path); if (json == null) return rows;
-            IDictionary<string, object> data = new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
+            IDictionary<string, object> data = new JuboJson().DeserializeObject(json) as IDictionary<string, object>;
             if (data == null) throw new InvalidDataException("历史数据格式无法识别");
             foreach (var pair in data)
             {
@@ -880,7 +880,7 @@ internal static partial class LiveHub
         internal static List<string[]> ReadDisplayConfigRows(string path)
         {
             List<string[]> rows = new List<string[]>(); string json = ReadJson(path); if (json == null) return rows;
-            IDictionary<string, object> map = new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
+            IDictionary<string, object> map = new JuboJson().DeserializeObject(json) as IDictionary<string, object>;
             if (map == null) throw new InvalidDataException("配置数据格式无法识别");
             string[] booleans = { "Enabled", "AutoStart", "DarkMode", "StrokeEnabled", "ScaleWithWindow", "AntiBlockSubtitle", "SolidText", "ShowUserName", "ShowMedal" };
             foreach (string key in booleans)

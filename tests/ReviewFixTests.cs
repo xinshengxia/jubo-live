@@ -135,15 +135,15 @@ internal static partial class HardeningTests
         try
         {
             File.WriteAllText(path, "old");
-            var acl = File.GetAccessControl(path);
+            var acl = new FileInfo(path).GetAccessControl();
             acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.Read, AccessControlType.Allow));
-            File.SetAccessControl(path, acl);
+            new FileInfo(path).SetAccessControl(acl);
             bool observed = false;
             injector.SetValue(null, new Func<string, string>(delegate(string candidate) {
                 if (candidate == path && File.ReadAllText(path) == "new")
                 {
                     observed = true;
-                    foreach (FileSystemAccessRule rule in File.GetAccessControl(path).GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                    foreach (FileSystemAccessRule rule in new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)))
                         Check(!rule.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.WorldSid, null)), "替换后复核之前旧目标已收紧");
                 }
                 return null;
@@ -173,7 +173,7 @@ internal static partial class HardeningTests
             foreach (string file in new string[] { existing, later })
             {
                 bool owner = false, broad = false;
-                foreach (FileSystemAccessRule rule in File.GetAccessControl(file).GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                foreach (FileSystemAccessRule rule in new FileInfo(file).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)))
                 {
                     var sid = (SecurityIdentifier)rule.IdentityReference;
                     if (rule.AccessControlType != AccessControlType.Allow) continue;
@@ -337,7 +337,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Type type = Assembly.LoadFrom(args[1]).GetType("DanmakuConfig", true);
+            Type type = LoadLauncher(args[1]).GetType("DanmakuConfig", true);
             object config = type.GetMethod("Load", ReviewStatic).Invoke(null, new object[] { args[2] });
             type.GetField(args[3]).SetValue(config, int.Parse(args[4]));
             File.WriteAllText(args[5], "ready");

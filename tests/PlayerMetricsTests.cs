@@ -56,7 +56,7 @@ internal static partial class HardeningTests
             runtime.SetValue(null, directory);
             object target = Call("Parse", "douyu:100", "bili");
             LookupSet(target, "SessionId", Guid.NewGuid().ToString("N"));
-            var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--hang")
+            var start = new ProcessStartInfo(Environment.ProcessPath, "--hang")
                 { UseShellExecute = false, CreateNoWindow = true };
             using (Process child = Process.Start(start))
             {

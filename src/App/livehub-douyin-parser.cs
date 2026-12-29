@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -21,7 +20,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     // ---------------- 抖音 ----------------
@@ -77,7 +76,7 @@ internal static partial class LiveHub
     private static IEnumerable<KeyValuePair<string, string>> DouyinFlightChunks(string html)
     {
         if (string.IsNullOrEmpty(html) || html.Length > DouyinMaxPageBytes) yield break;
-        var serializer = new JavaScriptSerializer { MaxJsonLength = DouyinMaxPageBytes };
+        var serializer = new JuboJson { MaxJsonLength = DouyinMaxPageBytes };
         for (int index = 0; index < html.Length;)
         {
             Match match = DouyinFlightHead.Match(html, index);
@@ -149,7 +148,7 @@ internal static partial class LiveHub
 
     private static IEnumerable<Dictionary<string, object>> DouyinRoomEntries(string html)
     {
-        var serializer = new JavaScriptSerializer { MaxJsonLength = DouyinMaxPageBytes };
+        var serializer = new JuboJson { MaxJsonLength = DouyinMaxPageBytes };
         foreach (string payload in DouyinRoomPayloads(html))
         {
             string json = Regex.Replace(payload, @"^\w+:", "");      // 去掉 flight 前缀，如 "7:"

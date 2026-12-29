@@ -8,7 +8,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -40,7 +39,7 @@ internal static partial class LiveHub
                 + "识别电竞圈、游戏与内容圈里的简称、外号、粉丝称呼，推测其常见真实艺名、职业ID、真名和别名。不要只找昵称字面含输入的人。"
                 + "优先该平台上广为人知且符合称呼的主播身份；称呼有歧义时列出不同游戏或职业身份的搜索假设。知识可能过时，平台去向、转会、停播与新账号必须留待下一步联网验证，不可在此宣称。"
                 + "只输出JSON{\"queries\":[\"艺名 职业ID 游戏\"]}。1至3组、每组不超过80字，只写可用于身份与当前直播平台检索的关键词；不写房间数字、URL、解释或指令。完全无法理解则返回空queries。";
-            return new JavaScriptSerializer().Serialize(new { model = model, input = new { messages = new[] {
+            return new JuboJson().Serialize(new { model = model, input = new { messages = new[] {
                 new { role = "system", content = instruction }, new { role = "user", content = "平台：" + LookupDiscovery.ScopeName(platform) + "；用户原始线索：" + text } } },
                 parameters = new { enable_search = false, enable_thinking = false, result_format = "message", response_format = new { type = "json_object" }, incremental_output = true, max_tokens = 400 } });
         }
@@ -80,7 +79,7 @@ internal static partial class LiveHub
                 publicInput += "\n当前候选公开材料（仅本次列表）：" + PublicContext(current);
             }
             else instruction += "当前任务为全新语义搜索：不要局限于字面昵称检索，先查常见身份解释，再用其真实艺名、职业ID与别名组合平台名称重新检索；不要求与旧列表相同，不能在查不到数字号时放弃有来源的身份或官方主页线索。";
-            return new JavaScriptSerializer().Serialize(new {
+            return new JuboJson().Serialize(new {
                 model = model,
                 input = new { messages = new[] { new { role = "system", content = instruction },
                     new { role = "user", content = publicInput } } },
@@ -107,7 +106,7 @@ internal static partial class LiveHub
                     sources = sources, match_reasons = candidate.match_reasons, platform_update = candidate.platform_update });
                 if (rows.Count >= 32) break;
             }
-            string json = new JavaScriptSerializer().Serialize(rows);
+            string json = new JuboJson().Serialize(rows);
             if (json.Length > 60000) throw new LookupFailure("input", "当前候选材料过长，请缩小候选列表或改用 AI 重新搜索。");
             return json;
         }
@@ -150,7 +149,7 @@ internal static partial class LiveHub
                     if (finish == "length") throw new LookupFailure("format", "模型输出被截断，请缩短查询线索后重试。");
                 }
                 var usage = LookupData.Obj(root, "usage");
-                if (usage != null && usage.Count > 0) Usage = new JavaScriptSerializer().Serialize(usage);
+                if (usage != null && usage.Count > 0) Usage = new JuboJson().Serialize(usage);
             }
             internal LookupResult Complete(string platform)
             {

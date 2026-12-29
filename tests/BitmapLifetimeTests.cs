@@ -24,7 +24,7 @@ internal static partial class HardeningTests
 {
     private static void TestSharedBitmapOwnership(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags priv = BindingFlags.NonPublic | BindingFlags.Instance;
         Type sharedType = assembly.GetType("SharedBitmap", true);
         Type cacheType = assembly.GetType("DanmakuTextCache", true);

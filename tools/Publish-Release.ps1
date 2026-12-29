@@ -5,10 +5,7 @@
 #   干净 commit -> 新建 staging（仓库同级全新克隆）-> 按 deps.lock.json 复制固定版本依赖（逐个校验 sha256）
 #   -> 编译一次 -> 完整离线回归 + GUI 冒烟 -> 扫描并剥离凭据 -> 打 ZIP -> 写 manifest.json + <zip>.sha256
 #
-# 为什么这么较真（评估报告 §6 的原话）：现在的绿色包构建「依赖一个已经存在且装好 mpv/PotPlayer/yt-dlp 的
-# 外部目录；直接包路径使用 32 位 legacy csc；不带 src\build.ps1 的包只编译和自检、不跑完整离线回归；
-# 仓库没有统一的依赖锁定清单和发布哈希」。四条的共同后果是：同一份源码换个时间/换台机器，构建出来的包
-# 可能不一样，而且没东西能证明它一样或不一样。本脚本把每个「可能不一样」的点都钉成可校验的哈希或退出码。
+# 主程序、回归、更新器测试与基准均使用当前稳定 SDK，安装包内置运行时。
 #
 # 用法：
 #   pwsh -NoProfile -File .\tools\Publish-Release.ps1                     # 输出到 <仓库同级>\livehub-release-<短commit>\
@@ -299,6 +296,14 @@ try {
     if ((Get-FileHash -LiteralPath ($exePath + '.config')).Hash -ne (Get-FileHash -LiteralPath (Join-Path $staging 'app.config')).Hash) {
         Fatal '构建' '发布运行配置与源码 app.config 不一致' '检查构建产物和运行配置的复制路径' 3
     }
+    $actualRuntime = & $validationExe --runtime-info | ConvertFrom-Json
+    if ($LASTEXITCODE -or $actualRuntime.target -notmatch '^\.NETCoreApp,Version=v(\d+)\.0$' -or $actualRuntime.architecture -ne 'X64') {
+        throw 'Expected a modern x64 Windows .NET runtime.'
+    }
+    $targetFramework='net'+$Matches[1]+'.0-windows'
+    $runtimeVersion = $actualRuntime.runtime -replace '^\.NET ', ''
+    if ($runtimeVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Release runtime must be stable.' }
+    & "$staging/tools/Check-RuntimeNotices.ps1" -Runtime $runtimeVersion -SourceRoot $staging
     Say ('  编译 + 离线回归 + 自检 全通过（exit=0，PASS 行 ' + $passCount + ' 条）')
     if ($logLine.Count -gt 0) { Say ('  ' + $logLine[0].Trim()) }
     $testsSummary = $null
@@ -616,10 +621,10 @@ try {
         dirty = $false
         dirtyNote = 'dirty=false 说的是打包内容：staging 是对 HEAD 的全新克隆，包内每个文件的 sha256 都登记在 artifacts 里'
         builtAt = $builtAtIso
-        target = [ordered]@{ platform = 'windows'; architecture = 'x64'; framework = 'net48' }
+        target = [ordered]@{ platform = 'windows'; architecture = 'x64'; framework = $targetFramework; selfContained = $true; runtime = $runtimeVersion }
         stagingHead = $stageHead[0].Trim()
         buildInputs = [ordered]@{
-            compiler = 'legacy-csc'
+            compiler = 'dotnet-sdk-stable'
             dependencyLockSha256 = (Get-Sha256 $lockInStaging).ToLowerInvariant()
             documentOverlays = $overlayHashes
         }

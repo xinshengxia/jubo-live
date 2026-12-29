@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -164,7 +163,7 @@ internal static partial class LiveHub
         try { json = ReadLibraryJson(path, RoomPreferencesLimit, "房间设置"); }
         catch (FileNotFoundException) { return rows; }
         catch (DirectoryNotFoundException) { return rows; }
-        var codec = new JavaScriptSerializer { MaxJsonLength = RoomPreferencesLimit, RecursionLimit = 8 };
+        var codec = new JuboJson { MaxJsonLength = RoomPreferencesLimit, RecursionLimit = 8 };
         var root = codec.DeserializeObject(json) as Dictionary<string, object>;
         object version, data;
         if (root == null || root.Count != 2 || !root.TryGetValue("version", out version) || !object.Equals(version, 1)

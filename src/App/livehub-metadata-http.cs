@@ -78,14 +78,21 @@ internal sealed class MetadataRequestBudget : IDisposable
         if (_deadline.IsCancellationRequested) throw new TimeoutException("平台元数据请求超过总时限");
     }
 
-    internal static string ReadText(Stream stream, int limit)
+    internal static string ReadText(Stream stream, int limit) => ReadBody(stream, limit, CancellationToken.None);
+
+    internal string ReadBudgetedText(Stream stream, int limit) => ReadBody(stream, limit, Token);
+
+    private static string ReadBody(Stream stream, int limit, CancellationToken cancel)
     {
         using (var memory = new MemoryStream())
         {
             byte[] buffer = new byte[8192];
             while (true)
             {
-                int read = stream.Read(buffer, 0, Math.Min(buffer.Length, limit - (int)memory.Length + 1));
+                // On modern .NET, aborting the request alone does not interrupt
+                // a pending read after the response headers have arrived.
+                int count = Math.Min(buffer.Length, limit - (int)memory.Length + 1);
+                int read = stream.ReadAsync(buffer.AsMemory(0, count), cancel).AsTask().GetAwaiter().GetResult();
                 if (read == 0) break;
                 if (read > limit - memory.Length) throw new InvalidDataException("平台元数据超过正文大小上限");
                 memory.Write(buffer, 0, read);
@@ -113,7 +120,7 @@ internal sealed class MetadataRequestBudget : IDisposable
                     using (Stream stream = response.GetResponseStream())
                     {
                         if (inspect != null) inspect(response);
-                        return ReadText(stream, limit);
+                        return budget.ReadBudgetedText(stream, limit);
                     }
                 });
             });

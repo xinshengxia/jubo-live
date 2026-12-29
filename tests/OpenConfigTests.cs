@@ -17,7 +17,7 @@ internal static partial class HardeningTests
 {
     private static void TestOpenConfigWithoutPicker(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type hub = assembly.GetType("LiveHub", true);
         BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
 

@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Reflection;
+using MethodInvoker = System.Windows.Forms.MethodInvoker;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 // An ordinary page inside the launcher, with the same config and controls as the
@@ -222,7 +222,7 @@ internal static class WorkbenchDanmakuUi
             Dictionary<string, object> changed = new Dictionary<string, object>();
             if (moreApply == null || moreWorking == null || moreBaseline == null) return changed;
             moreApply();
-            JavaScriptSerializer json = new JavaScriptSerializer();
+            JuboJson json = new JuboJson();
             foreach (FieldInfo field in typeof(DanmakuConfig).GetFields(BindingFlags.Instance | BindingFlags.Public))
             {
                 object value = field.GetValue(moreWorking);
@@ -528,7 +528,7 @@ internal static class WorkbenchDanmakuUi
 
         private static string ConfigSignature(DanmakuConfig config)
         {
-            try { return new JavaScriptSerializer().Serialize(config); }
+            try { return new JuboJson().Serialize(config); }
             catch (Exception) { return null; }
         }
 
@@ -604,7 +604,7 @@ internal static class WorkbenchDanmakuUi
         {
             DanmakuConfig working = DanmakuHost.LoadOrCreateConfig(); ApplyPending(working);
             DanmakuConfig before = working.Clone(); DanmakuFeatureSettings.Show(owner, working);
-            JavaScriptSerializer json = new JavaScriptSerializer(); bool changed = false;
+            JuboJson json = new JuboJson(); bool changed = false;
             foreach (FieldInfo field in typeof(DanmakuConfig).GetFields(BindingFlags.Instance | BindingFlags.Public))
             {
                 object value = field.GetValue(working);

@@ -210,7 +210,7 @@ internal static partial class HardeningTests
         System.IO.Directory.CreateDirectory(directory);
         try
         {
-            hub.GetField("Mpv", Flags).SetValue(null, System.Reflection.Assembly.GetExecutingAssembly().Location);
+            hub.GetField("Mpv", Flags).SetValue(null, Environment.ProcessPath);
             hub.GetField("LiveTitleScript", Flags).SetValue(null, System.IO.Path.Combine(directory, "live-title.lua"));
             hub.GetField("RuntimeDir", Flags).SetValue(null, directory);
             MethodInfo resolve = hub.GetMethod("ResolvePlan", Flags);

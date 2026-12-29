@@ -7,7 +7,6 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
-using System.Web.Script.Serialization;
 
 internal static partial class HardeningTests
 {
@@ -161,7 +160,7 @@ internal static partial class HardeningTests
             { "avatar_thumb", new Dictionary<string, object> { { "url_list", new[] { "https://p3.douyinpic.com/synthetic.png" } } } }
         };
         var room = new Dictionary<string, object> { { "id_str", "701002" }, { "status", 4 }, { "owner", owner } };
-        var serializer = new JavaScriptSerializer();
+        var serializer = new JuboJson();
         string flight = serializer.Serialize(new { state = new { roomStore = new { roomInfo = new { room = room } } } });
         string page = "<script>self.__next_f.push([1," + serializer.Serialize("0:" + flight) + "])</script>";
         LookupDelegate(verifier, "Transport", delegate(object[] args)

@@ -11,7 +11,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly=Assembly.LoadFrom(launcher); MethodInfo decode=assembly.GetType("DanmakuImageCache",true).GetMethod("DecodeImage",ReviewStatic);
+            Assembly assembly=LoadLauncher(launcher); MethodInfo decode=assembly.GetType("DanmakuImageCache",true).GetMethod("DecodeImage",ReviewStatic);
             byte[] bytes=File.ReadAllBytes(imagePath);
             using(Bitmap warmup=(Bitmap)decode.Invoke(null,new object[] {MakePng(32,32)})) { }
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();

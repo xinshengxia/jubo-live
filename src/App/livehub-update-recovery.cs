@@ -5,7 +5,6 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
@@ -41,6 +40,7 @@ internal static partial class LiveHub
             case "--bili-native-url":
             case "--bili-native-candidates":
             case "--bili-backup-candidate":
+            case "--runtime-info":
             case "--version":
             case "--check-update":
             case "--update":
@@ -124,7 +124,7 @@ internal static partial class LiveHub
                         start.EnvironmentVariables["JUBO_RECOVER_OWNER"] = owner.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
                         start.EnvironmentVariables["JUBO_RECOVER_OWNER_START"] = owner.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
                         start.EnvironmentVariables["JUBO_RECOVER_ID"] = transaction.ToString("N");
-                        start.EnvironmentVariables["JUBO_UPDATE_ARGS"] = new JavaScriptSerializer().Serialize(args);
+                        start.EnvironmentVariables["JUBO_UPDATE_ARGS"] = new JuboJson().Serialize(args);
                         using (Process recovery = Process.Start(start))
                             if (recovery == null) throw new IOException("无法启动恢复程序。");
                     }

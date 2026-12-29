@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -30,6 +29,15 @@ internal static partial class LiveHub
     // PotPlayer 播不了 B站 HLS 的 hevc 变体，优先挑 FLV（H.264）的原画
     private const string BiliFlvFormat =
         "best[format_id^=source][ext=flv]/best[format_id^=blue_ray][ext=flv]/best[ext=flv]/best";
+
+    internal static string ManagedDirectory
+    {
+        get
+        {
+            if (Assembly.GetEntryAssembly() == typeof(LiveHub).Assembly) return AppContext.BaseDirectory;
+            return (AppContext.GetData("Jubo.TestHostRoot") as string) ?? AppContext.BaseDirectory;
+        }
+    }
 
     private static bool SelfTestMode;
     private static string LastAnchorError;
@@ -254,9 +262,9 @@ internal static partial class LiveHub
 
     private static void RunApplication(string[] args)
     {
-        if (args.Length == 1 && args[0] == "--version")
+        if (args.Length == 1 && (args[0] == "--version" || args[0] == "--runtime-info"))
         {
-            byte[] version = Encoding.UTF8.GetBytes(JuboBrand.Title + " " + typeof(LiveHub).Assembly.GetName().Version.ToString(3) + Environment.NewLine);
+            byte[] version = Encoding.UTF8.GetBytes((args[0] == "--runtime-info" ? RuntimeReport() : JuboBrand.Title + " " + typeof(LiveHub).Assembly.GetName().Version.ToString(3)) + Environment.NewLine);
             Console.OpenStandardOutput().Write(version, 0, version.Length);
             return;
         }
@@ -283,7 +291,7 @@ internal static partial class LiveHub
                 if (candidates.Count != 0)
                 {
                     Console.WriteLine(args[0] == "--bili-native-url" ? candidates[0].Url
-                        : new JavaScriptSerializer().Serialize(candidates));
+                        : new JuboJson().Serialize(candidates));
                 }
                 Environment.ExitCode = candidates.Count == 0 ? 1 : 0;
             }

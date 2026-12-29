@@ -7,7 +7,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -34,7 +33,7 @@ internal static partial class LiveHub
         internal static LookupResult Show(IWin32Window owner, string keyword, int timeoutSeconds, bool offscreen, bool persistCookies)
         {
             if (string.IsNullOrWhiteSpace(keyword) || keyword.Length > 600) throw new LookupFailure("input", "请输入主播昵称或抖音号。");
-            try { VerifyAssets(Path.GetDirectoryName(typeof(LiveHub).Assembly.Location)); }
+            try { VerifyAssets(LiveHub.ManagedDirectory); }
             catch (Exception) { return new LookupResult { status = "blocked", error_code = "assets", note = "抖音网页辅助组件缺失或校验失败，请使用完整构建包。" }; }
             return ShowCore(owner, keyword.Trim(), timeoutSeconds, offscreen, persistCookies);
         }
@@ -86,7 +85,7 @@ internal static partial class LiveHub
             {
                 try
                 {
-                    string directory = Path.GetDirectoryName(typeof(LiveHub).Assembly.Location);
+                    string directory = LiveHub.ManagedDirectory;
                     try { CoreWebView2Environment.SetLoaderDllFolderPath(Path.Combine(directory, "lib", "webview2", Environment.Is64BitProcess ? "x64" : "x86")); }
                     catch (InvalidOperationException) { System.Diagnostics.Debug.WriteLine("WebView2 loader already initialized after a previous checked call."); }
                     string profile = Path.Combine(RuntimeDir, "douyin-webview-login-profile");
@@ -184,7 +183,7 @@ internal static partial class LiveHub
                         records = CredentialCookies.FilterByPlatform(records, "douyin");
                         bool session = records.Exists(delegate(CookieRecord c) { return c.Name == "sessionid" || c.Name == "sessionid_ss"; });
                         if (session) {
-                            if (!PlatformLogin.Save(PlatformLogin.Get("douyin"), CredentialCookies.RawHeader(records), new JavaScriptSerializer().Serialize(new { cookies = CookieJson(records) })))
+                            if (!PlatformLogin.Save(PlatformLogin.Get("douyin"), CredentialCookies.RawHeader(records), new JuboJson().Serialize(new { cookies = CookieJson(records) })))
                                 result.note += " 本次候选已取得，但会话保存失败；下次可再次使用网页辅助。";
                             else File.WriteAllText(cookieMarker, DouyinUserSearch.SourceStamp());
                         }

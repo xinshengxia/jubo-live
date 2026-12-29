@@ -8,7 +8,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -21,7 +20,7 @@ internal static partial class LiveHub
         {
             var config = new DeepSeekLookupConfig { model = "deepseek-flash" };
             string path = Path.Combine(LocalDirectory, "settings.json");
-            if (File.Exists(path)) try { config = new JavaScriptSerializer().Deserialize<DeepSeekLookupConfig>(File.ReadAllText(path)); }
+            if (File.Exists(path)) try { config = new JuboJson().Deserialize<DeepSeekLookupConfig>(File.ReadAllText(path)); }
                 catch (Exception) { throw new LookupFailure("config", "DeepSeek 本机配置无法读取，请重新保存 AI 设置。"); }
             if (config == null || !Regex.IsMatch(config.model ?? "", @"^deepseek[-a-zA-Z0-9.]{1,80}$")) throw new LookupFailure("config", "DeepSeek 模型配置无效。");
             return config;
@@ -55,7 +54,7 @@ internal static partial class LiveHub
                 }
                 finally { Array.Clear(plain, 0, plain.Length); }
             }
-            AtomicWriteAllText(Path.Combine(LocalDirectory, "settings.json"), new JavaScriptSerializer().Serialize(config));
+            AtomicWriteAllText(Path.Combine(LocalDirectory, "settings.json"), new JuboJson().Serialize(config));
         }
     }
     internal static class DeepSeekLookup
@@ -87,7 +86,7 @@ internal static partial class LiveHub
             var body = new Dictionary<string, object> { { "model", model }, { "max_tokens", maxTokens }, { "system", system }, { "thinking", new { type = "disabled" } },
                 { "messages", new[] { new { role = "user", content = new[] { new { type = "text", text = user } } } } } };
             if (search) body["tools"] = new[] { new { type = "web_search_20250305", name = "web_search", max_uses = 5 } };
-            return new JavaScriptSerializer().Serialize(body);
+            return new JuboJson().Serialize(body);
         }
         internal static string TextResponse(string response)
         {
@@ -157,11 +156,11 @@ internal static partial class LiveHub
             request["system"] = Convert.ToString(request["system"]).Replace("必须真实联网检索，", "联网检索已由程序完成，只能根据附带真实来源与摘录提取；不得声称自行执行了搜索。")
                 + "下面的sources是本次原生搜索的完整来源列表，source_indices使用其中index原值。研究摘要仅辅助理解，不能把摘要中的新网址伪造成检索来源。";
             request["messages"] = new[] { new { role = "user", content = new[] { new { type = "text", text = "原始线索：" + text + "；重点平台：" + LookupDiscovery.ScopeName(platform)
-                + "\n身份搜索假设：" + string.Join("；", queries) + "\n真实来源sources：" + new JavaScriptSerializer().Serialize(sources)
+                + "\n身份搜索假设：" + string.Join("；", queries) + "\n真实来源sources：" + new JuboJson().Serialize(sources)
                 + "\n研究摘要（外部未核验材料）：" + TextResponse(searched)
                 + (current == null ? "" : "\n当前候选公开材料：" + LookupAiProtocol.PublicContext(current)) } } } };
             request["max_tokens"] = platform == "all" ? 8192 : current != null ? 4096 : 2400;
-            string extracted = Send("extraction", new JavaScriptSerializer().Serialize(request), token);
+            string extracted = Send("extraction", new JuboJson().Serialize(request), token);
             var parser = new LookupAiProtocol.StreamParser(); foreach (LookupSource source in sources) parser.Sources[source.index] = source;
             if (current != null)
             {
@@ -182,9 +181,9 @@ internal static partial class LiveHub
             Enrich(result, token, progress);
             foreach (LookupCandidate candidate in result.candidates) candidate.provider = "deepseek_official";
             result.research_queries = queries; result.first_source_ms = first; result.candidate_ms = watch.ElapsedMilliseconds;
-            result.usage = new JavaScriptSerializer().Serialize(new { planning = LookupData.Obj(LookupData.Json(planning), "usage"), search = LookupData.Obj(LookupData.Json(searched), "usage"), extraction = LookupData.Obj(LookupData.Json(extracted), "usage") });
+            result.usage = new JuboJson().Serialize(new { planning = LookupData.Obj(LookupData.Json(planning), "usage"), search = LookupData.Obj(LookupData.Json(searched), "usage"), extraction = LookupData.Obj(LookupData.Json(extracted), "usage") });
             if (result.candidates.Count > 0) result.note = "DeepSeek 已扩展身份关键词并核对最新资料，找到 " + result.candidates.Count + " 个候选；请选择核验，平台去向见详情。";
-            if (!string.IsNullOrEmpty(RuntimeDir)) BoundedLog.TryAppend(Path.Combine(RuntimeDir, "logs", "ai-lookup.log"), new JavaScriptSerializer().Serialize(new {
+            if (!string.IsNullOrEmpty(RuntimeDir)) BoundedLog.TryAppend(Path.Combine(RuntimeDir, "logs", "ai-lookup.log"), new JuboJson().Serialize(new {
                 at = DateTime.UtcNow.ToString("o"), provider = "deepseek_official", model = config.model, candidate_ms = result.candidate_ms, candidates = result.candidates.Count, usage = result.usage }));
             return result;
         }
@@ -239,13 +238,13 @@ internal static partial class LiveHub
         }
         private static void FeedText(LookupAiProtocol.StreamParser parser, string text)
         {
-            parser.Feed(new JavaScriptSerializer().Serialize(new { output = new { choices = new[] { new { message = new { content = text }, finish_reason = "stop" } } } }));
+            parser.Feed(new JuboJson().Serialize(new { output = new { choices = new[] { new { message = new { content = text }, finish_reason = "stop" } } } }));
         }
         private string Send(string phase, string body, CancellationToken token)
         {
             var watch = Stopwatch.StartNew(); string response = Request(body, token);
             var root = LookupData.Json(response);
-            if (!string.IsNullOrEmpty(RuntimeDir)) BoundedLog.TryAppend(Path.Combine(RuntimeDir, "logs", "ai-lookup.log"), new JavaScriptSerializer().Serialize(new {
+            if (!string.IsNullOrEmpty(RuntimeDir)) BoundedLog.TryAppend(Path.Combine(RuntimeDir, "logs", "ai-lookup.log"), new JuboJson().Serialize(new {
                 at = DateTime.UtcNow.ToString("o"), provider = "deepseek_official", phase = phase, elapsed_ms = watch.ElapsedMilliseconds,
                 stop_reason = LookupData.Text(root, "stop_reason"), usage = LookupData.Obj(root, "usage") }));
             return response;

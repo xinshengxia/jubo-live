@@ -1048,7 +1048,7 @@ internal static partial class HardeningTests
                     foreach (string field in new[] { "Details", "Name" })
                         Check(LookupGet(LookupGet(ui, field), "BorderStyle").ToString() == "None", field + "不保留原生白色边框");
                     Check(!(bool)LookupGet(LookupGet(ui, "Add"), "Enabled"), "切换主题不放开未核验收藏操作，dark=" + dark);
-                    Type bitmapType = card.GetType().Assembly.GetType("System.Drawing.Bitmap");
+                    Type bitmapType = typeof(System.Drawing.Bitmap);
                     object bitmap = Activator.CreateInstance(bitmapType, new object[] { (int)LookupGet(input, "Width"), (int)LookupGet(input, "Height") });
                     try {
                         LookupCall(input, "DrawToBitmap", bitmap, LookupGet(input, "ClientRectangle"));

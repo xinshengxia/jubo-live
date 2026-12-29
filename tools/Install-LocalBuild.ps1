@@ -69,14 +69,15 @@ if ($Layout -eq 'portable') {
                 $files[$directory + '/' + $relative] = $file.FullName
             }
         }
-        foreach ($name in @('app.config','app.manifest','app.ico')) { $files['src/' + $name] = Join-Path $Repo $name }
+        foreach ($name in @('app.config','app.manifest','app.ico','live-hub.csproj','Directory.Build.props','global.json')) { $files['src/' + $name] = Join-Path $Repo $name }
         $generatedVersion = Join-Path $BuiltLayout 'install-build-info.cs'
         & (Join-Path $Repo 'tools/Write-BuildInfo.ps1') -Repo $Repo -Out $generatedVersion | Out-Null
         $files['src/build-info.cs'] = $generatedVersion
         $files['src/build.ps1'] = Join-Path $Repo 'tools/portable-src-build.ps1'
         foreach ($name in @('live-title.lua','live-resync.lua')) { $files['src/' + $name] = Join-Path $Repo $name }
         $files['src/THIRD_PARTY_NOTICES.md'] = Get-InstallationDocument 'THIRD_PARTY_NOTICES.md'
-        foreach ($name in @('Copy-WebViewAssets.ps1','Invoke-BoundedProcess.ps1','New-OfflineLayout.ps1')) { $files['tools/' + $name] = Join-Path $Repo ('tools/' + $name) }
+        $files['tests/HardeningTests.csproj'] = Join-Path $Repo 'tests/HardeningTests.csproj'
+        foreach ($name in @('Copy-WebViewAssets.ps1','Invoke-BoundedProcess.ps1','New-OfflineLayout.ps1','StableSdk.ps1')) { $files['tools/' + $name] = Join-Path $Repo ('tools/' + $name) }
         foreach ($file in Get-ChildItem -LiteralPath (Join-Path $Repo 'tests/fixtures') -Recurse -File) {
             $files['tests/fixtures/' + $file.FullName.Substring((Join-Path $Repo 'tests/fixtures').Length + 1).Replace('\','/')] = $file.FullName
         }

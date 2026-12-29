@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -22,7 +21,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     internal static string EditorPath()
@@ -261,7 +260,7 @@ internal static partial class LiveHub
             catch (FileNotFoundException) { return new FavoriteSnapshot(new List<KeyValuePair<string, string>>()); }
             catch (DirectoryNotFoundException) { return new FavoriteSnapshot(new List<KeyValuePair<string, string>>()); }
             var result = new List<KeyValuePair<string, string>>();
-            var serializer = new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes };
+            var serializer = new JuboJson { MaxJsonLength = FavoritesTransferMaxBytes };
             if (json.TrimStart().StartsWith("["))
             {
                 var entries = serializer.Deserialize<List<Dictionary<string, string>>>(json);
@@ -392,7 +391,7 @@ internal static partial class LiveHub
             data.Add(new Dictionary<string, string> { { "name", entry.Key }, { "room", entry.Value } });
         }
         while (pending < unsupported.Count) data.Add(unsupported[pending++].Value);
-        string payload = new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes }.Serialize(data);
+        string payload = new JuboJson { MaxJsonLength = FavoritesTransferMaxBytes }.Serialize(data);
         if (backup && File.Exists(Favorites))
             File.Copy(Favorites, Favorites + ".before-lookup-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture)
                 + "-" + Guid.NewGuid().ToString("N") + ".bak", false);
@@ -468,7 +467,7 @@ internal static partial class LiveHub
 
     private static string ReadHistoryText()
     {
-        try { return ReadLibraryJson(History, 4 * new JavaScriptSerializer().MaxJsonLength + 4, "历史"); }
+        try { return ReadLibraryJson(History, 4 * new JuboJson().MaxJsonLength + 4, "历史"); }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
@@ -480,7 +479,7 @@ internal static partial class LiveHub
             string json = ReadHistoryText();
             if (json != null)
             {
-                var data = new JavaScriptSerializer().Deserialize<Dictionary<string, List<HistoryEntry>>>(json);
+                var data = new JuboJson().Deserialize<Dictionary<string, List<HistoryEntry>>>(json);
                 if (data != null)
                 {
                     var clean = new HistorySnapshot();
@@ -525,7 +524,7 @@ internal static partial class LiveHub
                         if (snapshot != null && !snapshot.ChangedRooms.Contains(pair.Key + ":" + entry.Room)) continue;
                         UpsertHistory(latest, pair.Key, entry);
                     }
-                AtomicWriteAllText(History, new JavaScriptSerializer().Serialize(latest));
+                AtomicWriteAllText(History, new JuboJson().Serialize(latest));
                 history.Clear(); foreach (var pair in latest) history[pair.Key] = pair.Value;
                 if (snapshot != null) snapshot.ChangedRooms.Clear();
             });

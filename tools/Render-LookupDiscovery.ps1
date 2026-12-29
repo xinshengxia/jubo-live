@@ -10,8 +10,8 @@ $root = Split-Path $PSScriptRoot -Parent
 if (-not $Exe) { $Exe = Join-Path $root '看直播-mpv.exe' }
 if (-not $Output) { $Output = Join-Path $root 'artifacts\lookup-discovery-preview.png' }
 $flags = [Reflection.BindingFlags]'Public,NonPublic,Static,Instance'
-Add-Type -AssemblyName System.Drawing,System.Windows.Forms,System.Web.Extensions
-$assembly = [Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($Exe))
+Add-Type -AssemblyName System.Drawing,System.Windows.Forms
+$assembly = [Reflection.Assembly]::LoadFile([IO.Path]::ChangeExtension([IO.Path]::GetFullPath($Exe),".dll"))
 $assembly.GetType('DpiAwareness').GetMethod('Enable',$flags).Invoke($null,@())
 $fontArguments = [object[]]::new(1)
 $fontPath = [string](Join-Path $root 'fonts')

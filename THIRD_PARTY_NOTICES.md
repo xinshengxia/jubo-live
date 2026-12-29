@@ -2,6 +2,14 @@
 
 本程序随包分发或调用了下列第三方组件。完整版权与许可原文保存在仓库的 `licenses/` 目录，并随源码、构建输出和发布包一起分发。
 
+## Windows 自包含运行时
+
+聚播 C# 版由稳定版 .NET SDK 构建。Windows x64 运行包内嵌 Microsoft.NETCore.App 和 Microsoft.WindowsDesktop.App 运行库，不分发 SDK。运行库来自 Microsoft 发布的 NuGet 运行时包，版权归 .NET Foundation 及贡献者。适用 MIT 许可和各第三方组件的声明。使用范围包括 WinForms、WPF 图像解码、System.Text.Json 和平台数据保护。
+
+- [.NET Runtime 许可](licenses/dotnet-runtime-LICENSE.txt) · [第三方声明](licenses/dotnet-runtime-NOTICES.txt)
+- [Windows Desktop 许可](licenses/dotnet-win-LICENSE.txt) · [来源与原文字节摘要](licenses/SOURCES.json)
+- 原文核对基线为[上游源码](https://github.com/dotnet/dotnet/tree/d203efbcc95e6e682202de9bfe890a1bfd20a3f9)对应运行包。每次发版按实际运行时重新比较原文，具体运行时版本见包内清单。
+
 ## 同系列项目
 
 [聚播 Rust 1.1.20](https://github.com/xinshengxia/jubo-live-rust/tree/11b71fef668af7322fd46f201524dd657645e387) 由 xinshengxia 与贡献者维护，采用 GPL-3.0。C# 版在 `live-resync.lua`、`assets/playback/session-metrics.lua` 和 `src/App/` 适配了进度丢失恢复、会话监测、中转与 PotPlayer 恢复策略。另从该版适配了直播追赶控制、启动关键帧选择和 tests/live_edge.lua 测试。超宽弹幕按相同目标在 DirectComposition 中独立实现。见[许可原文](licenses/jubo-live-rust-GPL-3.0.txt)和 `licenses/SOURCES.json`。

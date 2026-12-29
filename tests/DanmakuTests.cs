@@ -504,7 +504,7 @@ internal static partial class HardeningTests
     /// 只要有一个字节不对，就说明头字节 / 类型窄化 / BYTE_ARRAY 双头 / WUP 嵌套哪里理解错了。
     private static void TestHuyaTars(string launcher)
     {
-        Type huya = Assembly.LoadFrom(launcher).GetType("HuyaDanmakuClient", true);
+        Type huya = LoadLauncher(launcher).GetType("HuyaDanmakuClient", true);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         const long LChannelId = 2367547387L;      // 0x8D1DE7FB
         const long LYyid = 2369247112L;           // 0x8D37D788
@@ -528,8 +528,8 @@ internal static partial class HardeningTests
             Console.WriteLine("      实际=" + heartbeat + "\n      期望=" + HeartbeatExpected);
 
         // Tars 基础规则：类型窄化 + BYTE_ARRAY 双头 + 大 tag 两字节头
-        Type writerType = Assembly.LoadFrom(launcher).GetType("TarsWriter", true);
-        Type readerType = Assembly.LoadFrom(launcher).GetType("TarsReader", true);
+        Type writerType = LoadLauncher(launcher).GetType("TarsWriter", true);
+        Type readerType = LoadLauncher(launcher).GetType("TarsReader", true);
         object writer = Activator.CreateInstance(writerType);
         MethodInfo i32 = writerType.GetMethod("I32");
         MethodInfo str = writerType.GetMethod("Str");
@@ -559,7 +559,7 @@ internal static partial class HardeningTests
     /// 报文是**手工拼的十六进制**（不是用 TarsWriter 生成的）—— 这样 writer 有 bug 也掩盖不了 reader 的问题。
     private static void TestHuyaMessageNotice(string launcher)
     {
-        Type huya = Assembly.LoadFrom(launcher).GetType("HuyaDanmakuClient", true);
+        Type huya = LoadLauncher(launcher).GetType("HuyaDanmakuClient", true);
         object client = Activator.CreateInstance(huya, new object[] { "333003" });
         MethodInfo parse = huya.GetMethod("ParseMessageNotice",
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
@@ -618,7 +618,7 @@ internal static partial class HardeningTests
     /// SC 的形态 / 张数 / 位置这三项尤其要盯 —— 对话框被重写过，而它们只在这里能改。
     private static void TestSettingsRoundTrip(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type dialogType = assembly.GetType("DanmakuSettingsDialog", true);
         Type configType = assembly.GetType("DanmakuConfig", true);
         object config = Activator.CreateInstance(configType);
@@ -669,7 +669,7 @@ internal static partial class HardeningTests
     }
     private static void TestSettingsLayout(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type dialogType = assembly.GetType("DanmakuSettingsDialog", true);
         Type configType = assembly.GetType("DanmakuConfig", true);
         object config = Activator.CreateInstance(configType);
@@ -785,7 +785,7 @@ internal static partial class HardeningTests
     }
     private static void TestDouyinSign(string launcher)
     {
-        Type sign = Assembly.LoadFrom(launcher).GetType("DouyinSign", true);
+        Type sign = LoadLauncher(launcher).GetType("DouyinSign", true);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         MethodInfo method = sign.GetMethod("SignWithValues", flags);
         const string Stub = "704f436b2558b0d7a1c7e758527dd8f1";
@@ -804,7 +804,7 @@ internal static partial class HardeningTests
         Check(live != (string)liveSign.Invoke(null, new object[] { Stub }), "抖音签名：每次重算都不同（含随机数，不能缓存）");
 
         // protobuf 读取器：varint 边界 + length-delimited
-        Type proto = Assembly.LoadFrom(launcher).GetType("ProtoReader", true);
+        Type proto = LoadLauncher(launcher).GetType("ProtoReader", true);
         // field1(varint)=300, field2(bytes)="hi", field3(varint)=1
         byte[] sample = new byte[] { 0x08, 0xAC, 0x02, 0x12, 0x02, 0x68, 0x69, 0x18, 0x01 };
         object reader = Activator.CreateInstance(proto, new object[] { sample });
@@ -830,7 +830,7 @@ internal static partial class HardeningTests
     /// 用实际入队和连续帧检查滚动/固定弹幕的矩形，避免只验证私有轨道表。
     private static void TestDanmakuNoOverlap(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type configType = assembly.GetType("DanmakuConfig", true);
         Type rendererType = assembly.GetType("DanmakuRenderer", true);
 
@@ -928,7 +928,7 @@ internal static partial class HardeningTests
     /// 风控页固定叫「验证码中间页」，过了才变成房间标题。
     private static void TestDouyinGuardPassed(string launcher)
     {
-        Type guard = Assembly.LoadFrom(launcher).GetType("DouyinGuard", true);
+        Type guard = LoadLauncher(launcher).GetType("DouyinGuard", true);
         MethodInfo passed = guard.GetMethod("Passed",
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
         Check(passed != null, "抖音验证：Passed 判据存在");
@@ -957,7 +957,7 @@ internal static partial class HardeningTests
     /// 这里**实测**写入后的 ACL，而不是只检查代码里调没调用。
     private static void TestCredentialAcl(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type login = assembly.GetType("PlatformLogin", true);
         Type platformType = assembly.GetType("LoginPlatform", true);
         object douyu = login.GetMethod("Get", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
@@ -983,7 +983,7 @@ internal static partial class HardeningTests
             Check(ok is bool && (bool)ok, "凭据 ACL：Save 如实返回成功");
             Check(File.Exists(path), "凭据 ACL：cookie 文件确实落盘");
 
-            var security = File.GetAccessControl(path);
+            var security = new FileInfo(path).GetAccessControl();
             Check(security.AreAccessRulesProtected,
                 "凭据 ACL：已断开继承（不再跟着目录放权）");
 
@@ -1014,7 +1014,7 @@ internal static partial class HardeningTests
     /// 域名匹配不能只看后缀：`evildouyu.com` 也必须被拒（否则 cookie 会发给别人的服务器）。
     private static void TestCookieHostMatch(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type login = assembly.GetType("PlatformLogin", true);
         MethodInfo matches = login.GetMethod("Matches",
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
@@ -1035,7 +1035,7 @@ internal static partial class HardeningTests
     /// 日志类不抛但要登记，**数据持久化类必须让调用方知道**。
     private static void TestDiagnosticsMechanism(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type diag = assembly.GetType("Diagnostics", true);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         MethodInfo reset = diag.GetMethod("Reset", flags);
@@ -1147,7 +1147,7 @@ internal static partial class HardeningTests
     ///    改成按 format_id 前缀挑。
     private static void TestBiliFormatSelector(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type hub = assembly.GetType("LiveHub", true);
         BindingFlags anyStatic = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         MethodInfo format = hub.GetMethod("BiliFormat", anyStatic);
@@ -1192,7 +1192,7 @@ internal static partial class HardeningTests
     /// 这类「顺手加上的开关」最容易变成默认打开的惊吓。
     private static void TestEnhanceConfig(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         Type cfg = assembly.GetType("DanmakuConfig", true);
         object o = Activator.CreateInstance(cfg);
         BindingFlags anyInst = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
@@ -1350,7 +1350,7 @@ internal static partial class HardeningTests
     private static void TestDouyuStt(string launcher)
     {
         // 测试程序是**独立编译**的，只通过反射访问 launcher —— 不能直接写类型名
-        Type douyu = Assembly.LoadFrom(launcher).GetType("DouyuDanmakuClient", true);
+        Type douyu = LoadLauncher(launcher).GetType("DouyuDanmakuClient", true);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         MethodInfo get = douyu.GetMethod("SttGet", flags);
         MethodInfo unescape = douyu.GetMethod("Unescape", flags);
@@ -1400,7 +1400,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly = Assembly.LoadFrom(launcher);
+            Assembly assembly = LoadLauncher(launcher);
             Type douyu = assembly.GetType("DouyuDanmakuClient", true);
             BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
 
@@ -1445,7 +1445,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly = Assembly.LoadFrom(launcher);
+            Assembly assembly = LoadLauncher(launcher);
             Type douyin = assembly.GetType("DouyinDanmakuClient", true);
             BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
             Type dictType = assembly.GetType("EmoticonDictionary", true);
@@ -1489,7 +1489,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly = Assembly.LoadFrom(launcher);
+            Assembly assembly = LoadLauncher(launcher);
             Type huya = assembly.GetType("HuyaDanmakuClient", true);
             BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
 
@@ -1535,7 +1535,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly = Assembly.LoadFrom(launcher);
+            Assembly assembly = LoadLauncher(launcher);
             Type watch = assembly.GetType("SilenceWatch", true);
             BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
             MethodInfo should = watch.GetMethod("ShouldWarn", flags);
@@ -1579,7 +1579,7 @@ internal static partial class HardeningTests
     ///    拿纯中文比宽度会得到「完全一样」的假结论（我第一版就这么被骗过一次）。
     private static void TestDanmakuFont(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
 
         // ① 注册 exe 旁边 fonts\ 里的字体（和程序启动时做的事一致）
@@ -1625,7 +1625,7 @@ internal static partial class HardeningTests
     /// 同一位图和下载状态使用同一组图片引用。
     private static void TestEmoticonLateImage(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
             | BindingFlags.Instance;
 
@@ -1673,7 +1673,7 @@ internal static partial class HardeningTests
 
     private static void TestPlatformEmoticonSegments(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         Type dictionaryType = assembly.GetType("EmoticonDictionary", true);
         MethodInfo match = dictionaryType.GetMethod("TryMatchImagesAt",
@@ -1750,7 +1750,7 @@ internal static partial class HardeningTests
     ///   · 本机有 WIC 时，与内置解码器**交叉对照**（两套独立实现的像素必须一致）。
     private static void TestWebpDecode(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         Type webp = assembly.GetType("WebpImage", true);
 
@@ -1857,10 +1857,10 @@ internal static partial class HardeningTests
         Check(manifestPath != null, "WebP 语料：找得到 tests\\fixtures\\webp\\corpus.json");
         if (manifestPath == null) return;
 
-        var manifest = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+        var manifest = new JuboJson().Deserialize<Dictionary<string, object>>(
             File.ReadAllText(manifestPath, Encoding.UTF8));
         var list = manifest != null && manifest.ContainsKey("cases")
-            ? manifest["cases"] as System.Collections.ArrayList : null;
+            ? manifest["cases"] as System.Collections.IList : null;
         Check(list != null && list.Count >= 5, "WebP 语料：清单里有 ≥5 张（实得 " + (list == null ? 0 : list.Count) + "）");
         if (list == null) return;
 
@@ -1976,7 +1976,7 @@ internal static partial class HardeningTests
     /// 写错的后果不是崩溃，而是「去重完全不起作用」—— 用户看到的还是首屏重复。
     private static void TestFlvTagTimestamp(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         Type hub = assembly.GetType("LiveHub", true);
         MethodInfo get = hub.GetMethod("FlvTagTimestamp", flags);
@@ -2018,7 +2018,7 @@ internal static partial class HardeningTests
     /// 光靠截图分不清「平台没有」和「我们漏了」，所以给字典加了「记下认不出的代码」。
     private static void TestUnknownEmoticonCode(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
             | BindingFlags.Instance;
         Type dictType = assembly.GetType("EmoticonDictionary", true);
@@ -2067,7 +2067,7 @@ internal static partial class HardeningTests
     /// 调用方（`SkipToEnd` / `SkipToTag`）据此收工。实测 `DANMU` 从 0 变成 4、`RESULT=OK`。
     private static void TestHuyaUnknownTarsType(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
             | BindingFlags.Instance;
         Type TarsReaderType = assembly.GetType("TarsReader", true);
@@ -2099,7 +2099,7 @@ internal static partial class HardeningTests
 
     private static void TestHuyaHarvestedEmoticons(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         // ⚠️ 必须带 Instance：FillHuyaEmoticons 是静态的，但 TryGet 是**实例**方法 ——
         //    只给 Static 会让 GetMethod 返回 null，后面一律 NullReference（踩过）。
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
@@ -2136,7 +2136,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly = Assembly.LoadFrom(launcher);
+            Assembly assembly = LoadLauncher(launcher);
             Type dictType = assembly.GetType("EmoticonDictionary", true);
             object dict = Activator.CreateInstance(dictType);
             MethodInfo add = dictType.GetMethod("Add");
@@ -2228,7 +2228,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            Assembly assembly = Assembly.LoadFrom(launcher);
+            Assembly assembly = LoadLauncher(launcher);
             Type sheet = assembly.GetType("EmojiSheet", true);
             string dir = Path.GetDirectoryName(Path.GetFullPath(launcher));
             string png = Path.Combine(dir, "emoji-sheet.png");

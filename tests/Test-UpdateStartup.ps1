@@ -23,8 +23,8 @@ static class Fixture {
     static void Main() { System.IO.File.WriteAllText("recovered.txt", "prior build started"); }
 }
 "@ | Set-Content -Encoding ascii -LiteralPath $testProgram
-$csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe "/out:$prior" $testProgram
+. (Join-Path $Source 'tools/StableSdk.ps1')
+New-JuboFixture -Output $prior -Program $testProgram
 if($LASTEXITCODE){throw 'Failed to compile synthetic rollback launcher'}
 Copy-Item -LiteralPath $Launcher -Destination $current
 $expected=(Get-FileHash -LiteralPath $prior).Hash
@@ -70,7 +70,7 @@ internal static class Diagnostics
 }
 '@ | Set-Content -LiteralPath $healthSource -Encoding ascii
 $healthExe=Join-Path $healthRoot $exe
-& $csc /nologo /target:winexe '/r:System.Windows.Forms.dll' '/r:System.Web.Extensions.dll' "/out:$healthExe" $healthSource (Join-Path $Source 'src/App/livehub-update-recovery.cs') (Join-Path $Source 'src/App/livehub-brand.cs')
+New-JuboFixture -Output $healthExe -Program $healthSource -Health
 if($LASTEXITCODE){throw 'Failed to compile startup health fixture'}
 Set-Content -LiteralPath (Join-Path $healthBackup 'pending.txt') -Value $healthId -Encoding ascii -NoNewline
 $worker=Get-Process -Id $PID

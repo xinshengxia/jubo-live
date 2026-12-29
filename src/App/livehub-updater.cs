@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -39,7 +38,7 @@ internal static partial class LiveHub
             info.EnvironmentVariables.Remove("JUBO_UPDATE_OWNER_START");
             info.EnvironmentVariables["JUBO_UPDATE_EXPECTED_VERSION"] = expected == null ? "" : expected.ToString(3);
             var original = Environment.GetCommandLineArgs();
-            info.EnvironmentVariables["JUBO_UPDATE_ARGS"] = cli ? "[]" : new JavaScriptSerializer().Serialize(new ArraySegment<string>(original, 1, original.Length - 1).ToArray());
+            info.EnvironmentVariables["JUBO_UPDATE_ARGS"] = cli ? "[]" : new JuboJson().Serialize(new ArraySegment<string>(original, 1, original.Length - 1).ToArray());
             return Process.Start(info);
         }
 
@@ -220,7 +219,7 @@ internal static partial class LiveHub
             try {
                 var info = new FileInfo(file);
                 if (!info.Exists || info.Length > 1024) return false;
-                var json = new JavaScriptSerializer { MaxJsonLength = 1024 };
+                var json = new JuboJson { MaxJsonLength = 1024 };
                 var fields = json.DeserializeObject(File.ReadAllText(file)) as Dictionary<string, object>;
                 object done, size;
                 if (fields == null || !fields.TryGetValue("downloaded", out done) || !fields.TryGetValue("total", out size)

@@ -18,7 +18,6 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Web.Script.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -584,7 +583,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
                 Status("抖音：正在连接 " + Hosts[i] + " …");
                 _roomFetchStop.Token.ThrowIfCancellationRequested();
                 _socket = new ClientWebSocket();
-                // ⚠️ net48 里 Cookie 属于受限头，SetRequestHeader 会抛 ArgumentException —— 走 Options.Cookies
+                // Cookie 由 Options.Cookies 按域管理。
                 _socket.Options.Cookies = new CookieContainer();
                 _socket.Options.Cookies.Add(new Uri("https://live.douyin.com/"),
                     new Cookie("ttwid", _ttwid, "/", ".douyin.com"));
@@ -629,7 +628,7 @@ internal sealed class DouyinDanmakuClient : IDanmakuClient
     }
 
     /// 心跳 = `3a 02 68 62`（PushFrame{payload_type:"hb"}）。
-    /// ⚠️ net48 的 ClientWebSocket 发不了自定义 PING 帧，所以走 Binary 帧（已被 C# 项目验证可行）。
+    /// 按平台协议发送应用层二进制心跳。
     internal static byte[] HeartbeatPacket()
     {
         return new byte[] { 0x3A, 0x02, 0x68, 0x62 };

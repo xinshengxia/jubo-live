@@ -4,7 +4,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Web.Script.Serialization;
 using FavoriteList = System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, string>>;
 
 internal static partial class LiveHub
@@ -25,8 +24,8 @@ internal static partial class LiveHub
         }
     }
 
-    private static JavaScriptSerializer TransferCodec()
-    { return new JavaScriptSerializer { MaxJsonLength = FavoritesTransferMaxBytes, RecursionLimit = 16 }; }
+    private static JuboJson TransferCodec()
+    { return new JuboJson { MaxJsonLength = FavoritesTransferMaxBytes, RecursionLimit = 16 }; }
 
     // Do not copy settings wholesale: devices, local programs and credentials
     // have no representation in this allowlist.
@@ -238,7 +237,7 @@ internal static partial class LiveHub
     private static string SerializeProfiles(Dictionary<string, RoomPreferences> rows)
     {
         if (rows.Count > FavoritesTransferMaxEntries) throw new InvalidDataException("房间设置数量已达上限。");
-        var codec = new JavaScriptSerializer { MaxJsonLength = RoomPreferencesLimit, RecursionLimit = 8 };
+        var codec = new JuboJson { MaxJsonLength = RoomPreferencesLimit, RecursionLimit = 8 };
         string json = codec.Serialize(new Dictionary<string, object> {
             { "version", 1 }, { "rooms", rows.ToDictionary(pair => pair.Key, pair => pair.Value.Encode()) }
         });
@@ -278,7 +277,7 @@ internal static partial class LiveHub
                     if (profilesJson == old) profilesJson = null;
                 }
                 var history = withHistory ? PrepareTransferHistory(plan.HistoryRows) : null;
-                string historyJson = history == null ? null : new JavaScriptSerializer().Serialize(history);
+                string historyJson = history == null ? null : new JuboJson().Serialize(history);
                 bool changed = plan.Added + plan.Updated != 0;
                 string oldFavorites = changed && File.Exists(Favorites) ? ReadLibraryJson(Favorites, 4 * FavoritesTransferMaxBytes + 4, "收藏") : null;
                 if (changed) SaveFavorites(plan.After);

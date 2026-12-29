@@ -205,9 +205,9 @@ internal static class Diagnostics
     internal static void Report(string message, Exception ex) { Console.Error.WriteLine(message); }
 }
 '@ | Set-Content -LiteralPath $fixtureSource -Encoding ascii
-$csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+. (Join-Path $Source 'tools/StableSdk.ps1')
 $outputExe=Join-Path $dest '看直播.exe'
-& $csc /nologo /target:winexe '/r:System.Windows.Forms.dll' '/r:System.Web.Extensions.dll' "/out:$outputExe" $fixtureSource (Join-Path $Source 'src/App/livehub-update-recovery.cs') (Join-Path $Source 'src/App/livehub-brand.cs')
+New-JuboFixture -Output $outputExe -Program $fixtureSource -Health
 if($LASTEXITCODE -ne 0){throw 'Cannot compile the disposable health fixture'}
 function Set-ProgressText([string]$text){Write-Verbose $text}
 $previousArgs=$env:JUBO_UPDATE_ARGS

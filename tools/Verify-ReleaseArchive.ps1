@@ -94,7 +94,8 @@ try {
         if ($manifest.buildInputs) {
             $inputs = $manifest.buildInputs
             $lock = @($manifest.artifacts | Where-Object path -eq 'deps.lock.json')
-            if ($inputs.compiler -ne 'legacy-csc' -or $lock.Count -ne 1 -or
+            if ($inputs.compiler -cne 'dotnet-sdk-stable' -or !$manifest.target.selfContained -or
+                $manifest.target.framework -notmatch '^net[1-9]\d+\.0-windows$' -or $manifest.target.runtime -notmatch '^\d+\.\d+\.\d+$' -or $lock.Count -ne 1 -or
                 $inputs.dependencyLockSha256 -ne $lock[0].sha256) { throw '构建依赖锁摘要不一致' }
             foreach ($overlay in $inputs.documentOverlays.PSObject.Properties) {
                 if ($overlay.Name -notin @('README.md','使用说明.md','LICENSE','THIRD_PARTY_NOTICES.md')) { throw '未知发布覆盖文件' }
@@ -103,7 +104,7 @@ try {
             }
         }
 
-        $requiredNotices = @('THIRD_PARTY_NOTICES.md', 'licenses/SOURCES.json',
+        $requiredNotices = @('licenses/dotnet-runtime-LICENSE.txt','licenses/dotnet-runtime-NOTICES.txt','licenses/dotnet-win-LICENSE.txt','THIRD_PARTY_NOTICES.md', 'licenses/SOURCES.json',
             'licenses/douyinLive-LICENSE.txt', 'licenses/AllLive-LICENSE.txt', 'licenses/blivedm-LICENSE.txt',
             'licenses/libwebp-COPYING.txt', 'licenses/libwebp-PATENTS.txt', 'licenses/libwebp-AUTHORS.txt',
             'licenses/WebView2-SDK-LICENSE.txt', 'licenses/WebView2-SDK-NOTICE.txt', 'licenses/NotoColorEmoji-LICENSE.txt')
@@ -141,7 +142,7 @@ try {
         $settings = $config.configuration.'System.Windows.Forms.ApplicationConfigurationSection'.add
         if (@($settings | Where-Object { $_.key -eq 'DpiAwareness' -and $_.value -eq 'PerMonitorV2' }).Count -ne 1 -or
             @($settings | Where-Object { $_.key -eq 'EnableWindowsFormsHighDpiAutoResizing' -and $_.value -eq 'false' }).Count -ne 1 -or
-            $config.configuration.startup.supportedRuntime.sku -ne '.NETFramework,Version=v4.8') { throw 'ZIP 运行配置缺少 net48/DPI 策略' }
+            @($config.configuration.appSettings.add | Where-Object { $_.key -eq 'JuboDeployment' -and $_.value -eq 'self-contained-win-x64' }).Count -ne 1) { throw 'ZIP 缺少独立运行和 DPI 策略' }
         Write-Output "PASS: ZIP/清单/commit/build ID/全部 $($listed.Count) 个文件哈希及凭据策略一致；GUI 与在线平台状态见清单"
     } finally { $archive.Dispose() }
 } finally { $stream.Dispose() }

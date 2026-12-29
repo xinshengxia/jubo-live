@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -71,7 +70,7 @@ internal static partial class LiveHub
         var header = CredentialCookies.HeaderForUri(cookies, uri);
         if (!string.IsNullOrEmpty(header)) request.Headers["Cookie"] = header;
         string json = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes);
-        return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+        return new JuboJson().Deserialize<Dictionary<string, object>>(json);
     }
 
     private static IEnumerable<Dictionary<string, object>> BiliRows(Dictionary<string, object> parent, string key)

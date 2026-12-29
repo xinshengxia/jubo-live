@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <SelfContained>false</SelfContained>
+    <ApplicationManifest>../app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="../src/App/livehub-json.cs" Link="JuboJson.cs" />
+    <Reference Include="Microsoft.Web.WebView2.Core" HintPath="../lib/webview2/Microsoft.Web.WebView2.Core.dll" Private="true" />
+    <Reference Include="Microsoft.Web.WebView2.WinForms" HintPath="../lib/webview2/Microsoft.Web.WebView2.WinForms.dll" Private="true" />
+    <Reference Include="AntdUI" HintPath="../lib/antdui/AntdUI.dll" Private="true" />
+  </ItemGroup>
+</Project>

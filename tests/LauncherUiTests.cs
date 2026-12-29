@@ -33,13 +33,13 @@ internal static partial class HardeningTests
             int code = RunLauncherExitCode(launcher, "--ui-probe \"" + json + "\"" + WorkbenchProbePathArguments(fixture));
             if (code != 0 || !File.Exists(json)) return null;
             rawJson = File.ReadAllText(json, Encoding.UTF8);
-            var root = new System.Web.Script.Serialization.JavaScriptSerializer()
+            var root = new JuboJson()
                 .Deserialize<Dictionary<string, object>>(rawJson);
             if (root == null) return null;
             clientWidth = Convert.ToInt32(root["clientWidth"]);
             clientHeight = Convert.ToInt32(root["clientHeight"]);
             minWidth = Convert.ToInt32(root["minimumWidth"]);
-            var list = root["controls"] as ArrayList;
+            var list = root["controls"] as IList;
             if (list == null) return null;
             var result = new List<UiControl>();
             foreach (object entry in list)
@@ -98,13 +98,13 @@ internal static partial class HardeningTests
             foreach (string need in required) if (!HasText(controls, need)) missing.Add(need);
             Check(missing.Count == 0, "启动器界面：原有操作仍有对应控件" + (missing.Count == 0 ? "" : " 缺失 " + string.Join("、", missing.ToArray())));
             Check(minWidth > 0 && minWidth <= clientWidth, "启动器界面：最小宽度不超过默认宽度");
-            var payload = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            var payload = new JuboJson().Deserialize<Dictionary<string, object>>(json);
             int sessions = 0;
-            foreach (Dictionary<string, object> row in (ArrayList)payload["controls"])
+            foreach (Dictionary<string, object> row in (IList)payload["controls"])
                 if (row.ContainsKey("name") && Convert.ToString(row["name"]) == "workbenchSessions")
                 {
                     sessions++;
-                    Check(row.ContainsKey("columnWidths") && ((ArrayList)row["columnWidths"]).Count == 5,
+                    Check(row.ContainsKey("columnWidths") && ((IList)row["columnWidths"]).Count == 5,
                         "观看列表：只锁定会话表的五个真实字段，不混淆本地数据列表");
                 }
             Check(sessions == 1, "启动器界面：探针识别唯一会话表");

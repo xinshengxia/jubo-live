@@ -17,7 +17,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
 
 internal enum RoomStateKind { Unknown, Live, Offline, Replay }
 
@@ -183,7 +182,7 @@ internal static partial class LiveHub
             try
             {
                 string json = HttpGetText("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=" + room, "https://live.bilibili.com/");
-                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
                 return StateFromRoomInfo(root, out note);
             }
             catch (Exception ex) { note = "查询失败：" + ex.GetType().Name; return RoomStateKind.Unknown; }
@@ -276,7 +275,7 @@ internal static partial class LiveHub
                 string json = HttpGetText("https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid="
                     + room, "https://www.huya.com/");
                 if (string.IsNullOrEmpty(json)) return HuyaLiveState.Unknown;
-                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
                 if (root == null || Field(root, "status") != "200") return HuyaLiveState.Unknown;
                 var data = Field2(root, "data");
                 if (data == null) return HuyaLiveState.Unknown;
@@ -319,7 +318,7 @@ internal static partial class LiveHub
             try
             {
                 string json = HttpGetText("https://www.douyu.com/betard/" + room, "https://www.douyu.com/");
-                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
                 var data = DouyuRoomData(root);
                 if (data == null) { note = "平台未确认房间状态"; return RoomStateKind.Unknown; }
                 string status = Field(data, "show_status");

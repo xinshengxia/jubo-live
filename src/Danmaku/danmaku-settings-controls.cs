@@ -37,6 +37,7 @@ internal sealed class DanmakuSettingsPages : UserControl, IDpiScaled
         ArrangeHeader();
         return page;
     }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int SelectedIndex
     {
         get { return selected; }
@@ -134,8 +135,11 @@ internal sealed class DanmakuSettingsNumber : UserControl, IDpiScaled
         ModernTheme.Changed += ApplyTheme; ApplyTheme();
         ArrangeParts();
     }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int Minimum { get { return minimum; } set { minimum = value; Value = this.value; } }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int Maximum { get { return maximum; } set { maximum = value; Value = this.value; } }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int Value
     {
         get { Commit(); return value; }

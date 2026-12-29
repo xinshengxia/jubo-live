@@ -167,7 +167,7 @@ internal static partial class HardeningTests
     {
         try
         {
-            hub = Assembly.LoadFrom(args[1]).GetType("LiveHub", true);
+            hub = LoadLauncher(args[1]).GetType("LiveHub", true);
             string kind = args[2], path = args[3], room = args[4];
             object snapshot = null;
             if (kind == "tools") hub.GetField("PathConfigFile", ReviewStatic).SetValue(null, path);

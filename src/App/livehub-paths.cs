@@ -24,7 +24,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
@@ -127,7 +126,7 @@ internal static partial class LiveHub
         try
         {
             string json = File.ReadAllText(path, Encoding.UTF8);
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            JuboJson serializer = new JuboJson();
             Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(json);
             if (root == null) return;
             string configDir = Path.GetDirectoryName(path);
@@ -240,7 +239,7 @@ internal static partial class LiveHub
             string configKey = tool == "yt-dlp" ? "ytdlp" : tool;
             WithDataWriteLock(target, delegate
             {
-                var serializer = new JavaScriptSerializer();
+                var serializer = new JuboJson();
                 string json;
                 try { json = File.ReadAllText(target, Encoding.UTF8); }
                 catch (FileNotFoundException) { json = null; }

@@ -6,7 +6,6 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -236,7 +235,7 @@ internal static partial class LiveHub
             result.verified_at = null; result.verification_note = null;
             token.ThrowIfCancellationRequested();
             bool valid = LookupUrls.Candidate(result);
-            string key = valid ? new JavaScriptSerializer().Serialize(new object[] {
+            string key = valid ? new JuboJson().Serialize(new object[] {
                 result.platform, result.sec_uid, result.account_id, result.room_id, result.session_room_id,
                 result.direct_input, result.room_url, result.profile_url, result.account_handle,
                 RoomEvidence(result), HuyaAliasEvidence(result), LookupUrls.DirectAlias(result) }) : null;
@@ -530,7 +529,7 @@ internal static partial class LiveHub
         }
         private static List<string> PageViews(string html)
         {
-            var json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+            var json = new JuboJson { MaxJsonLength = 4 * 1024 * 1024 };
             var views = new List<string> { WebUtility.HtmlDecode(html ?? "") };
             foreach (var chunk in DouyinFlightChunks(html))
                 views.Add(WebUtility.HtmlDecode(chunk.Value));

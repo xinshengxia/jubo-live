@@ -18,7 +18,6 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Web.Script.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -40,9 +39,7 @@ using System.Windows.Forms;
 //   ③ 程序通过 CDP（`http://127.0.0.1:<port>/json/list` + WebSocket）把 cookie 读出来；
 //   ④ 存到 runtime\douyin-cookies.txt，之后的取页面请求带上它，风控就过了。
 //
-// 为什么不直接读 Chrome/Edge 的 cookie 数据库：那是 SQLite + DPAPI + AES-GCM，
-// .NET Framework 4.8 连 `AesGcm` 都没有，得手写 GHASH —— 为了这点事不值得。
-// 走 CDP 让浏览器自己把 cookie 交出来，代码量少一个数量级。
+// 由用户在应用专属浏览器完成验证，不访问日常浏览器的账号数据库。
 // --------------------------------------------------------------------------------------------
 
 internal static class DouyinGuard
@@ -479,7 +476,7 @@ internal static class DouyinGuard
     {
         string listJson = ReadLocalTargets(port);
         if (string.IsNullOrEmpty(listJson)) return null;
-        var targets = new JavaScriptSerializer().Deserialize<List<Dictionary<string, object>>>(
+        var targets = new JuboJson().Deserialize<List<Dictionary<string, object>>>(
             listJson.Replace("\r", "").Replace("\n", ""));
         if (targets == null) return null;
         string fallback = null;

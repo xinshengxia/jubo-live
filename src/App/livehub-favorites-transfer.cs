@@ -16,7 +16,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -36,7 +35,7 @@ internal static partial class LiveHub
     /// <summary>
     /// 收藏 → 纯 JSON 数组文本。输出 name/room 对象的 pretty 缩进 + 末尾换行：
     /// 空收藏得到 "[]\n"；room 一律带平台前缀（B站也写 bili:房间号），
-    /// 这样 Rust 版和本版的导入都能原样读回。字符串转义交给 JavaScriptSerializer。
+    /// 这样 Rust 版和本版的导入都能原样读回。字符串转义交给 JuboJson。
     /// </summary>
     internal static string ExportFavoritesJson(IEnumerable<KeyValuePair<string, string>> favorites)
     {
@@ -59,7 +58,7 @@ internal static partial class LiveHub
             output.Add(new KeyValuePair<string, string>(name, target.Platform + ":" + target.Room));
         }
         if (output.Count == 0) return "[]\n";
-        JavaScriptSerializer serializer = new JavaScriptSerializer();
+        JuboJson serializer = new JuboJson();
         StringBuilder text = new StringBuilder();
         text.Append("[\n");
         for (int i = 0; i < output.Count; i++)
@@ -162,7 +161,7 @@ internal static partial class LiveHub
     {
         skipped = 0;
         rawCount = 0;
-        JavaScriptSerializer serializer = new JavaScriptSerializer();
+        JuboJson serializer = new JuboJson();
         serializer.MaxJsonLength = FavoritesTransferMaxBytes;
         object root;
         try { root = serializer.DeserializeObject(json); }

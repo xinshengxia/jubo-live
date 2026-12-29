@@ -681,7 +681,7 @@ internal static partial class HardeningTests
 
     private static void TestAuditOwnedPlayback()
     {
-        string self = Assembly.GetExecutingAssembly().Location;
+        string self = Environment.ProcessPath;
         var start = new System.Diagnostics.ProcessStartInfo(self, "--hang");
         start.UseShellExecute = false;
         start.CreateNoWindow = true;

@@ -64,9 +64,9 @@ internal static partial class HardeningTests
     private static List<string> WrongSideBackgrounds(string json, bool dark)
     {
         var bad = new List<string>();
-        var root = new System.Web.Script.Serialization.JavaScriptSerializer()
+        var root = new JuboJson()
             .Deserialize<Dictionary<string, object>>(json);
-        var list = root == null ? null : root["controls"] as ArrayList;
+        var list = root == null ? null : root["controls"] as IList;
         if (list == null) return bad;
         foreach (object entry in list)
         {
@@ -97,10 +97,10 @@ internal static partial class HardeningTests
         Check(darkJson != null && lightJson != null, "主题：--ui-probe 支持 --dark / --light（不依赖用户配置）");
         if (darkJson == null || lightJson == null) return;
 
-        var darkRoot = new System.Web.Script.Serialization.JavaScriptSerializer()
+        var darkRoot = new JuboJson()
             .Deserialize<Dictionary<string, object>>(darkJson);
         Check(Convert.ToBoolean(darkRoot["dark"]), "主题：--dark 时 ModernTheme.IsDark == true");
-        var lightRoot = new System.Web.Script.Serialization.JavaScriptSerializer()
+        var lightRoot = new JuboJson()
             .Deserialize<Dictionary<string, object>>(lightJson);
         Check(!Convert.ToBoolean(lightRoot["dark"]), "主题：--light 时 ModernTheme.IsDark == false");
 
@@ -119,8 +119,8 @@ internal static partial class HardeningTests
             + (lightBad.Count > 0 ? "（" + string.Join("、", lightBad.ToArray()) + "）" : ""));
 
         // 结构不许随主题变化（位置/数量都得一样）—— 只换颜色
-        int darkCount = ((ArrayList)darkRoot["controls"]).Count;
-        int lightCount = ((ArrayList)lightRoot["controls"]).Count;
+        int darkCount = ((IList)darkRoot["controls"]).Count;
+        int lightCount = ((IList)lightRoot["controls"]).Count;
         Check(darkCount == lightCount, "主题：控件数量与主题无关（" + darkCount + " vs " + lightCount + "）");
 
         // ---- ①b 运行时切换：建完控件再 Apply 一次（真实路径是靠 ModernTheme.Changed 通知）----
@@ -130,7 +130,7 @@ internal static partial class HardeningTests
         Check(toDark != null, "主题：--ui-probe 支持建完再切（--light --then-dark）");
         if (toDark != null)
         {
-            var toDarkRoot = new System.Web.Script.Serialization.JavaScriptSerializer()
+            var toDarkRoot = new JuboJson()
                 .Deserialize<Dictionary<string, object>>(toDark);
             Check(Convert.ToBoolean(toDarkRoot["dark"]), "主题：切到深色后 IsDark == true");
             List<string> stayLight = WrongSideBackgrounds(toDark, true);
@@ -142,7 +142,7 @@ internal static partial class HardeningTests
         string toLight = RunUiProbe(launcher, "--ui-probe", "--dark --then-light");
         if (toLight != null)
         {
-            var toLightRoot = new System.Web.Script.Serialization.JavaScriptSerializer()
+            var toLightRoot = new JuboJson()
                 .Deserialize<Dictionary<string, object>>(toLight);
             Check(!Convert.ToBoolean(toLightRoot["dark"]), "主题：切回浅色后 IsDark == false");
             List<string> stayDark = WrongSideBackgrounds(toLight, false);
@@ -157,7 +157,7 @@ internal static partial class HardeningTests
         string setLight = RunUiProbe(launcher, "--settings-probe", "--light");
         Check(setDark != null && setLight != null, "主题：--settings-probe 能导出「弹幕与 SC 设置」的控件树");
         if (setDark == null || setLight == null) return;
-        var setDarkRoot = new System.Web.Script.Serialization.JavaScriptSerializer()
+        var setDarkRoot = new JuboJson()
             .Deserialize<Dictionary<string, object>>(setDark);
         Check(Convert.ToBoolean(setDarkRoot["dark"]), "主题：设置对话框 --dark 生效");
         List<string> setBad = WrongSideBackgrounds(setDark, true);

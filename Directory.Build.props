@@ -1,0 +1,18 @@
+<Project>
+  <!-- Use the selected stable SDK's Windows target. No preview compiler or fixed feature band. -->
+  <PropertyGroup>
+    <JuboSdkMajor>$([System.Version]::Parse('$(NETCoreSdkVersion)').Major)</JuboSdkMajor>
+    <TargetFramework>net$(JuboSdkMajor).0-windows</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Deterministic>true</Deterministic>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <PathMap>$(MSBuildThisFileDirectory)=/src/</PathMap>
+  </PropertyGroup>
+</Project>

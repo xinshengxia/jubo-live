@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -119,7 +118,7 @@ internal static partial class LiveHub
         }
         internal static Dictionary<string, object> Json(string text)
         {
-            try { return new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024, RecursionLimit = 100 }.Deserialize<Dictionary<string, object>>(text); }
+            try { return new JuboJson { MaxJsonLength = 4 * 1024 * 1024, RecursionLimit = 100 }.Deserialize<Dictionary<string, object>>(text); }
             catch (Exception) { throw new LookupFailure("format", "服务返回的内容格式无法解析。"); }
         }
         internal static bool Digits(string value) { return value != null && Regex.IsMatch(value, @"^[0-9]{1,24}$"); }
@@ -137,7 +136,7 @@ internal static partial class LiveHub
         }
         internal static LookupCandidate Copy(LookupCandidate value)
         {
-            var json = new JavaScriptSerializer(); return json.Deserialize<LookupCandidate>(json.Serialize(value));
+            var json = new JuboJson(); return json.Deserialize<LookupCandidate>(json.Serialize(value));
         }
         internal static string FavoriteKey(LookupCandidate value)
         {
@@ -354,7 +353,7 @@ internal static partial class LiveHub
             string hit = forceAi ? null : cache.Begin(key, refresh, out slot);
             if (hit != null)
             {
-                LookupResult cached = new JavaScriptSerializer().Deserialize<LookupResult>(hit);
+                LookupResult cached = new JuboJson().Deserialize<LookupResult>(hit);
                 cached.cached = true; cached.note = "显示搜索缓存（" + LookupDiscovery.LocalTime(cached.searched_at) + "），点击刷新结果可重新检索，房间仍需核验。"; return cached;
             }
             progress(forceAi ? "正在使用 DeepSeek 联网研究（可取消）…" : "正在查询平台与公开索引…");
@@ -373,7 +372,7 @@ internal static partial class LiveHub
                 }
                 if (!forceAi)
                 {
-                    string snapshot = new JavaScriptSerializer().Serialize(found);
+                    string snapshot = new JuboJson().Serialize(found);
                     token.ThrowIfCancellationRequested();
                     cache.Complete(key, slot, snapshot);
                 }

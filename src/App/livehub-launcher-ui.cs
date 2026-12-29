@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using MethodInvoker = System.Windows.Forms.MethodInvoker;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -13,7 +14,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -22,7 +22,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     // ---------------- 界面 ----------------

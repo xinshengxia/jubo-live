@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType Condition="'$(ConsoleHost)' != 'True'">WinExe</OutputType>
+    <OutputType Condition="'$(ConsoleHost)' == 'True'">Exe</OutputType>
+    <GenerateAssemblyVersionAttribute>false</GenerateAssemblyVersionAttribute>
+    <GenerateAssemblyFileVersionAttribute>false</GenerateAssemblyFileVersionAttribute>
+    <GenerateAssemblyProductAttribute>false</GenerateAssemblyProductAttribute>
+    <UseWindowsForms>true</UseWindowsForms>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(FixtureSource)" />
+    <Compile Include="../src/App/livehub-update-recovery.cs;../src/App/livehub-brand.cs;../src/App/livehub-json.cs" Condition="'$(Health)' == 'True'" />
+    <Compile Include="../src/App/livehub-relay-flv.cs;../src/App/livehub-relay-timeline.cs" Condition="'$(ConsoleHost)' == 'True'" />
+  </ItemGroup>
+</Project>

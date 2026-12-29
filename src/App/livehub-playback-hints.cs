@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -21,7 +20,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     private static string FetchBiliAnchor(string room)
@@ -34,7 +33,7 @@ internal static partial class LiveHub
             request.ReadWriteTimeout = 3000;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
             string json = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes);
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
             object data, info, uname;
             var dataMap = root != null && root.TryGetValue("data", out data) ? data as Dictionary<string, object> : null;
             var infoMap = dataMap != null && dataMap.TryGetValue("info", out info) ? info as Dictionary<string, object> : null;

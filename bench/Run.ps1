@@ -17,8 +17,8 @@ function Measure-Batch($rows, $case) {
 $exe = Join-Path ([IO.Path]::GetTempPath()) ('jubo-bench-' + [guid]::NewGuid().ToString('N') + '.exe')
 Push-Location $PSScriptRoot
 try {
-    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /r:System.Web.Extensions.dll "/out:$exe" Relay.cs ..\src\App\livehub-relay-flv.cs ..\src\App\livehub-relay-timeline.cs
-    if ($LASTEXITCODE) { throw 'Compilation failed' }
+    . (Join-Path $PSScriptRoot '../tools/StableSdk.ps1')
+    New-JuboFixture -Output $exe -Program "$PSScriptRoot/Relay.cs" -Console
     $raw = @(& $exe)
     if ($LASTEXITCODE -or $raw.Count -ne 62) { throw 'Incomplete run' }
 } finally {

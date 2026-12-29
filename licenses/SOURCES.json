@@ -181,6 +181,36 @@
   ],
   "files": [
     {
+      "path": "licenses/dotnet-runtime-LICENSE.txt",
+      "sha256": "D7A68596AB69B06F51CA278A6545148E4269A9381C26D597C13DF5D88E08CF5B",
+      "upstreamRepository": "dotnet/dotnet",
+      "upstreamCommit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "upstreamPath": "LICENSE.TXT",
+      "package": "microsoft.netcore.app.runtime.win-x64",
+      "version": "11.0.1",
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.win-x64/11.0.1/microsoft.netcore.app.runtime.win-x64.11.0.1.nupkg"
+    },
+    {
+      "path": "licenses/dotnet-runtime-NOTICES.txt",
+      "sha256": "51FE2CC0347F36B3A22952FC7490E7CED90A557D5CE71344C1692F027285E66D",
+      "upstreamRepository": "dotnet/dotnet",
+      "upstreamCommit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "upstreamPath": "THIRD-PARTY-NOTICES.TXT",
+      "package": "microsoft.netcore.app.runtime.win-x64",
+      "version": "11.0.1",
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.win-x64/11.0.1/microsoft.netcore.app.runtime.win-x64.11.0.1.nupkg"
+    },
+    {
+      "path": "licenses/dotnet-win-LICENSE.txt",
+      "sha256": "A89886665765362EB77E0F8E26602C924520041D1711B2EEDC136434FE4D01AB",
+      "upstreamRepository": "dotnet/dotnet",
+      "upstreamCommit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "upstreamPath": "LICENSE",
+      "package": "microsoft.windowsdesktop.app.runtime.win-x64",
+      "version": "11.0.1",
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.windowsdesktop.app.runtime.win-x64/11.0.1/microsoft.windowsdesktop.app.runtime.win-x64.11.0.1.nupkg"
+    },
+    {
       "path": "licenses/NotoColorEmoji-LICENSE.txt",
       "sha256": "6A73F9541C2DE74158C0E7CF6B0A58EF774F5A780BF191F2D7EC9CC53EFE2BF2",
       "upstreamRepository": "googlefonts/noto-emoji",

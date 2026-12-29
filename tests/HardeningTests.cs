@@ -16,6 +16,15 @@ using System.Threading;
 
 internal static partial class HardeningTests
 {
+    // The distributed executable is the native apphost. The build also keeps
+    // the identical managed input alongside it in the isolated test layout.
+    private static Assembly LoadLauncher(string path)
+    {
+        string assembly = Path.ChangeExtension(Path.GetFullPath(path), ".dll");
+        AppContext.SetData("Jubo.TestHostRoot", Path.GetDirectoryName(assembly));
+        return Assembly.LoadFrom(assembly);
+    }
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
     [DllImport("kernel32.dll")]
@@ -747,7 +756,7 @@ internal static partial class HardeningTests
         try
         {
             if (originalMpv == null || !File.Exists(originalMpv))
-                hub.GetField("Mpv", Flags).SetValue(null, Assembly.GetExecutingAssembly().Location);
+                hub.GetField("Mpv", Flags).SetValue(null, Environment.ProcessPath);
             if (originalTitleScript == null)
                 hub.GetField("LiveTitleScript", Flags).SetValue(null, "live-title.lua");
             hub.GetField("RuntimeDir", Flags).SetValue(null, directory);
@@ -915,7 +924,7 @@ internal static partial class HardeningTests
             return RunAuditImageMemory(args[1],args[2],args[3]);
         if (args.Length == 4 && args[0] == "--audit-flv-capture")
         {
-            hub = Assembly.LoadFrom(args[1]).GetType("LiveHub",true);
+            hub = LoadLauncher(args[1]).GetType("LiveHub",true);
             return RunAuditFlvCapture(args[2],args[3]);
         }
         if (args.Length > 0 && args[0] == "--config-writer") return RunConfigWriter(args);
@@ -970,7 +979,7 @@ internal static partial class HardeningTests
 
         try
         {
-            hub = Assembly.LoadFrom(launcher).GetType("LiveHub", true);
+            hub = LoadLauncher(launcher).GetType("LiveHub", true);
         }
         catch (Exception ex)
         {
@@ -991,7 +1000,7 @@ internal static partial class HardeningTests
         System.Windows.Forms.Application.SetUnhandledExceptionMode(System.Windows.Forms.UnhandledExceptionMode.ThrowException);
         InitializeReviewTestPaths();
         if (!list) Console.WriteLine("TEST-CAPABILITIES interactiveDesktop=" + TestRunner.HasInteractiveDesktop + "; headlessSelected=" + TestRunner.Headless);
-        RegisterCases(launcher, Assembly.GetExecutingAssembly().Location);
+        RegisterCases(launcher, Environment.ProcessPath);
         if (list) { TestRunner.List(); return 0; }
         return TestRunner.Run(filter, report, verbose) == 0 ? 0 : 1;
     }
@@ -999,6 +1008,7 @@ internal static partial class HardeningTests
     /// 登记全部用例。分类是第一列，用来一眼看出「哪一块红了」，也是 --filter 的匹配对象。
     private static void RegisterCases(string launcher, string self)
     {
+        TestRunner.Add("启动器", "现代运行时目标", TestModernRuntime);
         TestRunner.Add("启动器", "标题参数转义", delegate { TestArguments(); });
         TestRunner.Add("启动器", "mpv 空格、中文和逗号路径参数往返", TestMpvPathArguments);
         TestRunner.Add("播放", "mpv 直播音频时钟与缓冲画质策略", TestMpvLiveClockPolicy);

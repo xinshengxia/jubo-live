@@ -4,6 +4,7 @@
 using System;
 using System.Drawing;
 using System.Reflection;
+using MethodInvoker = System.Windows.Forms.MethodInvoker;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
@@ -11,9 +12,7 @@ using System.Windows.Forms;
 // ============================================================================================
 // 现代风格的 WinForms 控件（自绘，零依赖）
 //
-// 为什么自己画：项目约束是 C# 5 + .NET Framework 4.8 + 零 NuGet，装不了任何 UI 库；
-// 而 WinForms 默认控件是 2006 年的观感（3D 边框、方角、系统灰）。
-// 弹幕覆盖层本来就是全自绘的（弹幕、SC 卡片），这里保持一致。
+// 保持控件与弹幕覆盖层的视觉风格一致。窗口布局和字体缩放仍由 DpiForm 管理。
 //
 // ⚠️ **只改外观，不改布局度量。** danmaku-5-settings.cs 里的行列位置一个字没动 ——
 //    因为离线测试断言「内容恰好放得下（needed == 可视高度）」，实测两者都是 530，
@@ -587,6 +586,7 @@ internal sealed class ModernButton : Button
     private bool _pressed;
     private bool _selected, _tab;
     private Kind _kind = Kind.Secondary;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ShowUpdateIcon { get; set; }
 
     public ModernButton()
@@ -601,6 +601,7 @@ internal sealed class ModernButton : Button
         ModernTheme.Changed += OnThemeChanged;
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public Kind Style
     {
         get { return _kind; }
@@ -610,6 +611,7 @@ internal sealed class ModernButton : Button
     /// 选中态（平台切换按钮用）。**不能用 BackColor 表达** —— 自绘按钮根本不看 BackColor，
     /// 只有这个属性会真的改变填充色。启动器原来写的是
     /// `button.BackColor = selected ? 蓝 : SystemColors.Control`，换自绘后必须改走这里。
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Selected
     {
         get { return _selected; }
@@ -622,6 +624,7 @@ internal sealed class ModernButton : Button
     }
 
     /// <summary>Text-style tab: no border or card fill until selected.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Tab
     {
         get { return _tab; }
@@ -765,12 +768,14 @@ internal sealed class ModernInput : Panel, IDpiScaled
     private int cornerRadius = 5;
     private bool drawBorder = true;
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int CornerRadius
     {
         get { return cornerRadius; }
         set { cornerRadius = Math.Max(0, value); Invalidate(); }
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool DrawBorder
     {
         get { return drawBorder; }
@@ -865,6 +870,7 @@ internal sealed class ModernInput : Panel, IDpiScaled
         set { Inner.Text = value; }
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ReadOnly
     {
         get { return Inner.ReadOnly; }
@@ -1283,6 +1289,7 @@ internal sealed class ModernLabel : Label
         ModernTheme.Changed += OnThemeChanged;
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public RoleKind Role
     {
         get { return _role; }
@@ -1565,33 +1572,13 @@ internal static class WebpImage
             && data[8] == (byte)'W' && data[9] == (byte)'E' && data[10] == (byte)'B' && data[11] == (byte)'P';
     }
 
-    /// 加载 WPF 程序集。
-    ///
-    /// ⚠️ **必须用完整名**：`Assembly.Load("PresentationCore")`（简单名）在
-    ///    .NET Framework 下**只从应用目录探测、不会去 GAC**，实测抛
-    ///    `FileNotFoundException: 未能加载文件或程序集"PresentationCore"`。
-    ///    带上 Version/Culture/PublicKeyToken 才会走 GAC 解析。
-    /// 兜底：直接按 GAC 目录取（.NET 4.x 的子目录名是固定的）。
+    // Resolve the WPF codec from the published Windows Desktop runtime.
     private static Assembly LoadWpf(string simpleName)
     {
-        const string token = "31bf3856ad364e35";
-        try
-        {
-            return Assembly.Load(simpleName + ", Version=4.0.0.0, Culture=neutral, PublicKeyToken=" + token);
-        }
-        catch (Exception ex) { Diagnostics.Report("wpf-load", ex); }
-
-        try
-        {
-            string path = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                "Microsoft.NET", "assembly", "GAC_MSIL", simpleName,
-                "v4.0_4.0.0.0__" + token, simpleName + ".dll");
-            if (System.IO.File.Exists(path)) return Assembly.LoadFrom(path);
-        }
-        catch (Exception ex) { Diagnostics.Report("wpf-load-path", ex); }
-        return null;
+        try { return Assembly.Load(new AssemblyName(simpleName)); }
+        catch (Exception ex) { Diagnostics.Report("wpf-load", ex); return null; }
     }
+
     /// 解码入口：**分层选后端**（2026-09-27 整改，评估报告 §1）。
     ///
     ///   ① **内置 VP8L 无损解码器**（danmaku-16-webp-lossless.cs，纯托管零依赖）：
@@ -1633,13 +1620,7 @@ internal static class WebpImage
 
     /// 走系统 WIC 解（有损 VP8 / VP8X 等）。失败返回 null。
     ///
-    /// ⚠️ **全部走反射**，不引用 WPF 程序集。原因：`PresentationCore` / `WindowsBase`
-    ///    只在本机 **GAC** 里，不在 .NET Framework 目录 —— 而 `csc`（legacy 构建）
-    ///    和 `dotnet build`（csproj，用 FrameworkPathOverride 指向框架目录）
-    ///    都只从框架目录解析引用，加 `/r:` 会**同时打破两条构建路径**。
-    ///    反射加载 `PresentationCore` 则两条路径都不需要改。
-    ///
-    /// 线程安全性：实测在 MTA 线程池线程上可用（PowerShell 默认就是 MTA，能解出来）。
+    /// 从 Windows Desktop 运行时按需加载 WPF 图像解码器，保留解码失败回退路径。
     private static Bitmap DecodeWithWic(byte[] data)
     {
         try

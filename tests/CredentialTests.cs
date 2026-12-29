@@ -105,7 +105,7 @@ internal static partial class HardeningTests
                 && (bool)recordType.GetField("HttpOnly").GetValue(back)
                 && (bool)recordType.GetField("Secure").GetValue(back),
                 "结构化 cookie：读回后 domain/httpOnly/secure 都没变");
-            var security = File.GetAccessControl((string)sidecar);
+            var security = new FileInfo((string)sidecar).GetAccessControl();
             Check(security.AreAccessRulesProtected, "结构化 cookie：旁文件同样收紧了 ACL");
         }
         finally { try { Directory.Delete(dir, true); } catch (Exception) { } }

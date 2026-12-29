@@ -29,7 +29,7 @@ internal static partial class HardeningTests
             Check((int)Call("RelayReadyPort", invalid) == 0, "中转异常就绪消息不启动播放器");
         string id = Guid.NewGuid().ToString("N"), other = Guid.NewGuid().ToString("N");
         var type = LookupType("RelayChannel");
-        var start = new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, "--relay-test-player")
+        var start = new ProcessStartInfo(Environment.ProcessPath, "--relay-test-player")
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
             WindowStyle = ProcessWindowStyle.Hidden

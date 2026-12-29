@@ -6,7 +6,6 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
@@ -47,7 +46,7 @@ internal static partial class LiveHub
     {
         if (string.IsNullOrEmpty(text) || text.Length > 8192)
             throw new InvalidDataException("多看组合大小无效。");
-        var data = new JavaScriptSerializer { MaxJsonLength = 8192, RecursionLimit = 8 }
+        var data = new JuboJson { MaxJsonLength = 8192, RecursionLimit = 8 }
             .DeserializeObject(text) as Dictionary<string, object>;
         object version, layout, entries;
         if (data == null || data.Count != 3 || !data.TryGetValue("version", out version) || !object.Equals(version, 1)
@@ -90,7 +89,7 @@ internal static partial class LiveHub
     {
         string path = MultiPath;
         if (path == null) throw new IOException();
-        string text = new JavaScriptSerializer().Serialize(group);
+        string text = new JuboJson().Serialize(group);
         ParseMultiGroup(text);
         WithDataLock(path, delegate {
             if (File.Exists(path)) ReadMultiGroup(path); // Leave damaged or foreign files intact.

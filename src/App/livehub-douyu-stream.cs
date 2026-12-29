@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -21,7 +20,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     private const string DouyuDid = "10000000000000000000000000001501";
@@ -98,7 +97,7 @@ internal static partial class LiveHub
                         ts = (int)BiliDanmakuClient.ToUnixSeconds(serverTime.UtcDateTime);
                 });
             observed = encryptionJson;
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(encryptionJson);
+            var root = new JuboJson().Deserialize<Dictionary<string, object>>(encryptionJson);
             object errorValue, dataValue;
             if (root == null || !root.TryGetValue("error", out errorValue) || Convert.ToInt32(errorValue) != 0) return ParserFailure("douyu", observed);
             var data = root.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
@@ -118,7 +117,7 @@ internal static partial class LiveHub
                 + "&cdn=&rate=0&hevc=0&fa=0&ive=0";
             string playJson = ReadDouyuPlayResponse(room, body);
             observed = playJson;
-            var playRoot = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(playJson);
+            var playRoot = new JuboJson().Deserialize<Dictionary<string, object>>(playJson);
             var original = DouyuPlayData(playRoot);
             if (original == null) return ParserFailure("douyu", observed);
 
@@ -132,7 +131,7 @@ internal static partial class LiveHub
                 string selectedBody = body.Replace("&rate=0&", "&rate=" + wantedRate.ToString(CultureInfo.InvariantCulture) + "&");
                 try
                 {
-                    var selectedRoot = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadDouyuPlayResponse(room, selectedBody));
+                    var selectedRoot = new JuboJson().Deserialize<Dictionary<string, object>>(ReadDouyuPlayResponse(room, selectedBody));
                     chosen = DouyuPlayData(selectedRoot);
                     if (chosen != null && !IsSafeRemoteHttpUrl(DouyuPlayUrl(chosen))) chosen = null;
                 }

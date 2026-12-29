@@ -164,6 +164,10 @@ internal static partial class HardeningTests
             // AutoScrollPosition only takes effect after CreateControl. Keep the owner hidden.
             var create = typeof(Control).GetMethod("CreateControl", ReviewInstance, null, new[] { typeof(bool) }, null);
             create.Invoke(sidebar, new object[] { true });
+            var heading = WorkbenchFind(form, "workbenchTitle");
+            int measured = TextRenderer.MeasureText(heading.Text, heading.Font, Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            Check(!((Label)heading).AutoEllipsis && heading.ClientSize.Width >= measured, "窄窗工作台标题留出绘制边距并完整显示");
             Check(last.Bottom <= sidebar.ClientSize.Height && sidebar.AutoScrollPosition.Y == 0, "标准小窗内所有导航项均可见");
             // Below the usual minimum (e.g. constrained work area), verify that
             // an actual scroll offset is still preserved across page changes.
@@ -274,10 +278,12 @@ internal static partial class HardeningTests
     // Visible bit so the production tree can be tested without ever showing it.
     private static bool WorkbenchLocallyVisible(Control control)
     {
-        MethodInfo state = typeof(Control).GetMethod("GetState", ReviewInstance, null, new[] { typeof(int) }, null);
-        if (state == null) throw new InvalidOperationException("WinForms local visibility inspection unavailable");
-        return (bool)state.Invoke(control, new object[] { 2 });
+        return (bool)LocalVisibility.Invoke(control, new[] { VisibleFlag });
     }
+
+    private static readonly MethodInfo LocalVisibility = typeof(Control).GetMethod("GetState", ReviewInstance)
+        ?? throw new InvalidOperationException("WinForms local visibility inspection unavailable");
+    private static readonly object VisibleFlag = Enum.Parse(LocalVisibility.GetParameters()[0].ParameterType, "Visible");
 
     private static bool WorkbenchActive(Control control)
     {

@@ -25,7 +25,7 @@ internal static partial class HardeningTests
 
     private static string FlightChunk(string marker, string part)
     {
-        string literal = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(part);
+        string literal = new JuboJson().Serialize(part);
         return "<script>" + marker + ".push([ 1 , " + literal + "])</script>";
     }
 

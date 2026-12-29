@@ -9,7 +9,6 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
@@ -354,7 +353,7 @@ internal static partial class LiveHub
                         delegate(HttpWebRequest request, Uri destination) { budget.Observe(request); },
                         false, budget.ResolveAddresses))
                     using (Stream body = response.GetResponseStream())
-                        return MetadataRequestBudget.ReadText(body, MetadataRequestBudget.PageBytes);
+                        return budget.ReadBudgetedText(body, MetadataRequestBudget.PageBytes);
                 });
             });
     }

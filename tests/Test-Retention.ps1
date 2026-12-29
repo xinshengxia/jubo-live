@@ -4,14 +4,14 @@ $Source=Split-Path $PSScriptRoot -Parent
 $exe='看直播.exe'
 $rust=$exe -eq 'live-hub-rust.exe'
 $root=Join-Path $Workspace ('retention-'+[guid]::NewGuid().ToString('N'))
-$bin=Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+. (Join-Path $Source 'tools/StableSdk.ps1')
 $worker=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 function New-ExampleRelease([string]$path,[string]$number,[string]$originalName=$exe) {
     [IO.Directory]::CreateDirectory((Join-Path $path 'assets'))|Out-Null
     Copy-Item -LiteralPath "$Source/assets/updater" -Destination "$path/assets" -Recurse
     $code=Join-Path $root 'Example.cs'
-    [IO.File]::WriteAllText($code,('[assembly:System.Reflection.AssemblyFileVersion("'+$number+'.0")] class Example { static void Main(){} }'))
-    & $bin /nologo /target:winexe "/out:$path/$originalName" $code
+    [IO.File]::WriteAllText($code,('[assembly:System.Reflection.AssemblyProduct("聚播（Jubo Live）")][assembly:System.Reflection.AssemblyFileVersion("'+$number+'.0")] class Example { static void Main(){} }'))
+    New-JuboFixture -Output "$path/$originalName" -Program $code
     if($LASTEXITCODE){throw 'Fixture build failed'}
     if($originalName -ne $exe){[IO.File]::Move("$path/$originalName","$path/$exe")}
     [IO.File]::WriteAllText("$path/portable.marker",'synthetic')

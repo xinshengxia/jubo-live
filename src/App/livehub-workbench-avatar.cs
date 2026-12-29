@@ -6,7 +6,6 @@ using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal static partial class LiveHub
@@ -255,7 +254,7 @@ internal static partial class LiveHub
                 if (indexPath == null || !File.Exists(indexPath)) return;
                 try
                 {
-                    var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                    var serializer = new JuboJson { MaxJsonLength = 4 * 1024 * 1024 };
                     var root = serializer.DeserializeObject(File.ReadAllText(indexPath)) as Dictionary<string, object>;
                     object rawEntries;
                     if (root == null || !root.TryGetValue("entries", out rawEntries)) return;
@@ -300,7 +299,7 @@ internal static partial class LiveHub
             }
             try
             {
-                var serializer = new JavaScriptSerializer();
+                var serializer = new JuboJson();
                 AtomicWriteAllText(indexPath, serializer.Serialize(new Dictionary<string, object> {
                     { "version", 1 }, { "entries", map } }));
             }

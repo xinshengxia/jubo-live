@@ -19,7 +19,13 @@ function Read-AppVersion([string]$path) {
     $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($path)
     # The development entry can alternate between a local build and a renamed release.
     $localBuild=$devLayout -and $meta.OriginalFilename -eq $exeName
-    if((!$localBuild -and $meta.OriginalFilename -ne $originalName) -or !$meta.FileVersion){throw 'Unknown program'}
+    # Modern SDK apphosts inherit the managed module's original file name.
+    # Only accept a matching product and expected module (never a loose DLL).
+    $managedName = [IO.Path]::ChangeExtension($originalName,'.dll')
+    $managedLocal = [IO.Path]::ChangeExtension($exeName,'.dll')
+    $modern = $meta.ProductName -ceq '聚播（Jubo Live）' -and
+        ($meta.OriginalFilename -ceq $managedName -or ($devLayout -and $meta.OriginalFilename -ceq $managedLocal))
+    if((!$localBuild -and !$modern -and $meta.OriginalFilename -ne $originalName) -or !$meta.FileVersion){throw 'Unknown program'}
     return ([version]$meta.FileVersion).ToString(3)
 }
 function Assert-Digest([string]$path,[string]$expected) {

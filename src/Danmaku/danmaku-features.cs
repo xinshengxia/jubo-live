@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
 
 internal sealed partial class DanmakuConfig
 {
@@ -201,7 +200,7 @@ internal sealed partial class DanmakuRenderer
             if (item.Text == null || item.Text.Length > 16384) return null;
             try
             {
-                object[] data = new JavaScriptSerializer().DeserializeObject(item.Text ?? "") as object[];
+                object[] data = new JuboJson().DeserializeObject(item.Text ?? "") as object[];
                 if (data == null || data.Length <= 4 || !(data[4] is string)) return null;
                 string text = (string)data[4]; if (text.Length == 0 || text.Length > 1024) return null;
                 item = item.Copy(); item.Mode = 1; item.Text = text; item.AdvancedText = true;

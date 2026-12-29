@@ -18,7 +18,6 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Web.Script.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -220,7 +219,7 @@ internal sealed partial class DanmakuConfig
         try
         {
             string json = ReadConfigText(path);
-            config = new JavaScriptSerializer().Deserialize<DanmakuConfig>(json);
+            config = new JuboJson().Deserialize<DanmakuConfig>(json);
             if (config == null) throw new InvalidDataException("配置内容为空");
         }
         catch (Exception ex) { Diagnostics.Report("配置读取", ex); config = null; return false; }
@@ -329,14 +328,14 @@ internal sealed partial class DanmakuConfig
                     if (_savedSnapshot != null && string.Equals(_savedPath, fullPath, StringComparison.OrdinalIgnoreCase) && original != null)
                     {
                         // 保存路径读取失败不能退回缺省值覆盖掉现有配置。
-                        merged = new JavaScriptSerializer().Deserialize<DanmakuConfig>(original);
+                        merged = new JuboJson().Deserialize<DanmakuConfig>(original);
                         if (merged == null) throw new InvalidDataException("配置内容为空");
                         foreach (FieldInfo field in Fields)
                             if (!EqualField(field.GetValue(this), field.GetValue(_savedSnapshot)))
                                 field.SetValue(merged, CopyField(field.GetValue(this)));
                     }
                     merged.Normalize();
-                    string content = new JavaScriptSerializer().Serialize(merged);
+                    string content = new JuboJson().Serialize(merged);
                     for (int attempt = 0; ; attempt++)
                     {
                         try { LiveHub.AtomicWriteAllText(fullPath, content); break; }

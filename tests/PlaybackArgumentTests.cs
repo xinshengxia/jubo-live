@@ -58,7 +58,7 @@ internal static partial class HardeningTests
                 "标题中的统计选项文本不影响真正的统计脚本路径");
             string ytdlp = Path.Combine(dir, "yt-dlp.exe"), cookie = Path.Combine(dir, "cookies,a=b.txt");
             foreach (string file in new[] { title, resync, ytdlp, cookie }) File.WriteAllText(file, "synthetic");
-            hub.GetField("Mpv", ReviewStatic).SetValue(null, typeof(HardeningTests).Assembly.Location);
+            hub.GetField("Mpv", ReviewStatic).SetValue(null, Environment.ProcessPath);
             hub.GetField("YtDlp", ReviewStatic).SetValue(null, ytdlp);
             hub.GetField("LiveTitleScript", ReviewStatic).SetValue(null, title);
             hub.GetField("LiveResyncScript", ReviewStatic).SetValue(null, resync);
@@ -109,7 +109,7 @@ internal static partial class HardeningTests
         try
         {
             foreach (string field in fields) previous[field] = hub.GetField(field, ReviewStatic).GetValue(null);
-            hub.GetField("Mpv", ReviewStatic).SetValue(null, typeof(HardeningTests).Assembly.Location);
+            hub.GetField("Mpv", ReviewStatic).SetValue(null, Environment.ProcessPath);
             hub.GetField("RuntimeDir", ReviewStatic).SetValue(null, directory);
             hub.GetField("Favorites", ReviewStatic).SetValue(null, Path.Combine(directory, "favorites.json"));
             hub.GetField("Cookie", ReviewStatic).SetValue(null, Path.Combine(directory, "synthetic-cookies.txt"));

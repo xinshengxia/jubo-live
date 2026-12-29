@@ -20,6 +20,7 @@ internal sealed class WorkbenchPanel : Panel
         UpdateTheme();
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool IsCard
     {
         get { return card; }
@@ -144,6 +145,7 @@ internal sealed class WorkbenchNavigationButton : Button
         UpdateTheme();
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Selected
     {
         get { return selected; }
@@ -156,6 +158,7 @@ internal sealed class WorkbenchNavigationButton : Button
         }
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public string Glyph
     {
         get { return glyph; }
@@ -341,6 +344,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
     internal Func<string, string> DefaultPlayer;
     internal event Action<string> EditRequested;
     private string emptyText;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string EmptyText
     {
         get { return emptyText; }
@@ -366,12 +370,14 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         UpdateTheme();
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Cards
     {
         get { return cards; }
         set { if (cards != value) { cards = value; ArrangeItems(); } }
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public int SelectedIndex
     {
         get { return selectedIndex; }
@@ -1275,6 +1281,7 @@ internal sealed class WorkbenchStrip : Panel
         UpdateTheme();
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal EdgeKind Edge
     {
         get { return edge; }
@@ -1393,6 +1400,7 @@ internal sealed class WorkbenchGlyph : Control
         ModernTheme.Changed += OnThemeChanged;
     }
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal string Glyph
     {
         get { return glyph; }
@@ -1400,6 +1408,7 @@ internal sealed class WorkbenchGlyph : Control
     }
 
     /// <summary>Paint a soft rounded tile behind the glyph (draft .wb-avatar).</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool Tiled
     {
         get { return tiled; }
@@ -1407,6 +1416,7 @@ internal sealed class WorkbenchGlyph : Control
     }
 
     /// <summary>Glyph edge in design pixels; 0 lets the control size decide.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal int IconSize
     {
         get { return iconSize; }
@@ -1517,6 +1527,7 @@ internal sealed class TrafficDot : Control
     private readonly string kind;
     private bool hot;
     private bool restore;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal bool Restore
     {
         get { return restore; }

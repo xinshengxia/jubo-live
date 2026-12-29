@@ -1,41 +1,29 @@
 <Project Sdk="Microsoft.NET.Sdk">
-
-  <!-- SDK build entry point. Install the .NET Framework 4.8 Developer Pack or set the reference root below. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net48</TargetFramework>
-    <AssemblyName>看直播-mpv</AssemblyName>
+    <AssemblyName>看直播</AssemblyName>
     <RootNamespace>LiveHub</RootNamespace>
     <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <AppConfig>app.config</AppConfig>
-    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <!-- 2026-11-07：B站弹幕 protover=3 的 brotli 解码子集（src\Brotli，第三方+本地封层）含 unsafe/stackalloc。
-         与 Build-Hardened.ps1 的 legacy csc /unsafe 对应。 -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DebugType>none</DebugType>
-    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
-    <TargetFrameworkRootPath Condition="'$(LIVEHUB_NET48_REFERENCE_ROOT)' != ''">$(LIVEHUB_NET48_REFERENCE_ROOT)</TargetFrameworkRootPath>
-    <FrameworkPathOverride Condition="'$(LIVEHUB_NET48_REFERENCE_ROOT)' != '' and '$(FrameworkPathOverride)' == ''">$(LIVEHUB_NET48_REFERENCE_ROOT)\.NETFramework\v4.8</FrameworkPathOverride>
-    <LangVersion>5</LangVersion>
-    <NoWarn>$(NoWarn);CS0618</NoWarn>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <NoWarn>$(NoWarn);CS0618;SYSLIB0014</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <Compile Include="live-hub-v2.cs;src\*\*.cs" />
+    <Compile Include="build-info.cs" Condition="'$(BundledBuild)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="Accessibility" />
-    <Reference Include="System.Windows.Forms" />
-    <Reference Include="System.Drawing" />
-    <Reference Include="System.Web.Extensions" />
-    <Reference Include="Microsoft.VisualBasic" />
-    <Reference Include="System.Security" />
     <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>lib\webview2\Microsoft.Web.WebView2.Core.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="Microsoft.Web.WebView2.WinForms"><HintPath>lib\webview2\Microsoft.Web.WebView2.WinForms.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="AntdUI"><HintPath>lib\antdui\AntdUI.dll</HintPath><Private>true</Private></Reference>
@@ -44,21 +32,30 @@
   <ItemGroup>
     <Content Include="emoji-sheet.png;emoji-sheet.txt;fonts\**\*;lib\zxing.dll;lib\webview2\**\*;lib\antdui\**\*;tests\fixtures\**\*;THIRD_PARTY_NOTICES.md;licenses\**\*;assets\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
     </Content>
     <Content Include="live-title.lua">
       <TargetPath>lua\live-title.lua</TargetPath>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
     </Content>
     <Content Include="live-resync.lua">
       <TargetPath>lua\live-resync.lua</TargetPath>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
     </Content>
   </ItemGroup>
 
-  <Target Name="WriteLiveHubBuildInfo" BeforeTargets="CoreCompile">
-    <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)\tools\Write-BuildInfo.ps1&quot; -Repo &quot;$(MSBuildProjectDirectory)&quot; -Out &quot;$(MSBuildProjectDirectory)\$(IntermediateOutputPath)livehub-build-info.cs&quot;" />
+  <Target Name="WriteLiveHubBuildInfo" BeforeTargets="CoreCompile" Condition="'$(BundledBuild)' != 'true'">
+    <PropertyGroup>
+      <JuboBuildInfo>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'livehub-build-info.cs'))</JuboBuildInfo>
+    </PropertyGroup>
+    <Exec Command="pwsh -NoProfile -File &quot;$(MSBuildProjectDirectory)\tools\Write-BuildInfo.ps1&quot; -Repo &quot;$(MSBuildProjectDirectory)&quot; -Out &quot;$(JuboBuildInfo)&quot;" />
     <ItemGroup>
-      <Compile Include="$(IntermediateOutputPath)livehub-build-info.cs" />
+      <Compile Include="$(JuboBuildInfo)" />
     </ItemGroup>
+  </Target>
+  <Target Name="KeepTestInput" AfterTargets="Publish" Condition="'$(JuboTestAssembly)' != ''">
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(JuboTestAssembly)" />
   </Target>
 </Project>

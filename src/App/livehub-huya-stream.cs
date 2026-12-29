@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -21,7 +20,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     private static string ResolveHuyaUrl(Target target)
@@ -117,7 +116,7 @@ internal static partial class LiveHub
             string json = HuyaStreamObject(page, config);
             if (json == null) { ParserFailure("huya", observed); failureReason = "页面流配置无法解析"; return results; }
 
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
             object dataValue;
             var data = root != null && root.TryGetValue("data", out dataValue) ? AsArray(dataValue) : null;
             if (data == null || data.Length == 0) { ParserFailure("huya", observed); failureReason = "页面没有可用的 FLV 直链"; return results; }
@@ -246,7 +245,7 @@ internal static partial class LiveHub
             if (config < 0) return "(页面里没有 hyPlayerConfig)";
             string json = HuyaStreamObject(page, config);
             if (json == null) return "(大括号配对失败)";
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
             object dataValue;
             var data = root != null && root.TryGetValue("data", out dataValue) ? AsArray(dataValue) : null;
             if (data == null || data.Length == 0) return "(没有 data)";
@@ -364,7 +363,7 @@ internal static partial class LiveHub
                     using (Stream stream = response.GetResponseStream())
                     {
                         byte[] buffer = new byte[1024];
-                        stream.Read(buffer, 0, buffer.Length);
+                        _ = stream.Read(buffer, 0, buffer.Length); // A probe does not require a full buffer.
                     }
                     // 2xx 都算「有响应」：原来只认 200，CDN 对无 Range 探测回 204/206 时会被误杀。
                     if (status >= 200 && status < 300) return true;

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -28,7 +27,7 @@ internal static partial class LiveHub
             report["success"] = rows.Count > 0; exit = rows.Count > 0 ? 0 : 1;
         }
         catch (Exception ex) { report["error_type"] = ex.GetType().Name; }
-        try { string note; AtomicWritePrivateText(reportPath, new JavaScriptSerializer().Serialize(report), out note); }
+        try { string note; AtomicWritePrivateText(reportPath, new JuboJson().Serialize(report), out note); }
         catch (Exception) { return 2; }
         return exit;
     }

@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
-using System.Web.Script.Serialization;
 using System.Linq;
 
 internal static partial class HardeningTests
@@ -37,7 +36,7 @@ internal static partial class HardeningTests
             Check(File.Exists(path + ".rooms.json"), "中断后可只补交偏好");
             Check(FavoritesTransferFailure(delegate {Call("CommitTransfer", again, TransferScopeValue(7));}) is InvalidOperationException,
                 "其他窗口修改偏好后旧预览不得提交");
-            var read = new JavaScriptSerializer();
+            var read = new JuboJson();
             string prefs = File.ReadAllText(path + ".rooms.json");
             var state = read.Deserialize<Dictionary<string, object>>(prefs);
             var rows = (Dictionary<string,object>)state["rooms"];

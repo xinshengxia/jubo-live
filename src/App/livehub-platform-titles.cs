@@ -12,7 +12,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
@@ -21,7 +20,7 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// 从主 partial 原样搬运；仍在同一 net48 编译单元。
+// 同一 Windows 桌面应用的 partial 类分片。
 internal static partial class LiveHub
 {
     private sealed class PlaybackTitleInfo
@@ -64,7 +63,7 @@ internal static partial class LiveHub
 
     private static PlaybackTitleInfo ParseDouyuPlaybackTitle(string json, string fallback)
     {
-        var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+        var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
         object roomValue;
         var roomData = root != null && root.TryGetValue("room", out roomValue) ? roomValue as Dictionary<string, object> : null;
         if (roomData == null) return CreatePlaybackTitleInfo(fallback, null);
@@ -84,7 +83,7 @@ internal static partial class LiveHub
             request.Proxy = null;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
             string json = MetadataRequestBudget.ReadResponse(request, CurrentPlaybackCancellation, MetadataRequestBudget.JsonBytes);
-            var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+            var root = new JuboJson().Deserialize<Dictionary<string, object>>(json);
             object dataValue;
             var data = root != null && root.TryGetValue("data", out dataValue) ? dataValue as Dictionary<string, object> : null;
             return Field(data, "title");

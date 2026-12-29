@@ -14,8 +14,7 @@
 //   · 结束打印 passed / failed / skipped / checks / 耗时，并可选写 JSON 报告；
 //   · 退出码 0 = 无失败（skip 不影响）。
 //
-// 依赖：只用 .NET Framework 自带类型（正式发行用的 legacy csc 是 C# 5 编译器，
-// 所以这里不许用字符串插值 / ?. / nameof / 表达式体成员）。
+// 测试宿主与主程序共同使用当前稳定版 .NET SDK 和 Windows Desktop。
 // --------------------------------------------------------------------------------------------
 using System;
 using System.Collections.Generic;

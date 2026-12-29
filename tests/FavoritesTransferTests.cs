@@ -10,7 +10,6 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
 
 internal static partial class HardeningTests
 {
@@ -119,7 +118,7 @@ internal static partial class HardeningTests
             "导出：其它平台保留 platform:room 前缀");
         Check(json.IndexOf("bili:777777", StringComparison.Ordinal) >= 0,
             "导出：原本写成 bili: 的房间规整为同一前缀");
-        List<Dictionary<string, string>> parsed = new JavaScriptSerializer().Deserialize<List<Dictionary<string, string>>>(json);
+        List<Dictionary<string, string>> parsed = new JuboJson().Deserialize<List<Dictionary<string, string>>>(json);
         Check(parsed != null && parsed.Count == 3 && parsed[0].Count == 2,
             "导出：重新解析得到三条记录且每条只有两个字段");
         Check(parsed != null && parsed[0]["name"] == "合成主播A" && parsed[0]["room"] == "bili:123456"
@@ -337,7 +336,7 @@ internal static partial class HardeningTests
                 visible[0] = new KeyValuePair<string, string>("已修改", "2");
                 Call("SaveFavorites", visible);
                 string saved = File.ReadAllText(path);
-                var entries = new JavaScriptSerializer().Deserialize<List<Dictionary<string, string>>>(saved);
+                var entries = new JuboJson().Deserialize<List<Dictionary<string, string>>>(saved);
                 Check(entries.Count == 2 && entries.Exists(row => row["name"] == "保留" && row["room"] == "unknown:1")
                     && entries.Exists(row => row["name"] == "已修改" && row["room"] == "2"), "编辑后旧条目完整保留");
                 if (fixture.StartsWith("[")) Check(entries[0]["extra"] == "marker", "保留旧记录的附加字段与位置");

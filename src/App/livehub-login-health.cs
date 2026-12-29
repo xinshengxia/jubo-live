@@ -6,7 +6,6 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 // Read-only login checks. No Cookie values, account identifiers or response bodies are persisted.
 internal static class LoginHealth
@@ -123,7 +122,7 @@ internal static class LoginHealth
     {
         try
         {
-            Result result = new JavaScriptSerializer().Deserialize<Result>(ReadBounded(ResultPath(platform)));
+            Result result = new JuboJson().Deserialize<Result>(ReadBounded(ResultPath(platform)));
             if (result != null && result.Stamp == stamp && result.CheckedUtc > 0 && result.CheckedUtc <= DateTime.UtcNow.Ticks
                 && Array.IndexOf(new[] { "valid", "invalid", "restricted", "network", "unknown" }, result.State) >= 0) return result;
         }
@@ -172,7 +171,7 @@ internal static class LoginHealth
             Result old = Load(platform, local.Stamp);
             result.Stamp = local.Stamp; result.CheckedUtc = DateTime.UtcNow.Ticks;
             result.VerifiedUtc = result.State == "valid" ? result.CheckedUtc : old == null ? 0 : old.VerifiedUtc;
-            try { LiveHub.AtomicWriteAllText(ResultPath(platform), new JavaScriptSerializer().Serialize(result)); }
+            try { LiveHub.AtomicWriteAllText(ResultPath(platform), new JuboJson().Serialize(result)); }
             catch (Exception ex) { Diagnostics.Report("登录检查结果保存", ex); }
         }
     }
@@ -225,7 +224,7 @@ internal static class LoginHealth
             Evidence current = ReadLocal(platform);
             if (current.State != "saved" || LoginCapture.Fingerprint(current.Records) != LoginCapture.Fingerprint(records)) return;
             result.Stamp = current.Stamp; result.CheckedUtc = result.VerifiedUtc = DateTime.UtcNow.Ticks;
-            try { LiveHub.AtomicWriteAllText(ResultPath(platform), new JavaScriptSerializer().Serialize(result)); }
+            try { LiveHub.AtomicWriteAllText(ResultPath(platform), new JuboJson().Serialize(result)); }
             catch (Exception ex) { Diagnostics.Report("登录确认结果保存", ex); }
         }
     }
@@ -264,7 +263,7 @@ internal static class LoginHealth
             json = json.Substring(0, json.Length - 1);
         }
         Dictionary<string, object> root;
-        try { root = new JavaScriptSerializer { MaxJsonLength = 256 * 1024 }.Deserialize<Dictionary<string, object>>(json); }
+        try { root = new JuboJson { MaxJsonLength = 256 * 1024 }.Deserialize<Dictionary<string, object>>(json); }
         catch (Exception) { return NewResult("unknown", "响应格式变化或网页验证，无法确认；请使用网页登录核验。" ); }
         if (root == null) return NewResult("unknown", "未取得明确登录证据。" );
         var data = LiveHub.LookupData.Obj(root, "data");

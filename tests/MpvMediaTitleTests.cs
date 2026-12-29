@@ -28,7 +28,7 @@ internal static partial class HardeningTests
         foreach (string field in new[] { "Mpv", "RuntimeDir", "LiveTitleScript" }) saved[field] = hub.GetField(field, ReviewStatic).GetValue(null);
         try
         {
-            hub.GetField("Mpv", ReviewStatic).SetValue(null, typeof(HardeningTests).Assembly.Location);
+            hub.GetField("Mpv", ReviewStatic).SetValue(null, Environment.ProcessPath);
             hub.GetField("RuntimeDir", ReviewStatic).SetValue(null, directory);
             hub.GetField("LiveTitleScript", ReviewStatic).SetValue(null, Path.Combine(SourceRoot, "live-title.lua"));
             foreach (string platform in new[] { "bili", "huya", "douyu", "douyin" })

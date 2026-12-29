@@ -16,17 +16,17 @@
     2000
   ],
   "assets": {
-    "dark.png": "7597cebf81308d5e37f86f72f8b3ca1c6ff9cdd83a0fe800f4e5c1e7de06815a",
-    "light.png": "b0a170d5942e3c52c46e18d646d95f74194e25cc94e7ab1fbf5e058877531d29",
-    "tour.png": "a09ca53570b9a1f064a12120d71d6ca255d878e537c933af1dfeeccc26e44196"
+    "dark.png": "e43a4d409acdfb01f839c9af5244b4086d2d81f70b654f6a5c06cd86b63411da",
+    "light.png": "31f7c2b0d3f70e6f4175b6a1eb47dbfe06ca09c0830ff1eb086eed5d007113ed",
+    "tour.png": "07eaa20d720c4594d9dd899fa9ff475c240ac9cd9a3bbf4c733ec67244414d4d"
   },
   "reviewedInputs": {
     "tests/fixtures/player-parity.txt": "b4a86298f5be9e12f057bcc130ae0911247514787b1f546e2823c3a9b0bef682",
     "tests/fixtures/transfer-v1.json": "8f9f65a3c7f5e0985e3251b087a94001fa500bce230126e58d99890f9b25fe23",
     "src/App/livehub-brand.cs": "296d7c22bd2283b3cb0db8b25b41561184db3726ff18b77fb13337e33c5cdcf6",
     "src/App/livehub-home.cs": "2cabbdc2cca1f23bba8b15316199a61818df2892115325397ac0b5d5a838284a",
-    "src/App/livehub-workbench-ui.cs": "8dc9f346063f4636cf607eaf0348925db4cc33e2c38f11639bffa00fa2aa67a9",
-    "src/App/livehub-workbench-controls.cs": "f122b31070f9cbce1d45263810fb5de886a894d670b8bbd497d68a9b55e1492a",
+    "src/App/livehub-workbench-ui.cs": "03a7f33ab885ecc05e925e392bfd1102c4db14d00f82ef53d495c45c7b78955f",
+    "src/App/livehub-workbench-controls.cs": "5cae0d268f89ba63288fa2843c401c9352cd17dabd0320ea4798c3ee61156796",
     "src/App/livehub-room-editor.cs": "d84ee1551479ff4196e436dec678d9152c330518a439dc4a6bc07a22345406fa"
   }
 }

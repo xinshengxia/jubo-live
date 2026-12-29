@@ -22,7 +22,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using System.Web.Script.Serialization;
 
 internal static partial class LiveHub
 {
@@ -242,7 +241,7 @@ internal static partial class LiveHub
 
     private static Dictionary<string, object> BiliQrData(string json)
     {
-        var root = new JavaScriptSerializer { MaxJsonLength = 256 * 1024 }.Deserialize<Dictionary<string, object>>(json);
+        var root = new JuboJson { MaxJsonLength = 256 * 1024 }.Deserialize<Dictionary<string, object>>(json);
         object code, data;
         return root != null && root.TryGetValue("code", out code) && Convert.ToString(code) == "0"
             && root.TryGetValue("data", out data) ? data as Dictionary<string, object> : null;
@@ -574,11 +573,11 @@ internal static partial class LiveHub
                     FileSystemRights.FullControl, AccessControlType.Allow));
             }
             catch (Exception) { }
-            File.SetAccessControl(path, security);
+            new FileInfo(path).SetAccessControl(security);
 
             // ⚠️ 写完必须**回读验证**。有些位置会「接受调用但不生效」（第三方文件系统驱动、
             //    某些共享盘），那是最坏的一种失败：界面说收紧了，实际谁都能读。
-            FileSecurity check = File.GetAccessControl(path);
+            FileSecurity check = new FileInfo(path).GetAccessControl();
             if (!check.AreAccessRulesProtected)
             {
                 note = "设置权限后 ACL 仍未断开继承（该位置可能不接受权限设置）";

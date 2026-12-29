@@ -8,9 +8,13 @@ $sourceView = Join-Path $Workspace 'source'
 $output = Join-Path $Workspace 'output'
 New-Item -ItemType Directory -Path $sourceView,$output -Force | Out-Null
 . (Join-Path $root 'tools/Invoke-BoundedProcess.ps1')
-$compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-if (-not (Test-Path -LiteralPath $compiler)) { $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe' }
-$source = @((Join-Path $PSScriptRoot 'live-hub-v2.cs'),(Join-Path $PSScriptRoot 'build-info.cs'))
+. (Join-Path $root 'tools/StableSdk.ps1')
+foreach($file in 'live-hub.csproj','Directory.Build.props','global.json'){
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $sourceView
+}
+foreach($file in 'app.manifest','app.ico','app.config','build-info.cs'){
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $sourceView
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'live-hub-v2.cs') -Destination $sourceView
 foreach ($name in @('live-title.lua','live-resync.lua')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $sourceView
@@ -22,7 +26,7 @@ foreach ($directory in Get-ChildItem -LiteralPath $PSScriptRoot -Directory) {
     if (-not $code.Count) { continue }
     $to = Join-Path $sourceView ('src/' + $directory.Name)
     New-Item -ItemType Directory -Path $to -Force | Out-Null
-    foreach ($file in $code) { $source += $file.FullName; Copy-Item -LiteralPath $file.FullName -Destination $to }
+    foreach ($file in $code) { Copy-Item -LiteralPath $file.FullName -Destination $to }
 }
 # assets 随重建输出一起带走：包内 OpenAL 配置是 mpv 起播的必需资源。
 foreach ($asset in @('fonts','lib','licenses','assets','tests','emoji-sheet.png','emoji-sheet.txt','THIRD_PARTY_NOTICES.md','live-title.lua')) {
@@ -34,17 +38,14 @@ $exe = Join-Path $output '看直播.exe'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($exe + '.config')
 $antdDll = Join-Path $root 'lib/antdui/AntdUI.dll'
 if (-not (Test-Path -LiteralPath $antdDll -PathType Leaf)) { throw "缺少 AntdUI.dll：$antdDll（安装包应带 lib/antdui 副本）" }
-# 2026-11-07：src/Brotli 的 B站 protover=3 brotli 解码子集含 unsafe/stackalloc，legacy csc 必须带 /unsafe。
-$arguments = @('/nologo','/target:winexe','/optimize+','/unsafe',('/out:' + $exe),('/win32manifest:' + (Join-Path $PSScriptRoot 'app.manifest')),('/win32icon:' + (Join-Path $PSScriptRoot 'app.ico')),
-    '/r:System.Windows.Forms.dll','/r:System.Security.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:Microsoft.VisualBasic.dll',
-    ('/r:' + (Join-Path $root 'lib/webview2/Microsoft.Web.WebView2.Core.dll')),('/r:' + (Join-Path $root 'lib/webview2/Microsoft.Web.WebView2.WinForms.dll')),('/r:' + $antdDll)) + $source
 Copy-Item -LiteralPath $antdDll -Destination (Join-Path $output 'AntdUI.dll') -Force
-Invoke-BoundedProcess -FilePath $compiler -Arguments $arguments -Log (Join-Path $Workspace 'compile.log') -TimeoutSeconds 120
+Copy-Item -LiteralPath (Join-Path $root 'lib') -Destination $sourceView -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'tests/HardeningTests.csproj') -Destination (Join-Path $sourceView 'tests') -ErrorAction Stop
+Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File -Filter '*.cs' | Copy-Item -Destination (Join-Path $sourceView 'tests')
+Invoke-JuboBuild -Project "$sourceView/live-hub.csproj" -Destination $output -Publish -Properties @('-p:BundledBuild=true',"-p:JuboTestAssembly=$output/看直播.dll")
+Invoke-JuboBuild -Project "$sourceView/tests/HardeningTests.csproj" -Destination "$output/tests"
 $testExe = Join-Path $output 'tests/HardeningTests.exe'
-$testSources = @(Get-ChildItem -LiteralPath (Join-Path $root 'tests') -Filter '*.cs' -File | ForEach-Object FullName)
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.config') -Destination ($testExe + '.config')
-Invoke-BoundedProcess -FilePath $compiler -Arguments (@('/nologo','/target:exe','/optimize+',('/win32manifest:' + (Join-Path $PSScriptRoot 'app.manifest')),('/out:' + $testExe)) + $testSources) -Log (Join-Path $Workspace 'test-compile.log') -TimeoutSeconds 120
-Invoke-BoundedProcess -FilePath $testExe -Arguments @('--exe',$exe,'--src',$sourceView,'--report',(Join-Path $Workspace 'tests.json')) -Log (Join-Path $Workspace 'tests.log') -TimeoutSeconds 300
+Invoke-BoundedProcess -FilePath $testExe -Arguments @('--exe',$exe,'--src',$sourceView,'--report',(Join-Path $Workspace 'tests.json')) -Log (Join-Path $Workspace 'tests.log') -TimeoutSeconds 480
 Invoke-BoundedProcess -FilePath $exe -Arguments @('--self-test') -Log (Join-Path $Workspace 'selftest.log') -TimeoutSeconds 30
 $target = Join-Path $root '看直播.exe'
 $probe = [IO.File]::Open($target,'Open','ReadWrite','None'); $probe.Dispose()

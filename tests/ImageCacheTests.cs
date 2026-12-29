@@ -123,7 +123,7 @@ internal static partial class HardeningTests
 
     private static void TestImageCacheHardening(string launcher)
     {
-        Assembly assembly = Assembly.LoadFrom(launcher);
+        Assembly assembly = LoadLauncher(launcher);
         BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         Type cacheType = assembly.GetType("DanmakuImageCache", true);
         Type sharedType = assembly.GetType("SharedBitmap", true);
