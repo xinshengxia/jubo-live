@@ -31,6 +31,48 @@ internal static class PlatformCredentialStorage
         }
     }
 
+    // A missing file is a new login, not permission to persist plain text. Keep the
+    // read path independent: media resolution needs to know what is on disk now.
+    private static string LegacyChoice(string marker)
+    { return Path.Combine(Path.GetDirectoryName(marker), ".jubo-live-credential-compatibility"); }
+
+    private static bool ShouldProtectWrite(string path)
+    {
+        if (ProtectedMode(path)) return true;
+        if (File.Exists(path)) return false;
+        string paired = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+            ? path.Substring(0, path.Length - 5) : path + ".json";
+        if (File.Exists(paired)) return ProtectedMode(paired);
+        return !File.Exists(LegacyChoice(Marker(path)));
+    }
+
+    internal static string DescribeMode()
+    {
+        try
+        {
+            var files = BasePaths().Where(p => !string.IsNullOrEmpty(p)).Select(Path.GetFullPath)
+                .SelectMany(p => new[] { p, p + ".json" }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            int legacy = 0, encrypted = 0;
+            foreach (string path in files)
+            {
+                if (!File.Exists(path)) continue;
+                LocalData.RequireOrdinaryPath(path);
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    byte[] header = new byte[Header.Length];
+                    if (stream.Read(header, 0, header.Length) == header.Length && Wrapped(header)) encrypted++;
+                    else legacy++;
+                }
+            }
+            if (legacy > 0 && encrypted > 0) return "混合格式 · 可统一加密现有平台登录文件。";
+            if (legacy > 0) return "兼容格式 · 已有登录文件未加密，建议启用当前用户加密。";
+            if (encrypted > 0) return "已加密 · 仅当前 Windows 用户可用，换机需重新登录。";
+            return files.Any(p => File.Exists(LegacyChoice(Marker(p))))
+                ? "已选择旧版兼容格式 · 可重新启用加密。" : "新登录默认由当前 Windows 用户加密，换机需重新登录。";
+        }
+        catch (Exception ex) { return "存储状态待核对 · " + ex.GetType().Name; }
+    }
+
     private static byte[] ReadFile(string path)
     {
         if (new FileInfo(path).Length > 20 * 1024 * 1024) throw new InvalidDataException("凭据文件超过大小限制。");
@@ -107,7 +149,7 @@ internal static class PlatformCredentialStorage
         string resultNote = "";
         var result = Locked(delegate
         {
-            if (!ProtectedMode(path)) return LiveHub.AtomicWritePrivateText(path, text, out resultNote);
+            if (!ShouldProtectWrite(path)) return LiveHub.AtomicWritePrivateText(path, text, out resultNote);
             byte[] plain = new UTF8Encoding(false).GetBytes(text);
             try { Replace(path, Protect(plain)); }
             finally { Array.Clear(plain, 0, plain.Length); }
@@ -205,11 +247,19 @@ internal static class PlatformCredentialStorage
                 }
                 foreach (string marker in markers)
                 {
-                    LocalData.RequireOrdinaryPath(marker);
-                    if (File.Exists(marker) == encrypt) continue;
-                    originals[marker] = encrypt ? null : File.ReadAllBytes(marker);
-                    if (encrypt) Replace(marker, Encoding.ASCII.GetBytes("DPAPI CurrentUser v1\n")); else File.Delete(marker);
-                    changed.Add(marker);
+                    // Remember an explicit legacy choice for logins created after a logout.
+                    // Update both markers inside the existing rollback boundary.
+                    string legacyChoice = LegacyChoice(marker);
+                    foreach (string file in new[] { marker, legacyChoice })
+                    {
+                        LocalData.RequireOrdinaryPath(file);
+                        bool wanted = (file == marker) == encrypt;
+                        if (File.Exists(file) == wanted) continue;
+                        originals[file] = wanted ? null : ReadFile(file);
+                        if (wanted) Replace(file, Encoding.ASCII.GetBytes(encrypt ? "DPAPI CurrentUser v1\n" : "Legacy v1\n"));
+                        else File.Delete(file);
+                        changed.Add(file);
+                    }
                 }
                 return "files=" + present + " changed=" + prepared.Count + " mode=" + mode;
             }
@@ -227,10 +277,15 @@ internal static class PlatformCredentialStorage
         });
     }
 
-    internal static string Configure(string mode)
+    private static List<string> BasePaths()
     {
         var paths = new List<string> { LiveHub.Cookie };
         foreach (var platform in PlatformLogin.All) paths.Add(PlatformLogin.CookiesPath(platform));
-        return SetMode(mode, paths);
+        return paths;
+    }
+
+    internal static string Configure(string mode)
+    {
+        return SetMode(mode, BasePaths());
     }
 }

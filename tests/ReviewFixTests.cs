@@ -328,7 +328,7 @@ internal static partial class HardeningTests
                     "ttwid=unsaved", null, CancellationToken.None), "验证通过但保存失败不能返回成功");
             }
             Check((string)ReviewCall(guard, "LoadCookies") != "ttwid=unsaved", "失败 cookie 不进入共享缓存");
-            Check(File.ReadAllText(path).Trim() == "ttwid=fresh", "锁定文件保存失败保留磁盘旧值");
+            Check(ReadSyntheticLogin(path).Trim() == "ttwid=fresh", "锁定文件保存失败保留磁盘旧值");
         }
         finally { runtime.SetValue(null, old); Directory.Delete(dir, true); }
     }

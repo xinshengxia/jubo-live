@@ -164,6 +164,12 @@ internal static partial class HardeningTests
             // AutoScrollPosition only takes effect after CreateControl. Keep the owner hidden.
             var create = typeof(Control).GetMethod("CreateControl", ReviewInstance, null, new[] { typeof(bool) }, null);
             create.Invoke(sidebar, new object[] { true });
+            Check(last.Bottom <= sidebar.ClientSize.Height && sidebar.AutoScrollPosition.Y == 0, "标准小窗内所有导航项均可见");
+            // Below the usual minimum (e.g. constrained work area), verify that
+            // an actual scroll offset is still preserved across page changes.
+            form.MinimumSize = Size.Empty;
+            form.ClientSize = new Size(780, 448);
+            WorkbenchForceLayout(form);
             sidebar.AutoScrollPosition = new Point(0, 80);
             int nav = last.Bottom, sidebarY = sidebar.AutoScrollPosition.Y;
             Check(sidebarY < 0, "窄窗侧栏实际发生滚动");

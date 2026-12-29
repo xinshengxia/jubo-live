@@ -7,6 +7,12 @@ using System.Threading.Tasks;
 
 internal static partial class HardeningTests
 {
+    private static string ReadSyntheticLogin(string path)
+    {
+        Check(File.ReadAllText(path).StartsWith("JUBO-LOGIN-DPAPI-1\n"), "合成登录文件默认以当前用户加密");
+        return (string)DanmakuType("PlatformCredentialStorage").GetMethod("ReadText", Flags).Invoke(null, new object[] { path });
+    }
+
     private static void TestBiliQrBackgroundRequest()
     {
         const string url = "https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=synthetic";
@@ -71,7 +77,8 @@ internal static partial class HardeningTests
         Check(saved == path && (bool)Call("ShouldCloseBiliQr", saved, applied), "官方回调可补齐容器空值并触发关窗");
         Check(!(bool)Call("ShouldCloseBiliQr", saved, Enum.Parse(applied.GetType(), "NotSupported")), "保留权限保护降级提示");
         string original = File.ReadAllText(path), side = File.ReadAllText(path + ".json");
-        Check(original.Contains("\tSESSDATA\tsynthetic,active") && !original.Contains("bad") && !side.Contains("bad"),
+        string decoded = ReadSyntheticLogin(path), decodedSide = ReadSyntheticLogin(path + ".json");
+        Check(decoded.Contains("\tSESSDATA\tsynthetic,active") && !decoded.Contains("bad") && !decodedSide.Contains("bad"),
             "保留合法转义值，换行和制表字段不进入主文件或旁文件");
         foreach (string invalid in new[] { null, callback + "SESSDATA=", callback + "SESSDATA=%20%20",
             callback + "SESSDATA=bad%0D%0Aline", callback + "SESSDATA=bad%09field",
@@ -106,11 +113,11 @@ internal static partial class HardeningTests
             using (FileStream locked = File.Open(path + ".json", FileMode.Open, FileAccess.Read, FileShare.None))
                 saved = (string)Call("SaveCookieFile", newJar, null);
             Check(saved == null, "旁文件被占用时向登录调用方返回保存失败");
-            Check(File.ReadAllText(path).Contains("synthetic-new"), "按确认的最小修复保留裸 Cookie 先写入的原有顺序");
+            Check(ReadSyntheticLogin(path).Contains("synthetic-old"), "旁文件写入失败时保留完整的旧登录资料");
             Check(File.ReadAllText(path + ".json") == originalSidecar, "旁文件写失败不破坏已有旁文件");
             Check(Directory.GetFiles(dir, "*.credential.tmp").Length == 0, "失败后不残留凭据临时文件");
             Check((string)Call("SaveCookieFile", newJar, null) == path, "解锁后重试保存返回成功");
-            Check(File.ReadAllText(path).Contains("synthetic-new") && File.ReadAllText(path + ".json").Contains("synthetic-new"),
+            Check(ReadSyntheticLogin(path).Contains("synthetic-new") && ReadSyntheticLogin(path + ".json").Contains("synthetic-new"),
                 "成功重试后两份凭据均为本次登录数据");
         }
         finally

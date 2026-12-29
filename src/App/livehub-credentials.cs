@@ -398,7 +398,7 @@ internal static partial class LiveHub
 
             var lines = new List<string>();
             lines.Add("# Netscape HTTP Cookie File");
-            lines.Add("# 由「看直播」扫码登录生成；只保存在本机，供 yt-dlp 拉 B站 原画用");
+            lines.Add("# 由「聚播」扫码登录生成；只保存在本机，供 yt-dlp 拉 B站 原画用");
             long expires = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds + 30L * 24 * 3600;
             string[] keep = { "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid", "buvid3", "buvid4", "b_nut", "LIVE_BUVID" };
             foreach (string name in keep)
@@ -410,10 +410,7 @@ internal static partial class LiveHub
                 lines.Add(".bilibili.com\tTRUE\t/\t" + (secure ? "TRUE" : "FALSE")
                     + "\t" + expires + "\t" + name + "\t" + value);
             }
-            string aclNote;
-            CookieAcl = PlatformCredentialStorage.WriteText(Cookie,
-                string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine, out aclNote);
-            CookieAclNote = aclNote;
+            string primary = string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine;
 
             // 同步结构化旁文件，原生播放和弹幕按主文件的作用域读取。
             var records = new List<CookieRecord>();
@@ -433,7 +430,18 @@ internal static partial class LiveHub
                 record.ExpiresUtc = expires;
                 records.Add(record);
             }
-            if (CredentialCookies.Save(Cookie, records) == null) return null;
+            string path = Cookie;
+            PlatformCredentialStorage.UpdateLoginPair(path, delegate
+            {
+                string note;
+                var access = PlatformCredentialStorage.WriteText(path, primary, out note);
+                if (CredentialCookies.Save(path, records) == null ||
+                    PlatformCredentialStorage.ReadText(path) != primary ||
+                    LoginCapture.Fingerprint(records) != LoginCapture.Fingerprint(CredentialCookies.Load(path)))
+                    throw new IOException("登录资料未能完整保存。");
+                CookieAcl = access;
+                CookieAclNote = note;
+            });
             PlatformHealth.Record("bili", "login", "saved-unverified");
             return Cookie;
         }

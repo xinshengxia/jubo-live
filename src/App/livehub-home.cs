@@ -378,7 +378,7 @@ internal static partial class LiveHub
             try
             {
                 if (reminderIcon == null)
-                    reminderIcon = new NotifyIcon { Icon = form.Icon ?? SystemIcons.Information, Text = "看直播" };
+                    reminderIcon = new NotifyIcon { Icon = form.Icon ?? SystemIcons.Information, Text = JuboBrand.Title };
                 string name = FavoriteName(target, favorites);
                 reminderIcon.Visible = true;
                 reminderIcon.ShowBalloonTip(8000, "关注的主播开播了",

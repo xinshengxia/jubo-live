@@ -152,8 +152,8 @@ internal static partial class LiveHub
             try
             {
                 string where = LogsDirectory();
-                MessageBox.Show("看直播遇到一个内部错误，已经记到：\n" + where + "\n\n"
-                    + (e.Exception == null ? "" : e.Exception.Message), "看直播",
+                MessageBox.Show(JuboBrand.Short + "遇到一个内部错误，已经记到：\n" + where + "\n\n"
+                    + (e.Exception == null ? "" : e.Exception.Message), JuboBrand.Title,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch (Exception) { }
@@ -254,6 +254,12 @@ internal static partial class LiveHub
 
     private static void RunApplication(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--version")
+        {
+            byte[] version = Encoding.UTF8.GetBytes(JuboBrand.Title + " " + typeof(LiveHub).Assembly.GetName().Version.ToString(3) + Environment.NewLine);
+            Console.OpenStandardOutput().Write(version, 0, version.Length);
+            return;
+        }
         if (args.Length == 4 && (args[0] == "--bili-native-url" || args[0] == "--bili-native-candidates" || args[0] == "--bili-backup-candidate"))
         {
             try

@@ -206,13 +206,7 @@ internal static partial class LiveHub
             var next = RoomPreferences.Merge(original, edited, current);
             if (next.IsEmpty) result.Remove(key);
             else result[key] = next;
-            if (result.Count > FavoritesTransferMaxEntries) throw new InvalidDataException("房间设置数量已达上限。");
-            var codec = new JavaScriptSerializer { MaxJsonLength = RoomPreferencesLimit, RecursionLimit = 8 };
-            string json = codec.Serialize(new Dictionary<string, object> {
-                { "version", 1 }, { "rooms", result.ToDictionary(pair => pair.Key, pair => pair.Value.Encode()) }
-            });
-            if (System.Text.Encoding.UTF8.GetByteCount(json) > RoomPreferencesLimit)
-                throw new InvalidDataException("房间设置文件过大，无法保存。");
+            string json = SerializeProfiles(result);
             AtomicWriteAllText(path, json);
         });
         return result;

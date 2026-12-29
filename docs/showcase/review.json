@@ -1,0 +1,32 @@
+{
+  "title": "聚播（Jubo Live） · C# 版",
+  "capturedVersion": "2.1.0",
+  "width": 1860,
+  "height": 1140,
+  "scenes": [
+    "favorites",
+    "live-only",
+    "room-preferences",
+    "recent"
+  ],
+  "timingMs": [
+    2000,
+    2000,
+    3000,
+    2000
+  ],
+  "assets": {
+    "dark.png": "7597cebf81308d5e37f86f72f8b3ca1c6ff9cdd83a0fe800f4e5c1e7de06815a",
+    "light.png": "b0a170d5942e3c52c46e18d646d95f74194e25cc94e7ab1fbf5e058877531d29",
+    "tour.png": "a09ca53570b9a1f064a12120d71d6ca255d878e537c933af1dfeeccc26e44196"
+  },
+  "reviewedInputs": {
+    "tests/fixtures/player-parity.txt": "b4a86298f5be9e12f057bcc130ae0911247514787b1f546e2823c3a9b0bef682",
+    "tests/fixtures/transfer-v1.json": "8f9f65a3c7f5e0985e3251b087a94001fa500bce230126e58d99890f9b25fe23",
+    "src/App/livehub-brand.cs": "296d7c22bd2283b3cb0db8b25b41561184db3726ff18b77fb13337e33c5cdcf6",
+    "src/App/livehub-home.cs": "2cabbdc2cca1f23bba8b15316199a61818df2892115325397ac0b5d5a838284a",
+    "src/App/livehub-workbench-ui.cs": "8dc9f346063f4636cf607eaf0348925db4cc33e2c38f11639bffa00fa2aa67a9",
+    "src/App/livehub-workbench-controls.cs": "f122b31070f9cbce1d45263810fb5de886a894d670b8bbd497d68a9b55e1492a",
+    "src/App/livehub-room-editor.cs": "d84ee1551479ff4196e436dec678d9152c330518a439dc4a6bc07a22345406fa"
+  }
+}

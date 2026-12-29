@@ -294,7 +294,7 @@ internal static partial class LiveHub
         catch (Exception ex)
         {
             if (strict) throw;
-            MessageBox.Show("收藏文件无法读取：\n" + ex.Message, "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("收藏文件无法读取：\n" + ex.Message, JuboBrand.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return new FavoriteSnapshot(new List<KeyValuePair<string, string>>());
         }
     }

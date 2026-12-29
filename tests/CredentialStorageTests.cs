@@ -18,7 +18,14 @@ internal static partial class HardeningTests
         byte[] original = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(synthetic + "\r\n")).ToArray();
         try
         {
+            var write = type.GetMethod("WriteText", Flags);
+            var protect = type.GetMethod("ShouldProtectWrite", Flags);
+            Check((bool)protect.Invoke(null, new object[] { path }), "空目录首次保存默认加密");
+            write.Invoke(null, new object[] { path, synthetic, null });
+            Check(File.ReadAllText(path).StartsWith("JUBO-LOGIN-DPAPI-1") && !File.ReadAllText(path).Contains(synthetic), "新登录默认不落明文");
+            Check((bool)protect.Invoke(null, new object[] { side }), "新建的旁文件与加密主文件一致");
             File.WriteAllBytes(path, original);
+            Check(!(bool)protect.Invoke(null, new object[] { side }), "兼容文件在用户主动迁移前保留原格式");
             File.WriteAllText(side, "{\"cookies\":[]}");
             change("encrypt"); byte[] first = File.ReadAllBytes(path);
             Check(!first.SequenceEqual(original) && !Encoding.ASCII.GetString(first).Contains(synthetic), "加密后不含合成明文");
@@ -46,6 +53,10 @@ internal static partial class HardeningTests
             change("restore"); change("restore");
             Check(File.ReadAllBytes(path).SequenceEqual(original) && File.ReadAllText(side) == "{\"cookies\":[]}" && File.ReadAllText(unused)==synthetic,
                 "还原保留原 BOM、换行、结构化旁文件与后来保存的账号数据");
+            string fresh = Path.Combine(dir, "new-after-restore.txt");
+            Check(!(bool)protect.Invoke(null, new object[] { fresh }), "明确还原后保留新登录的兼容模式");
+            change("encrypt");
+            Check((bool)protect.Invoke(null, new object[] { fresh }), "重新开启加密撤销兼容模式");
         }
         finally { Directory.Delete(dir, true); }
     }

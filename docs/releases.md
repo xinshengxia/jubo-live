@@ -1,4 +1,4 @@
-# 看直播 · C# 版发布记录
+# 聚播（Jubo Live） · C# 版发布记录
 
 [下载最新版本](https://github.com/xinshengxia/jubo-live/releases/latest) · [返回首页](../README.md)
 
@@ -8,6 +8,7 @@
 
 | 版本说明 | 日期 | 官方页面 |
 | --- | --- | --- |
+| [2.1.0](release-notes-2.1.0.md) | 2026-12-29 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v2.1.0) |
 | [2.0.3](release-notes-2.0.3.md) | 2026-12-27 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v2.0.3) |
 | [2.0.2](release-notes-2.0.2.md) | 2026-12-27 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v2.0.2) |
 | [2.0.1](release-notes-2.0.1.md) | 2026-12-27 | [Release](https://github.com/xinshengxia/jubo-live/releases/tag/v2.0.1) |

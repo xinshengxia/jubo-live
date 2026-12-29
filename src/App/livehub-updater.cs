@@ -77,7 +77,7 @@ internal static partial class LiveHub
             var page = new WorkbenchPanel { Name = "workbenchPage_updates", AutoScroll = true, Visible = false };
             workbenchPages.Add("updates", page);
             workbenchHost.Controls.Add(page);
-            var heading = WorkbenchLabel("updateVersion", "看直播 C#  ·  当前版本 " + CurrentVersion.ToString(3), false);
+            var heading = WorkbenchLabel("updateVersion", JuboBrand.Title + "  ·  当前版本 " + CurrentVersion.ToString(3), false);
             WorkbenchFont(heading, 17, System.Drawing.FontStyle.Bold);
             updateResult = WorkbenchLabel("updateResult", "准备检查正式版更新。", false);
             updateResult.AutoEllipsis = false;

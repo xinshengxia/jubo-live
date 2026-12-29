@@ -24,7 +24,8 @@ using System.Reflection;
 [assembly: AssemblyVersion("$numeric")]
 [assembly: AssemblyFileVersion("$numeric")]
 [assembly: AssemblyInformationalVersion("$info")]
-[assembly: AssemblyProduct("看直播 live-hub")]
-[assembly: AssemblyDescription("四平台直播启动器 + 弹幕覆盖层 (commit $commit)")]
+[assembly: AssemblyProduct(JuboBrand.Product)]
+[assembly: AssemblyTitle(JuboBrand.Title)]
+[assembly: AssemblyDescription(JuboBrand.Title + " · 四平台直播与弹幕")]
 "@ | Set-Content -LiteralPath $destination -Encoding utf8
 Write-Output "BUILD=$info"

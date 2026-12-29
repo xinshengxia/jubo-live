@@ -41,6 +41,7 @@ internal static partial class LiveHub
             case "--bili-native-url":
             case "--bili-native-candidates":
             case "--bili-backup-candidate":
+            case "--version":
             case "--check-update":
             case "--update":
             case "--update-mpv":
@@ -135,7 +136,7 @@ internal static partial class LiveHub
         catch (Exception ex)
         {
             string message = "无法恢复未完成的更新。请保留程序目录和回退副本。" + Environment.NewLine + ex.Message;
-            if (args.Length == 0) MessageBox.Show(message, "看直播", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (args.Length == 0) MessageBox.Show(message, JuboBrand.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             else Console.Error.WriteLine(message);
             Environment.ExitCode = 1;
             return false;

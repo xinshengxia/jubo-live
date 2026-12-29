@@ -16,6 +16,9 @@ internal static partial class HardeningTests
 {
     private static void RegisterFavoritesTransferCases()
     {
+        TestRunner.Add("观看会话", "反馈摘要只含通用标签", TestSafeFeedback);
+        TestRunner.Add("收藏导入导出", "跨版迁移预览、确认与兼容", TestPortableTransfer);
+        TestRunner.Add("收藏导入导出", "删除撤销与重加保护", TestFavoriteUndo);
         TestRunner.Add("收藏导入导出", "导出形状：字段名、平台前缀、pretty 与空收藏", TestFavoritesExportShape);
         TestRunner.Add("收藏导入导出", "导出校验：名称/房间/条数上限", TestFavoritesExportValidation);
         TestRunner.Add("收藏导入导出", "导入原版数组：裸数字 B站、链接、名称 trim", TestFavoritesImportLegacyArray);
@@ -434,13 +437,13 @@ internal static partial class HardeningTests
     {
         DateTime when = new DateTime(2026, 10, 31, 9, 5, 7);
         string name = (string)Call("FavoritesExportFileName", when);
-        Check(name == "live-hub-favorites-20261031-0905.json", "文件名：按本地时间生成 YYYYMMDD-HHMM");
-        Check(Regex.IsMatch(name, @"^live-hub-favorites-\d{8}-\d{4}\.json$"), "文件名：格式固定");
+        Check(name == "jubo-live-favorites-20261031-0905.json", "文件名：按本地时间生成 YYYYMMDD-HHMM");
+        Check(Regex.IsMatch(name, @"^jubo-live-favorites-\d{8}-\d{4}\.json$"), "文件名：格式固定");
         bool ascii = true;
         foreach (char c in name) if (c > 127) ascii = false;
         Check(ascii && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "文件名：纯 ASCII 且不含非法字符");
         DateTime midnight = new DateTime(2026, 1, 2, 0, 0, 0);
-        Check((string)Call("FavoritesExportFileName", midnight) == "live-hub-favorites-20260102-0000.json",
+        Check((string)Call("FavoritesExportFileName", midnight) == "jubo-live-favorites-20260102-0000.json",
             "文件名：零点补零");
     }
 }

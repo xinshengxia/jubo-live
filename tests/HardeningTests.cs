@@ -212,7 +212,7 @@ internal static partial class HardeningTests
             jar.Add(new Cookie("bili_jct", "csrf", "/", ".bilibili.com") { Secure = false });
             string saved = (string)Call("SaveCookieFile", jar,
                 "https://passport.bilibili.com/login/crossDomain?DedeUserID=1&sid=from-url&SESSDATA=attacker");
-            string text = File.ReadAllText(path, Encoding.UTF8);
+            string text = ReadSyntheticLogin(path);
             Check(saved == path && CookieField(text, "SESSDATA") == "TRUE", "Secure Cookie 保留 TRUE");
             Check(CookieField(text, "bili_jct") == "FALSE", "非 Secure Cookie 保持 FALSE");
             Check(CookieField(text, "sid") == "TRUE", "跳转 URL 带来的 Cookie 默认 TRUE");
@@ -222,7 +222,7 @@ internal static partial class HardeningTests
             var secondJar = new CookieContainer();
             secondJar.Add(new Cookie("SESSDATA", "secret2", "/", ".bilibili.com") { Secure = true });
             Call("SaveCookieFile", secondJar, "https://evil.example/callback?sid=stolen");
-            string second = File.ReadAllText(path, Encoding.UTF8);
+            string second = ReadSyntheticLogin(path);
             Check(!second.Contains("\tsid\tstolen"), "非 B站 跳转 URL 不能注入登录 Cookie");
         }
         finally

@@ -2,7 +2,7 @@
 #
 # 2026-09-25 修（评估报告实测反馈）：
 #   ① 原来用 (ProcessId == pid) 直接 FindFirst —— 拿到的是**第一个**顶层窗口，
-#      窗口枚举可能先遇到隐藏的辅助窗口，而不是标题为「看直播」的主窗口，
+#      窗口枚举可能先遇到隐藏的辅助窗口，而不是标题为「聚播」的主窗口，
 #      于是测试**稳定误报失败**。改成枚举该进程的全部顶层窗口、按标题挑主窗口。
 #   ② 原来没有 try/finally —— 断言失败或抛异常时启动器会被留在后台跑。
 #   ③ 「空 ListView 的列头必须被 UIA 枚举」这条在不同 Windows/UIA 实现下不稳，
@@ -73,7 +73,7 @@ try
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
     $candidates = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
 
-    # 挑主窗口：优先标题正好是「看直播」，否则退回到「后代控件最多的那个可见窗口」。
+    # 挑主窗口：优先标题以「聚播」开头，否则退回到「后代控件最多的那个可见窗口」。
     # 不能像以前那样取第一个 —— 同进程还有隐藏的 UAC 辅助窗口。
     $win = $null
     $bestCount = -1
@@ -81,8 +81,8 @@ try
     {
         $title = ''
         try { $title = $w.Current.Name } catch { }
-        # 标题现在是「看直播  <commit>」，用前缀匹配（带版本号是为了让用户报问题时对得上）
-        if ($title -like '看直播*') { $win = $w; break }
+        # 标题现在是「聚播（Jubo Live）· C# 版 <commit>」，用前缀匹配（带版本号是为了让用户报问题时对得上）
+        if ($title -like '聚播*' -or $title -like '看直播*') { $win = $w; break }
         if ($w.Current.IsOffscreen) { continue }
         $count = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,
             [System.Windows.Automation.Condition]::TrueCondition).Count

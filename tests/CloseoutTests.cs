@@ -223,7 +223,7 @@ internal static partial class HardeningTests
             object platform = ReviewCall(login, "Get", "douyin");
             MethodInfo save = login.GetMethod("Save", ReviewStatic, null, new Type[] { platform.GetType(), typeof(string), typeof(string) }, null);
             Check((bool)save.Invoke(null, new object[] { platform, "ttwid=ok; secret=evil", mixed }), "混合 CDP 凭据能够保存");
-            Check(File.ReadAllText(Path.Combine(dir, "douyin-cookies.txt")) == "ttwid=ok", "裸文件也不保留第三方 cookie");
+            Check(ReadSyntheticLogin(Path.Combine(dir, "douyin-cookies.txt")) == "ttwid=ok", "受保护的主文件不保留第三方 cookie");
             ReviewCall(cookies, "Save", Path.Combine(dir, "douyin-cookies.txt"), NewRecordList(NewRecord("sid", "expired", ".douyin.com", "/", true, true, 1)));
             Check((string)ReviewCall(login, "CookieHeaderForUri", new Uri("https://live.douyin.com/")) == "", "全过期元数据不能回退旧裸头");
         }

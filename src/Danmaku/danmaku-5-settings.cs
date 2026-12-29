@@ -465,7 +465,7 @@ internal sealed class DanmakuSettingsDialog
             config.Normalize();
             if (!config.Save(DanmakuHost.ConfigPath()))
                 MessageBox.Show(dialog, "设置没能保存（详见 runtime\\logs\\danmaku.log）。",
-                    "看直播", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    JuboBrand.Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         };
         ok.Click += delegate { save(); };
 

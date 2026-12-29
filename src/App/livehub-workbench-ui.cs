@@ -163,7 +163,7 @@ internal static partial class LiveHub
                 workbenchContent.Controls.Add(workbenchTitle); workbenchContent.Controls.Add(workbenchSubtitle);
                 workbenchContent.Controls.Add(workbenchHost); workbenchContent.Controls.Add(workbenchFooter);
                 workbenchBrandMark = new WorkbenchBrandMark { Name = "workbenchBrandMark" };
-                workbenchBrand = WorkbenchLabel("workbenchBrand", "看直播", false); WorkbenchFont(workbenchBrand, 19, FontStyle.Bold);
+                workbenchBrand = WorkbenchLabel("workbenchBrand", JuboBrand.Short, false); WorkbenchFont(workbenchBrand, 19, FontStyle.Bold);
                 workbenchWatchGroup = WorkbenchLabel("workbenchWatchGroup", "观看", true);
                 workbenchSettingsGroup = WorkbenchLabel("workbenchSettingsGroup", "设置与账号", true);
                 getUpdate = WorkbenchButton("workbenchCheckAppUpdate", "检查更新", OpenUpdatesFromSidebar);
@@ -176,7 +176,7 @@ internal static partial class LiveHub
                 WorkbenchFont(sidebarMpv, 12, FontStyle.Regular);
                 workbenchSidebarFooter.Controls.Add(sidebarMpv);
                 workbenchChromeIcon = new WorkbenchBrandMark { Name = "workbenchChromeIcon" };
-                workbenchChromeBrand = WorkbenchLabel("workbenchChromeBrand", "看直播", true);
+                workbenchChromeBrand = WorkbenchLabel("workbenchChromeBrand", JuboBrand.Title, true);
                 workbenchChromeHint = WorkbenchLabel("workbenchChromeHint", "本地播放器 · 四平台", true);
                 workbenchChromeHint.TextAlign = ContentAlignment.MiddleRight;
                 workbenchChromeClose = new TrafficDot("close", delegate { form.Close(); }) { Name = "workbenchChromeClose" };
@@ -246,6 +246,7 @@ internal static partial class LiveHub
                 };
                 workbenchStatusCancel = WorkbenchButton("workbenchStatusCancel", "取消启动", CancelWorkbenchLaunch);
                 workbenchFooter.Controls.Add(workbenchStatusCancel);
+                InitFavoriteUndo();
                 BuildWorkbenchFavorites(); BuildWorkbenchRecent(); BuildWorkbenchSessions();
                 BuildWorkbenchPlayers(); BuildWorkbenchLookup();
                 workbenchDanmakuPage = WorkbenchDanmakuUi.Build(form, RefreshWorkbenchSavedPreferences);
@@ -456,7 +457,8 @@ internal static partial class LiveHub
             alternativePlayback.Name = "workbenchAlternative"; alternativePlayback.Text = "换个方式";
             enhanceTip.SetToolTip(alternativePlayback, "换播放器或切换 B 站直连与中转。另开窗口，保留原会话。");
             alternativePlayback.Click += delegate { ShowAlternativePlayback(); };
-            foreach (Button action in new[] { reopen, alternativePlayback, jumpLive, resyncSession, stopSession, avSyncMark })
+            var feedback = WorkbenchButton("workbenchFeedback", "反馈摘要", ShowFeedbackSummary);
+            foreach (Button action in new[] { reopen, alternativePlayback, jumpLive, resyncSession, stopSession, avSyncMark, feedback })
             {
                 action.AutoSize = false;
                 action.Size = new Size(Px(action == reopen ? 190 : action == avSyncMark ? 140 : 110), Px(30));
@@ -1066,8 +1068,11 @@ internal static partial class LiveHub
                 workbenchChromeMax.SetBounds(workbenchChromeClose.Left - dotGap - dot, dotY, dot, dot);
                 workbenchChromeMin.SetBounds(workbenchChromeMax.Left - dotGap - dot, dotY, dot, dot);
                 workbenchChromeIcon.SetBounds(Px(14), Math.Max(0, (chromeHeight - Px(18)) / 2), Px(18), Px(18));
-                workbenchChromeBrand.SetBounds(workbenchChromeIcon.Right + Px(8), 0, Px(80), chromeHeight);
+                workbenchChromeBrand.SetBounds(workbenchChromeIcon.Right + Px(8), 0, Math.Min(Px(245), Math.Max(Px(175), workbenchChromeMin.Left - Px(295))), chromeHeight);
                 workbenchChromeHint.SetBounds(Math.Max(Px(150), workbenchChromeMin.Left - Px(252)), 0, Px(240), chromeHeight);
+                // Keep the entire navigation available in a short window. Retain native scrolling
+                // for oversized fonts and very small work areas.
+                bool shortNavigation = workbenchSidebar.Height < Px(500);
                 int sidebarWidth = workbenchSidebar.ClientSize.Width;
                 int sidebarTop = workbenchSidebar.AutoScrollPosition.Y;
                 // 侧栏也压扁一档：品牌区从 26→22，导航从 121→100 起排，底部提示贴底。
@@ -1083,13 +1088,14 @@ internal static partial class LiveHub
                 lightTheme.SetBounds(Px(6), sidebarTop + Px(58), themeWidth, Px(28));
                 darkTheme.SetBounds(Px(10) + themeWidth, sidebarTop + Px(58), themeWidth, Px(28));
                 workbenchWatchGroup.SetBounds(Px(12), sidebarTop + Px(94), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16));
-                int navY = sidebarTop + Px(116), index = 0;
+                int navY = sidebarTop + Px(shortNavigation ? 112 : 116), index = 0;
+                int compactHeight = Math.Max(Px(25), Math.Min(Px(33), (workbenchSidebar.Height - Px(152)) / 8));
                 foreach (string key in new[] { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" })
                 {
-                    if (index == 4) { workbenchSettingsGroup.SetBounds(Px(12), navY + Px(10), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16)); navY += Px(29); }
-                    int navHeight = key == "data" ? Px(52) : Px(36);
+                    if (index == 4) { workbenchSettingsGroup.SetBounds(Px(12), navY + Px(shortNavigation ? 3 : 10), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16)); navY += Px(shortNavigation ? 21 : 29); }
+                    int navHeight = shortNavigation ? compactHeight : key == "data" ? Px(52) : Px(36);
                     workbenchNavigation[key].SetBounds(Px(8), navY, Math.Max(Px(80), sidebarWidth - Px(16)), navHeight);
-                    navY += navHeight + Px(4); index++;
+                    navY += navHeight + Px(shortNavigation ? 1 : 4); index++;
                 }
                 workbenchSidebar.AutoScrollMinSize = new Size(0, navY - sidebarTop + Px(8));
                 int inner = Math.Max(Px(240), workbenchContent.ClientSize.Width - pad * 2);
@@ -1102,7 +1108,9 @@ internal static partial class LiveHub
                 workbenchTitle.SetBounds(pad, Px(8), titleWidth, Px(32));
                 int subtitleLeft = pad + titleWidth + Px(14);
                 workbenchSubtitle.SetBounds(subtitleLeft, Px(15), Math.Max(Px(60), pad + inner - subtitleLeft), Px(18));
-                int statusWidth = inner - (workbenchStatusCancelVisible || showHealthLink ? Px(126) : 0);
+                bool undoVisible = favoriteUndo != null && !workbenchStatusCancelVisible && !showHealthLink;
+                undoFavoriteButton.Visible = undoVisible;
+                int statusWidth = inner - (workbenchStatusCancelVisible || showHealthLink || undoVisible ? Px(126) : 0);
                 int statusText = TextRenderer.MeasureText(status.Text, status.Font,
                     new Size(Math.Max(Px(100), statusWidth), int.MaxValue), TextFormatFlags.WordBreak).Height;
                 int footerHeight = Math.Max(Px(32), Math.Min(Px(54), statusText + Px(8)));
@@ -1110,6 +1118,7 @@ internal static partial class LiveHub
                 status.SetBounds(Px(16), 0, statusWidth - Px(16), footerHeight);
                 workbenchStatusCancel.SetBounds(inner - Px(118), Math.Max(0, (footerHeight - Px(29)) / 2), Px(118), Px(29));
                 healthLink.Bounds = workbenchStatusCancel.Bounds;
+                undoFavoriteButton.Bounds = workbenchStatusCancel.Bounds;
                 int hostTop = Px(50);
                 workbenchHost.SetBounds(pad, hostTop, inner, Math.Max(Px(120), workbenchFooter.Top - hostTop - Px(10)));
                 foreach (Panel page in workbenchPages.Values) page.SetBounds(0, 0, workbenchHost.ClientSize.Width, workbenchHost.ClientSize.Height);

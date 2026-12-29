@@ -41,9 +41,9 @@ internal static partial class LiveHub
             HandleCreated += delegate { ModernTheme.ApplyWindowChrome(this); };
 
             Caption("roomName", caption, 20, 12, 486, false);
-            scope = Caption("roomScope", "按平台和房间号保存在本机。导出收藏不包含这些设置。", 20, 36, 486, true);
+            scope = Caption("roomScope", "普通导出只含收藏。跨版本保留偏好请选「保存迁移文件」。", 20, 36, 486, true);
             star.Text = "特别关注并置顶"; star.Checked = source.Starred;
-            notify.Text = "开播提醒（聚播运行时）"; notify.Checked = source.Notify;
+            notify.Text = "开播提醒（Windows 通知）"; notify.Checked = source.Notify;
             Place(star, "roomStarred", 20, 68, 205, 26);
             Place(notify, "roomNotify", 248, 68, 258, 26);
             Caption("roomGroupCaption", "收藏分组", 20, 105, 80, false);

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Drawing;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Threading;
@@ -244,6 +245,33 @@ if (!(Select-Player (Get-Item -LiteralPath $dest))) { exit 22 }";
             await SelectPlayerProgram(tool);
         }
 
+        private static Form BuildFirstPlayerChoice()
+        {
+            var dialog = new DpiForm {
+                Name = "firstPlayerChoice", Text = JuboBrand.Title + " · 首次使用 mpv",
+                FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
+                BackColor = ModernTheme.Surface, ForeColor = ModernTheme.Text,
+                ClientSize = new Size(DpiLayout.S(406), DpiLayout.S(244))
+            };
+            dialog.HandleCreated += delegate { ModernTheme.ApplyWindowChrome(dialog); };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
+                Padding = new Padding(DpiLayout.S(18)) };
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 31));
+            for (int i = 0; i < 3; i++) layout.RowStyles.Add(new RowStyle(SizeType.Percent, 23));
+            layout.Controls.Add(new Label { Text = "播放需要 mpv。可从 GitHub 下载约 35 MB 并校验，或选择本机已有的程序或快捷方式。", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = ModernTheme.Text }, 0, 0);
+            var download = new ModernButton { Name = "downloadAndPlay", Dock = DockStyle.Fill, Style = ModernButton.Kind.Primary, Text = "下载并校验 mpv 后继续", DialogResult = DialogResult.Yes };
+            var select = new ModernButton { Name = "selectAndPlay", Dock = DockStyle.Fill, Text = "选择已有播放器并继续", DialogResult = DialogResult.No };
+            var cancel = new ModernButton { Name = "cancelFirstPlay", Dock = DockStyle.Fill, Text = "取消", DialogResult = DialogResult.Cancel };
+            layout.Controls.Add(download, 0, 1);
+            layout.Controls.Add(select, 0, 2);
+            layout.Controls.Add(cancel, 0, 3);
+            dialog.Controls.Add(layout);
+            dialog.AcceptButton = download;
+            dialog.CancelButton = cancel;
+            return dialog;
+        }
+
         private async Task<bool> SelectPlayerProgram(string tool, bool firstPlay = false, bool download = false)
         {
             if (pickingPlaybackTool || form.IsDisposed || form.Disposing) return false;
@@ -252,10 +280,9 @@ if (!(Select-Player (Get-Item -LiteralPath $dest))) { exit 22 }";
                 SetPickingPlaybackTool(true);
                 if (firstPlay && tool == "mpv")
                 {
-                    var choice = MessageBox.Show(form,
-                        "安装并校验 shinchiro 的 mpv 后继续播放？从 GitHub 下载约 35 MB。选“否”可选择已有程序。",
-                        "首次使用 mpv", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-                    if (choice == DialogResult.Cancel) return false;
+                    DialogResult choice;
+                    using (var prompt = BuildFirstPlayerChoice()) choice = prompt.ShowDialog(form);
+                    if (choice != DialogResult.Yes && choice != DialogResult.No) return false;
                     download = choice == DialogResult.Yes;
                 }
                 return await PickAndSavePlayer(tool, download);

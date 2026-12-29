@@ -746,7 +746,7 @@ internal static partial class LiveHub
     {
         if (!LookupUrls.PublicSource(url)) return;
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch (Exception) { MessageBox.Show("无法打开浏览器，请从来源详情复制链接。", "看直播"); }
+        catch (Exception) { MessageBox.Show("无法打开浏览器，请从来源详情复制链接。", JuboBrand.Title); }
     }
     private static void ShowDeepSeekSettings(Form owner)
     {

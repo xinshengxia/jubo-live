@@ -1,0 +1,16 @@
+{
+  "format": "jubo-live-transfer",
+  "version": 1,
+  "favorites": [
+    { "name": "星河电台", "room": "bili:81001" },
+    { "name": "落日观测站", "room": "huya:81001" },
+    { "name": "峡谷解说席", "room": "douyu:81001" },
+    { "name": "城市漫步", "room": "douyin:81001" }
+  ],
+  "rooms": {
+    "bili:81001": { "group": "音乐", "starred": true, "notify": true, "player": "mpv", "buffer": "follow", "danmaku": "auto", "scMode": "compact", "enhancement": "light" },
+    "huya:81001": { "player": "potplayer", "quality": "high", "danmaku": "off" },
+    "douyu:81001": { "quality": "smooth", "buffer": "stable", "scMode": "badge", "enhancement": "economical" },
+    "douyin:81001": { "group": "随心看", "quality": "best", "buffer": "low", "danmaku": "on" }
+  }
+}

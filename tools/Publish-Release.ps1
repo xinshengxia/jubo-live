@@ -292,6 +292,7 @@ try {
     $help = Join-Path $staging '使用说明.md'
     if (!(Test-Path -LiteralPath $note -PathType Leaf)) { throw "Missing release note for $releaseVersion" }
     [IO.File]::AppendAllText($help, [Environment]::NewLine + [Environment]::NewLine + [IO.File]::ReadAllText($note), [Text.UTF8Encoding]::new($false))
+    & (Join-Path $PSScriptRoot 'Test-Showcase.ps1') -PackageRoot $staging | Out-Host
     $overlayHashes['使用说明.md'] = (Get-Sha256 $help).ToLowerInvariant()
     Copy-Item -LiteralPath $validationExe -Destination $exePath -Force
     Copy-Item -LiteralPath ($validationExe + '.config') -Destination ($exePath + '.config') -Force

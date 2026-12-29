@@ -77,10 +77,10 @@ internal static partial class LiveHub
         return json;
     }
 
-    /// <summary>保存对话框的默认文件名：live-hub-favorites-YYYYMMDD-HHMM.json（纯 ASCII）。</summary>
+    /// <summary>保存对话框的默认文件名：jubo-live-favorites-YYYYMMDD-HHMM.json（纯 ASCII）。</summary>
     internal static string FavoritesExportFileName(DateTime now)
     {
-        return "live-hub-favorites-" + now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".json";
+        return JuboBrand.FavoritesPrefix + now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture) + ".json";
     }
 
     /// <summary>
