@@ -68,6 +68,17 @@ foreach ($image in 'dark.png','light.png','tour.png'){
     if($frames -ne $want -or $control -ne $want){throw 'Unexpected number of frames.'}
 }
 if(($record.timingMs|Measure-Object -Sum).Sum -ne 9000){throw 'Update the 9-second tour description.'}
+function Assert-ReadmeExamples([string]$base) {
+    $text=[IO.File]::ReadAllText((Join-Path $base 'README.md'))
+    if($text -match '\\n(?=-\s|\.[\\]|\\n|#\s)'){throw 'README contains a literal newline escape.'}
+    $exe=if($rust){'live-hub-rust.exe'}else{'看直播.exe'}
+    $lines=$text -split '\r?\n'
+    foreach($option in '--version','--check-update','--update','--update-mpv'){
+        $example=".\$exe $option | Out-Host"
+        if($example -cnotin $lines){throw "README needs a copyable command on its own line for $option."}
+    }
+}
+Assert-ReadmeExamples $root
 $readme=[IO.File]::ReadAllText("$root/README.md")
 if(!$readme.Contains("# $expected") -or !$readme.Contains('9 秒') -or !$readme.Contains('docs/showcase/tour.png')){throw 'README product or tour mismatch.'}
 foreach ($doc in @('README.md','docs/editions.md','docs/tour.md','docs/releases.md',"docs/release-notes-$version.md")){
@@ -77,6 +88,7 @@ if($rust){Assert-LocalLinks $root 'docs/getting-started.md'}else{Assert-LocalLin
 if ($PackageRoot) {
     $pkg=(Resolve-Path -LiteralPath $PackageRoot).Path
     if ($rust){
+        Assert-ReadmeExamples $pkg
         foreach($doc in 'README.md','docs/editions.md','docs/tour.md','docs/getting-started.md','docs/validation.md'){Assert-LocalLinks $pkg $doc}
         foreach($image in 'dark.png','light.png','tour.png'){
             if((Get-FileHash -LiteralPath "$pkg/docs/showcase/$image").Hash -ne $record.assets.$image){throw 'Stale packaged screenshot.'}
