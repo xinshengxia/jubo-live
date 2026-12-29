@@ -70,7 +70,7 @@ internal static class Diagnostics
 }
 '@ | Set-Content -LiteralPath $healthSource -Encoding ascii
 $healthExe=Join-Path $healthRoot $exe
-& $csc /nologo /target:winexe '/r:System.Windows.Forms.dll' '/r:System.Web.Extensions.dll' "/out:$healthExe" $healthSource (Join-Path $Source 'src/App/livehub-update-recovery.cs')
+& $csc /nologo /target:winexe '/r:System.Windows.Forms.dll' '/r:System.Web.Extensions.dll' "/out:$healthExe" $healthSource (Join-Path $Source 'src/App/livehub-update-recovery.cs') (Join-Path $Source 'src/App/livehub-brand.cs')
 if($LASTEXITCODE){throw 'Failed to compile startup health fixture'}
 Set-Content -LiteralPath (Join-Path $healthBackup 'pending.txt') -Value $healthId -Encoding ascii -NoNewline
 $worker=Get-Process -Id $PID
