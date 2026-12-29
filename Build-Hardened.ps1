@@ -59,7 +59,9 @@ if($outDir -ne $root){
 }
 Invoke-JuboBuild -Project "$root/tests/HardeningTests.csproj" -Destination (Split-Path $testExe) -Properties @(
     "-p:BaseOutputPath=$outDir/obj/sdk-tests/", "-p:BaseIntermediateOutputPath=$outDir/obj/work-tests/")
-$runtimeBytes = & $exe --runtime-info
+# A WinExe must have an explicit pipeline to make non-interactive PowerShell
+# wait for the process and capture its output.
+$runtimeBytes = (& $exe --runtime-info | Out-String).Trim()
 if ($LASTEXITCODE -or !$runtimeBytes -or $runtimeBytes -match '[^\x20-\x7e]') { throw 'Invalid machine-readable runtime response.' }
 $runtime=$runtimeBytes | ConvertFrom-Json
 if ($LASTEXITCODE -or $runtime.product -cne '聚播（Jubo Live）' -or $runtime.target -cne ('.NETCoreApp,Version=v'+$resolved.Version.Major+'.0') -or $runtime.architecture -ne 'X64'){
