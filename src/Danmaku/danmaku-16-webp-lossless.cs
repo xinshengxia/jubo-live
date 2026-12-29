@@ -13,7 +13,7 @@
 // 行为对齐 libwebp（src/dec/vp8l_dec.c、src/dsp/lossless.c、
 // src/utils/huffman_utils.c、src/utils/color_cache_utils.h）。
 //
-// 语言级别：C# 5（%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe）。
+// 编译设置随主程序，见 Directory.Build.props。
 // 线程安全：每次调用使用独立的 Decoder 实例，无共享可变静态字段。
 //
 // 验证：使用离线语料，并与独立解码器进行逐像素交叉对照。

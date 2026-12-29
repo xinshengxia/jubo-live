@@ -122,19 +122,13 @@ internal static partial class LiveHub
 
     // 进程级安全网 + 网络默认值（2026-09-20 加固）
     //
-    // 连接上限：.NET Framework 的 ServicePointManager.DefaultConnectionLimit 默认就是 **2**
-    // 。而本程序是「一个中转进程同时持有多条长连接」
-    // 的模型——探测连接 + 正式连接 + 重连就是 2 条打底，第 3 条 HttpWebRequest 会排在长连接
-    // 后面等到 Timeout(15s) 才失败，表现成「偶发连不上/首包特别慢」。这里统一放宽到 64。
-    // TLS：原来是硬编码 Tls12，平台以后要求 TLS 1.3 时会被自己挡住；SystemDefault 交给系统策略。
+    // 探测、正式播放和重连可能并发进行，保留既有请求路径的连接数与协议设置。
+    // 各请求实际使用的处理程序可能不同，变更参数时需分别验证网页请求和长连接中转。
     // 异常：winexe 里未捕获异常以前会让进程静默消失（中转崩 = 播放器那头只是「卡住」），
     // 现在至少落一份 runtime\logs\crash-*.log，并把中转状态写成 RECONNECTING 让播放器提示。
     private static void InstallSafetyNets()
     {
-        // 为兼容 .NET Framework 4.8 的流处理，避免 SystemDefault 与部分 CDN 协商到
-        // TLS 1.3，而 4.8 的 SslStream 处理不了，症状是中转「上游异常: WebException 基础连接已经关闭:
-        // 接收时发生错误」、连刷重连、播放器 0 字节（页面的 HTTPS 调用却正常，所以极难一眼看出）。
-        // 显式钉 Tls12；将来要上 TLS 1.3 得先把运行时升到 .NET Framework 4.8.1+（Win11）。
+        // 延续既有 ServicePointManager 的 TLS 1.2 设置，避免迁移 SDK 时同时改变连接策略。
         try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch (Exception) { }
         try { ServicePointManager.DefaultConnectionLimit = 64; } catch (Exception) { }
         try { ServicePointManager.Expect100Continue = false; } catch (Exception) { }

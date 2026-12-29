@@ -2230,7 +2230,6 @@ internal static class DanmakuHost
     public static void EnableDpiAwareness()
     {
         // 实测：不声明 DPI 感知时，GetWindowRect 拿到的是被虚拟化的坐标（200% 缩放下差约 2 倍）。
-        // legacy csc 不方便嵌 manifest，直接调 API（Win10 1703+）。
         try { DpiAwareness.Enable(); }
         catch (Exception)
         {

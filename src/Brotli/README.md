@@ -14,9 +14,8 @@ WebSocket 的 `op=5, ver=3` 帧（帧体是原始 brotli 流，解出的字节�
 
 ## 文件映射（上游路径 → 本地文件）
 
-为了同时满足两条构建路径（`Build-Hardened.ps1` 只收集 `src` 下**一级**子目录里的 `*.cs`；
-`live-hub.csproj` 用 `src\Brotli\*.cs`），上游子目录被摊平到本目录；只有两个重名文件改名，
-其余文件内容与上游逐字节一致：
+[构建脚本](../../Build-Hardened.ps1) 使用稳定版 .NET SDK 编译 [live-hub.csproj](../../live-hub.csproj)。
+项目按 `src\*\*.cs` 收集源码。上游解码子目录在此处合并，两个重名文件按下表改名。
 
 | 上游路径 | 本地文件 | 说明 |
 | --- | --- | --- |
@@ -37,23 +36,11 @@ WebSocket 的 `op=5, ver=3` 帧（帧体是原始 brotli 流，解出的字节�
 
 逐文件 SHA-256（上游原文与本地文件）可由本说明下方命令复算；只有 `Helpers.cs` 因本地补丁不同。
 
-## 本地补丁（必须保留，否则编译失败或引入额外程序集）
+## 本地补丁与编译
 
-1. `Helpers.cs` 顶部加 `#define NET20`：上游在未定义 `NET20/NET35/NET40` 时用
-   `System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned/InitBlockUnaligned`，而 .NET Framework 4.8
-   不随带该程序集（离线构建也没有 NuGet 还原）。`NET20` 分支是上游自带的可移植 memcpy/memset。
-2. `BiliBrotli.cs` 是本地新写的封层（C# 5 语法），解压循环顺序沿用上游 `Brotli.DecompressBuffer`，
-   但输出改 64 KiB 分块并检查 `DanmakuMessageLimits` 展开预算；不解压压缩方向。
-3. 上游解码代码本身未做其他修改（含 `nameof`/`=>` 的文件属于未收录的压缩门面，解码子集是 C# 5 可编译的）。
-
-## 编译参数
-
-解码子集含 `unsafe`/`stackalloc`，**必须**：
-
-- `Build-Hardened.ps1`（legacy csc）：`/unsafe`；
-- `live-hub.csproj`：`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`。
-
-legacy csc 是 C# 5 编译器；本子集已用 legacy csc /unsafe 实测可编译（编译参数见上）。
+1. `Helpers.cs` 顶部的 `#define NET20` 只用于选择上游自带的可移植内存复制与填充实现。应用的 Windows 目标由 [Directory.Build.props](../../Directory.Build.props) 根据所选 SDK 主版本确定。
+2. `BiliBrotli.cs` 在本地封装上游解压循环，按 64 KiB 分块输出并检查 `DanmakuMessageLimits` 的展开预算。接收端仅使用解码功能。
+3. 解码子集使用 `unsafe` 和 `stackalloc`。项目已设置 `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`。构建和测试使用同一套 [SDK 配置](../../docs/build.md)。
 
 ## 测试向量生成方式
 

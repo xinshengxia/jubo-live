@@ -609,7 +609,7 @@ internal sealed partial class BiliDanmakuClient : IDanmakuClient, ILiveEventSour
     /// FeedBounded 的 remaining 继续收紧。压缩嵌套深度沿用调用方的 depth 检查。
     ///
     /// 解码实现是仓库内 vendored 的 BrotliSharpLib 解码子集（MIT，见 src\Brotli\README.md
-    /// 与 THIRD_PARTY_NOTICES.md）；net48 自身没有 BrotliStream。截断/损坏/超预算统一抛
+    /// 与 THIRD_PARTY_NOTICES.md）。截断、损坏或超预算时统一抛出
     /// InvalidDataException，交给 Run() 的既有断线重连语义处理。
     internal static byte[] DecompressBrotli(byte[] brotli)
     {

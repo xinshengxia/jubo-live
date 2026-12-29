@@ -208,7 +208,7 @@ internal sealed class DanmakuTextCache
         return text.Substring(0, end) + "…";
     }
 
-    // .NET Framework StringInfo handles surrogate pairs and combining marks.
+    // Start with the text element returned by StringInfo.
     // Keep flag pairs, skin tones and joined emoji together as well.
     internal static int NextElementEnd(string text, int start)
     {

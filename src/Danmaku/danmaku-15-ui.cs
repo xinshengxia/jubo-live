@@ -1505,8 +1505,8 @@ internal static class DpiLayout
 /// <summary>
 /// WebP 解码（抖音的表情图**全是 WebP**）。
 ///
-/// **为什么需要它**：.NET Framework 的 `System.Drawing.Image.FromStream` **不支持 WebP**，
-/// 拿到 WebP 字节会抛 `ArgumentException: 参数无效`。抖音的 `emoji/list` 返回的
+/// 在缺少 WebP 支持的环境中，`System.Drawing.Image.FromStream` 读取 WebP 数据时
+/// 可能抛出 `ArgumentException`。抖音的 `emoji/list` 返回的
 /// `url_list[0]` 实测 `Content-Type: image/webp`、前 4 字节 `RIFF`，
 /// 于是那一整条下载路径**每次都在这里静默失败**（原来那处 catch 是空的），
 /// 表现出来就是「抖音的弹幕表情一直是文字」而 B站 正常（B站 的图是真 PNG）。
