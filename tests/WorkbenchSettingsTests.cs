@@ -41,6 +41,12 @@ internal static partial class HardeningTests
                 using (Control page = (Control)ui.GetMethod("Build", ReviewStatic).Invoke(null, new object[] { owner, null }))
                 {
                     owner.Controls.Add(page);
+                    using (var appearance = (Control)ui.GetMethod("BuildAppearance", ReviewStatic).Invoke(null, new object[] { owner, null, (Action)delegate { } }))
+                    {
+                        foreach (string field in new[] { "UiFontKey", "UiFontPercent" })
+                            Check(appearance.Controls.Find("workbenchSetting_" + field, true).Length == 1
+                                && page.Controls.Find("workbenchSetting_" + field, true).Length == 0, "主界面字体设置独立于弹幕：" + field);
+                    }
                     string[] names = { "FontScalePercent", "SpeedPercent", "OpacityPercent", "DisplayAreaPercent", "DanmakuDelayMs", "MaxOnScreen", "DuplicateMode", "DuplicateWindowMs", "FontName", "ScMode", "ScMaxStack", "ScCorner", "MpvQuality" };
                     foreach (string name in names) Check(page.Controls.Find("workbenchSetting_" + name, true).Length == 1, "弹幕设置保留下拉选项：" + name);
                     Check(((ComboBox)page.Controls.Find("workbenchSetting_ScMode", true)[0]).Items.Count == 4, "SC 四种模式全部保留");

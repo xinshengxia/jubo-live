@@ -233,7 +233,7 @@ internal sealed class DanmakuSettingsDialog
         // 「鸿蒙」只在字体真的随包带上时才出现 —— 没带却给选项的话，
         // GDI+ 会**静默**换成默认字体，用户会以为「选了没反应」。
         string[] fontValues2 = UiFonts.Available
-            ? new string[] { "鸿蒙", "微软雅黑", "黑体", "宋体" }
+            ? new string[] { "鸿蒙", "鸿蒙中黑", "微软雅黑", "黑体", "宋体" }
             : new string[] { "微软雅黑", "黑体", "宋体" };
         for (int i = 0; i < fontValues2.Length; i++) fontName.Items.Add(fontValues2[i]);
         fontName.SelectedIndex = Math.Max(0, Array.IndexOf(fontValues2, config.FontName));

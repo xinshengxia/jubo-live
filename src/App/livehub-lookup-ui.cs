@@ -30,6 +30,7 @@ internal static partial class LiveHub
         internal readonly Button Search = new ModernButton(), Cancel = new ModernButton(), Deep = new ModernButton(), ContinueAi = new ModernButton();
         internal readonly Button Add = new ModernButton(), SourcesButton = new ModernButton(), Web = new ModernButton(), Config = new ModernButton();
         internal readonly Button Resolve = new ModernButton(), OpenRoom = new ModernButton(), Refresh = new ModernButton(), OpenProfile = new ModernButton(), Clues = new ModernButton();
+        internal Func<string, List<LookupCandidate>> LocalDouyin;
         internal readonly Button DouyinBrowser = new ModernButton();
         internal readonly Button More = new ModernButton();
         internal Func<IWin32Window, string, LookupResult> BrowserSearch = DouyinLookupBrowser.Show;
@@ -437,7 +438,7 @@ internal static partial class LiveHub
                 return;
             }
             var current = new List<LookupCandidate>();
-            foreach (LookupCandidate candidate in allCandidates) current.Add(LookupData.Copy(candidate));
+            foreach (LookupCandidate candidate in allCandidates) if (candidate.provider != "local") current.Add(LookupData.Copy(candidate));
             if (current.Count == 0) { Status.Text = "请先查询得到候选，再优化现有结果。"; return; }
             BeginSearchCore(false, true, current);
         }
@@ -445,7 +446,7 @@ internal static partial class LiveHub
         private void BeginSearchCore(bool deep, bool forceAi, List<LookupCandidate> current, bool refresh)
         {
             if (forceAi) CancelWork("正在使用 DeepSeek，可随时取消；已有候选保留…");
-            else CancelWork(refresh ? "正在重新检索，已有候选保留…" : "正在查询平台与公开索引…");
+            else CancelWork(refresh ? "正在重新检索，已有候选保留…" : "正在查询平台…");
             int generation = queries.Next(); string platform = CurrentPlatform(), text = Input.Text;
             string context = platform + "\n" + text.Trim();
             if (shownQueryContext != context)
@@ -486,10 +487,20 @@ internal static partial class LiveHub
                                 (resultPlatform != "all" && !allCandidates.Exists(c => c.platform == resultPlatform)))
                                 resultPlatform = "all";
                         }
+                        string localHint = "";
+                        if (!forceAi && current == null && (platform == "all" || platform == "douyin")
+                            && LocalDouyin != null && !allCandidates.Exists(row => row.platform == "douyin"))
+                        {
+                            var local = LocalDouyin(LookupDiscovery.SearchTerms(text));
+                            allCandidates.AddRange(local);
+                            localHint = local.Count == 0 ? " 抖音可直接粘贴主页、直播间或分享链接。"
+                                : " 抖音另有 " + local.Count + " 条本机收藏或历史匹配，待核验。";
+                        }
                         ShowResults(retained); Sources.Items.Clear();
                         foreach (LookupSource source in result.sources) Sources.Items.Add(new SourceItem(source));
                         ((LookupCandidateList)Candidates).Avatars.Preload(result.candidates, Candidates, cancellation.Token);
                         Status.Text = result.note ?? (result.cached ? "已读取近期缓存。" : "已找到 " + result.candidates.Count + " 个候选；请主动选择并核验。");
+                        Status.Text += localHint;
                         if (retained) Status.Text += " 左侧保留的是上次候选，本次没有新增结果。";
                         if (aiRecommendation != null) Status.Text += " AI 优先候选固定置顶，不受结果平台筛选限制。";
                         Deep.Enabled = allCandidates.Count > 0;
@@ -662,7 +673,7 @@ internal static partial class LiveHub
                 + "\r\n匹配依据：" + string.Join("；", candidate.match_reasons ?? new string[0])
                 + "\r\n" + (candidate.verification_note ?? "匹配依据来自检索材料，正在独立核验。")
                 + "\r\n核验时间：" + (candidate.verified_at ?? "尚未核验")
-                + "\r\n候选来源：" + (candidate.provider == "public_index" ? "公开索引" : candidate.provider == "deepseek_official" ? "DeepSeek 原生联网研究" : "平台查询")
+                + "\r\n候选来源：" + (candidate.provider == "local" ? "本机收藏或最近播放" : candidate.provider == "public_index" ? "公开索引" : candidate.provider == "deepseek_official" ? "DeepSeek 原生联网研究" : "平台查询")
                 + ((candidate.source ?? "").Contains("+ai_context_review") ? "（已手动补充 AI 线索）" : "")
                 + "\r\n账号 ID：" + (candidate.account_id ?? "尚未取得")
                 + (candidate.platform == "douyin" ? "\r\n主页标识 sec_uid：" + (candidate.sec_uid ?? "尚未取得") : "");

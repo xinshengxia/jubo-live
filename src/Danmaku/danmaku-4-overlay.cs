@@ -2096,7 +2096,7 @@ internal sealed class DanmakuOverlayForm : Form
         }));
 
         ToolStripMenuItem fontName = new ToolStripMenuItem("字体：" + _config.FontName);
-        string[] fonts = new string[] { "微软雅黑", "黑体", "宋体" };
+        string[] fonts = UiFonts.Available ? new[] { "鸿蒙", "鸿蒙中黑", "微软雅黑", "黑体", "宋体" } : new[] { "微软雅黑", "黑体", "宋体" };
         for (int i = 0; i < fonts.Length; i++)
         {
             string font = fonts[i];

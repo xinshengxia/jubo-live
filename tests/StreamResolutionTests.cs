@@ -419,7 +419,14 @@ internal static partial class HardeningTests
         Check(format(true, true) == "fmp4", "启动时没有 FLV 直接使用同一响应中的分片流");
         Check(format(true, false) == null, "中转重连不能接收分片流");
         stream["format"] = new[] { hls, flv };
-        Check(format(true, true) == "flv", "开启中转先保留降档 FLV");
+        Check(format(true, true) == "fmp4", "高清分片优先于降档 FLV");
+        var video = ((Dictionary<string, object>[])hls["codec"])[0];
+        video["codec_name"] = "av1";
+        video["base_url"] = "/index.m3u8?fixture=1";
+        Check(format(true, true) == "fmp4" && format(true, false) == "flv", "AV1 高清只走直连");
+        video["current_qn"] = 250;
+        Check(format(true, true) == "flv", "同档保留 FLV");
+        video["current_qn"] = 400;
         Check(format(false, true) == "fmp4", "关闭中转时保留直连的档位优先顺序");
         root["code"] = -1;
         Check(format(true, true) == null, "平台拒绝时不使用响应中的候选");

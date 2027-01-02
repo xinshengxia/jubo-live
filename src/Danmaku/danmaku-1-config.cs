@@ -239,12 +239,13 @@ internal sealed partial class DanmakuConfig
         if (DanmakuDelayMs > 15000) DanmakuDelayMs = 15000;
         if (FontFamily == null || FontFamily.Trim().Length == 0) FontFamily = UiFonts.Family;
         if (FontName == null || FontName.Trim().Length == 0) FontName = "鸿蒙";
-        // FontName 是对外的档位名（鸿蒙 / 微软雅黑 / 黑体 / 宋体），FontFamily 是真正拿去 new Font 的族名。
+        // FontName 是对外的档位名（鸿蒙 / 鸿蒙中黑 / 微软雅黑 / 黑体 / 宋体），FontFamily 是真正拿去 new Font 的族名。
         // 默认用随包的 HarmonyOS Sans SC —— 界面已经用它了，弹幕跟着统一；
         // 万一字体没随包带上（UiFonts.Available=false），退回微软雅黑，
         // 否则 GDI+ 会**静默**换成一个默认字体，看起来像「设置没生效」。
         if (FontName == "黑体") FontFamily = "SimHei";
         else if (FontName == "宋体") FontFamily = "SimSun";
+        else if (FontName == "鸿蒙中黑" && UiFonts.Available) FontFamily = UiFonts.MediumFamily;
         else if (FontName == "鸿蒙" && UiFonts.Available) FontFamily = UiFonts.Family;
         else if (FontName == "微软雅黑") FontFamily = "Microsoft YaHei UI";
         else { FontName = UiFonts.Available ? "鸿蒙" : "微软雅黑"; FontFamily = UiFonts.Available ? UiFonts.Family : "Microsoft YaHei UI"; }

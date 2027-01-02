@@ -289,6 +289,12 @@ internal sealed class WorkbenchNavigationButton : Button
                 g.DrawEllipse(pen, x + size * .32f, y + size * .05f, size * .36f, size * .36f);
                 g.DrawArc(pen, x + size * .12f, y + size * .50f, size * .76f, size * .80f, 180, 180);
             }
+            else if (key == "type")
+            {
+                g.DrawLine(pen, x + size * .10f, y + size * .14f, x + size * .90f, y + size * .14f);
+                g.DrawLine(pen, x + center, y + size * .14f, x + center, y + size * .86f);
+                g.DrawLine(pen, x + size * .32f, y + size * .86f, x + size * .68f, y + size * .86f);
+            }
             else if (key == "danmaku" || key == "chat" || key == "messages")
             {
                 g.DrawRectangle(pen, x + size * .10f, y + size * .10f, size * .80f, size * .60f);
@@ -608,7 +614,7 @@ internal sealed class WorkbenchRoomBrowser : ScrollableControl, IDpiScaled
         if (key == fontKey && boldFont != null && smallFont != null) return;
         ReleaseFonts();
         fontKey = key;
-        boldFont = new Font(Font.FontFamily, pixels + Px(1), FontStyle.Bold, GraphicsUnit.Pixel);
+        boldFont = new Font(WorkbenchFonts.FamilyName, pixels + Px(1), FontStyle.Bold, GraphicsUnit.Pixel);
         smallFont = new Font(Font.FontFamily, Math.Max(Px(10), pixels - Px(1)), Font.Style, GraphicsUnit.Pixel);
     }
 
@@ -1239,27 +1245,21 @@ internal static class WorkbenchFonts
 
     internal static Font Create(float pixels, FontStyle style)
     {
-        return new Font(family, pixels, style, GraphicsUnit.Pixel);
+        if ((style & FontStyle.Bold) != 0)
+            return new Font(family, pixels, style, GraphicsUnit.Pixel);
+        return new Font(ModernTheme.UiFont.FontFamily, pixels * ModernTheme.UiScale, style, GraphicsUnit.Pixel);
     }
 
     private static string PickFamily()
     {
-        try
+        // InstalledFontCollection.Name is localized on Chinese Windows.
+        foreach (string face in new[] { "Microsoft YaHei UI", "Microsoft YaHei" })
         {
-            using (InstalledFontCollection installed = new InstalledFontCollection())
-            {
-                bool yaheiUi = false, yahei = false;
-                foreach (FontFamily candidate in installed.Families)
-                {
-                    if (string.Equals(candidate.Name, "Microsoft YaHei UI", StringComparison.OrdinalIgnoreCase)) yaheiUi = true;
-                    else if (string.Equals(candidate.Name, "Microsoft YaHei", StringComparison.OrdinalIgnoreCase)) yahei = true;
-                }
-                if (yaheiUi) return "Microsoft YaHei UI";
-                if (yahei) return "Microsoft YaHei";
-            }
+            using (var probe = new Font(face, 12f, FontStyle.Bold, GraphicsUnit.Pixel))
+                if (string.Equals(probe.FontFamily.GetName(1033), face, StringComparison.OrdinalIgnoreCase))
+                    return face;
         }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
-        return FontFamily.GenericSansSerif.Name;
+        return SystemFonts.MessageBoxFont.FontFamily.Name;
     }
 }
 

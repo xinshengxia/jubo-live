@@ -478,7 +478,9 @@ internal static partial class LiveHub
             mediaTitle = CreatePlaybackTitleInfo(baseTitle, roomTitle).RoomTitle;
             string baseFile = allowSideEffects ? WriteBaseHint(target, baseTitle) : null;
             string nativeScript = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "assets", "playback", "bili-native.lua");
-            string first = allowNetwork && target.RelayBiliFlv ? TryBiliPlaybackUrl(target.Room, target.Quality, Cookie, true) : null;
+            var routes = allowNetwork && target.RelayBiliFlv
+                ? TryBiliPlaybackCandidates(target.Room, target.Quality, Cookie, true, allowHlsFallback: true) : null;
+            string first = routes != null && routes.Count > 0 && routes[0].Format == "flv" ? routes[0].Url : null;
             plan.NeedsRelay = first != null;
             if (allowSideEffects) target.BiliFirstAddress = first;
             string args = MpvWindowArgs + MpvBufferArgs(target)

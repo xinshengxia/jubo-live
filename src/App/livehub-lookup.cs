@@ -356,7 +356,7 @@ internal static partial class LiveHub
                 LookupResult cached = new JuboJson().Deserialize<LookupResult>(hit);
                 cached.cached = true; cached.note = "显示搜索缓存（" + LookupDiscovery.LocalTime(cached.searched_at) + "），点击刷新结果可重新检索，房间仍需核验。"; return cached;
             }
-            progress(forceAi ? "正在使用 DeepSeek 联网研究（可取消）…" : "正在查询平台与公开索引…");
+            progress(forceAi ? "正在使用 DeepSeek 联网研究（可取消）…" : "正在查询平台…");
             LookupResult found;
             try
             {

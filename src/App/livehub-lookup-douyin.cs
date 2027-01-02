@@ -92,7 +92,7 @@ internal static partial class LiveHub
         }
         internal static LookupResult Parse(string body, string keyword, string source)
         {
-            if (string.IsNullOrWhiteSpace(body)) throw new LookupFailure("auth", "抖音用户搜索未返回数据；请使用“抖音网页辅助”检查登录或验证。");
+            if (string.IsNullOrWhiteSpace(body)) throw new LookupFailure("auth", "抖音未返回用户列表。可粘贴主页或分享链接，或使用“抖音网页辅助”验证。");
             if (body.Length > 4 * 1024 * 1024) throw new LookupFailure("format", "抖音搜索响应过长。");
             var data = LookupData.Json(body);
             string code = LookupData.Text(data, "status_code");

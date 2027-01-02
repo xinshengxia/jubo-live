@@ -29,7 +29,7 @@ internal static partial class LiveHub
             if (dark == ModernTheme.IsDark) return;
             try
             {
-                if (WorkbenchDanmakuUi.SelectTheme(workbenchDanmakuPage, dark)) return;
+                if (WorkbenchDanmakuUi.SelectTheme(appearancePage, dark)) return;
             }
             catch (Exception ex) { Diagnostics.Report("保存主题", ex); }
             status.Text = "主题未保存，请稍后重试。";
@@ -84,7 +84,7 @@ internal static partial class LiveHub
         private System.Threading.CancellationTokenSource potStylePreparation;
         private readonly List<Label> workbenchPlayerCaptions = new List<Label>();
         private LookupUi workbenchLookup;
-        private Control workbenchDanmakuPage;
+        private Control workbenchDanmakuPage, appearancePage;
 
         private Label WorkbenchLabel(string name, string text, bool secondary)
         {
@@ -97,8 +97,6 @@ internal static partial class LiveHub
 
         private void WorkbenchFont(Control control, float pixels, FontStyle style)
         {
-            // The interactive draft renders with the "Segoe UI","Microsoft YaHei UI"
-            // stack; the workbench chrome deliberately does not use HarmonyOS Medium.
             Font font = WorkbenchFonts.Create(pixels, style);
             workbenchFonts.Add(font); DpiLayout.SetDesignFont(control, font);
         }
@@ -211,10 +209,10 @@ internal static partial class LiveHub
                 form.Disposed += delegate { ModernTheme.Changed -= HighlightTheme; };
                 workbenchSidebar.Controls.AddRange(new Control[] { workbenchBrandMark, workbenchBrand,
                     workbenchWatchGroup, workbenchSettingsGroup });
-                string[] keys = { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" };
-                string[] titles = { "我的收藏", "最近播放", "查找主播", "观看会话", "播放器与画质", "弹幕与 SC 设置", "账号与登录", "本地数据 / 平台状态" };
-                string[] compactTitles = { "收藏", "最近", "搜索", "会话", "播放器", "弹幕", "账号", "数据" };
-                string[] glyphs = { "star", "history", "search", "monitor", "settings", "chat", "user", "folder" };
+                string[] keys = { "favorites", "recent", "lookup", "sessions", "players", "appearance", "danmaku", "accounts", "data" };
+                string[] titles = { "我的收藏", "最近播放", "查找主播", "观看会话", "播放器与画质", "界面与字体", "弹幕与 SC 设置", "账号与登录", "本地数据 / 平台状态" };
+                string[] compactTitles = { "收藏", "最近", "搜索", "会话", "播放器", "字体", "弹幕", "账号", "数据" };
+                string[] glyphs = { "star", "history", "search", "monitor", "settings", "type", "chat", "user", "folder" };
                 for (int i = 0; i < keys.Length; i++)
                 {
                     string key = keys[i];
@@ -222,7 +220,7 @@ internal static partial class LiveHub
                         AccessibleName = titles[i], ShortTitle = compactTitles[i], Glyph = glyphs[i] };
                     enhanceTip.SetToolTip(nav, titles[i]);
                     nav.Click += delegate { SelectWorkbenchPage(key); };
-                    WorkbenchFont(nav, 10.5f, FontStyle.Regular);
+                    WorkbenchFont(nav, 11f, FontStyle.Bold);
                     workbenchNavigation.Add(key, nav); workbenchSidebar.Controls.Add(nav);
                     WorkbenchPanel page = new WorkbenchPanel { Name = "workbenchPage_" + key, AutoScroll = true, Visible = false };
                     page.HandleCreated += delegate { ModernTheme.ApplyScrollbarTheme(page); };
@@ -249,6 +247,8 @@ internal static partial class LiveHub
                 InitFavoriteUndo();
                 BuildWorkbenchFavorites(); BuildWorkbenchRecent(); BuildWorkbenchSessions();
                 BuildWorkbenchPlayers(); BuildWorkbenchLookup();
+                appearancePage = WorkbenchDanmakuUi.BuildAppearance(form, RefreshWorkbenchSavedPreferences, delegate { SelectWorkbenchPage("danmaku"); });
+                workbenchPages["appearance"].Controls.Add(appearancePage);
                 workbenchDanmakuPage = WorkbenchDanmakuUi.Build(form, RefreshWorkbenchSavedPreferences);
                 workbenchDanmakuPage.Dock = DockStyle.Fill; workbenchPages["danmaku"].Controls.Add(workbenchDanmakuPage);
                 Control accounts = WorkbenchDataUi.BuildAccounts(form); accounts.Dock = DockStyle.Fill; workbenchPages["accounts"].Controls.Add(accounts);
@@ -617,6 +617,31 @@ internal static partial class LiveHub
         {
             workbenchLookup = new LookupUi("all", "", null, SharedLookupService, SharedLookupVerifier, form);
             workbenchLookup.SaveAsync = SaveFavoriteFromLookup;
+            workbenchLookup.LocalDouyin = delegate(string keyword)
+            {
+                var rows = new List<LookupCandidate>();
+                if (string.IsNullOrWhiteSpace(keyword)) return rows;
+                var seen = new HashSet<string>();
+                Action<string, string> match = delegate(string name, string room)
+                {
+                    if (rows.Count >= 20 || string.IsNullOrWhiteSpace(name) || !LookupData.Digits(room)
+                        || name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0 || !seen.Add(room)) return;
+                    rows.Add(new LookupCandidate {
+                        platform = "douyin", room_id = room, display_name = name,
+                        room_url = "https://live.douyin.com/" + room, provider = "local", source = "local",
+                        match_reasons = new[] { "本机收藏或最近播放匹配，名称可能是备注，房间待核验" }
+                    });
+                };
+                foreach (var item in favorites)
+                {
+                    Target saved = Parse(item.Value, "bili");
+                    if (saved != null && saved.Platform == "douyin") match(item.Key, saved.Room);
+                }
+                List<HistoryEntry> recent;
+                if (history.TryGetValue("douyin", out recent))
+                    foreach (var item in recent) match(item.Name, item.Room);
+                return rows;
+            };
             workbenchLookup.View.Dock = DockStyle.Top;
             workbenchPages["lookup"].Controls.Add(workbenchLookup.View);
         }
@@ -666,7 +691,8 @@ internal static partial class LiveHub
                 : key == "lookup" ? "查询、核验、收藏，找到喜欢的主播。"
                 : key == "sessions" ? "查看正在观看的房间，按上次选项重新打开。"
                 : key == "players" ? "选择程序路径，管理画质和播放偏好。"
-                : key == "danmaku" ? "显示、过滤、SC 与更多覆盖层设置。"
+                : key == "appearance" ? "选择主界面正文，标题和导航始终使用标准粗体。"
+                : key == "danmaku" ? "弹幕字体、显示、过滤与 SC 设置。"
                 : key == "accounts" ? "四个平台的登录与 Cookie 状态，一处管理。"
                 : key == "updates" ? "查看正式版并管理更新。"
                 : "浏览本地数据，查看解析、取流和弹幕运行状态。";
@@ -687,6 +713,7 @@ internal static partial class LiveHub
                     : key == "lookup" ? "输入昵称、房间链接或抖音号，回车查询。"
                     : key == "sessions" ? "选择会话后可按原播放器和参数重新打开。"
                     : key == "players" ? "两种播放器分别指定路径；画质增强仅对 mpv 生效。"
+                    : key == "appearance" ? "修改正文后可直接点重启启动器，自动保存并应用。"
                     : key == "danmaku" ? "编辑后保存，运行中的覆盖层会读取更新。"
                     : key == "accounts" ? "登录与 Cookie 检测按平台独立管理。"
                     : key == "updates" ? "安装更新会等待当前观看会话结束。"
@@ -1089,8 +1116,8 @@ internal static partial class LiveHub
                 darkTheme.SetBounds(Px(10) + themeWidth, sidebarTop + Px(58), themeWidth, Px(28));
                 workbenchWatchGroup.SetBounds(Px(12), sidebarTop + Px(94), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16));
                 int navY = sidebarTop + Px(shortNavigation ? 112 : 116), index = 0;
-                int compactHeight = Math.Max(Px(25), Math.Min(Px(33), (workbenchSidebar.Height - Px(152)) / 8));
-                foreach (string key in new[] { "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data" })
+                int compactHeight = Math.Max(Px(25), Math.Min(Px(33), (workbenchSidebar.Height - Px(152)) / 9));
+                foreach (string key in new[] { "favorites", "recent", "lookup", "sessions", "players", "appearance", "danmaku", "accounts", "data" })
                 {
                     if (index == 4) { workbenchSettingsGroup.SetBounds(Px(12), navY + Px(shortNavigation ? 3 : 10), Math.Max(Px(56), sidebarWidth - Px(24)), Px(16)); navY += Px(shortNavigation ? 21 : 29); }
                     int navHeight = shortNavigation ? compactHeight : key == "data" ? Px(52) : Px(36);

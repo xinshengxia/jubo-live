@@ -127,12 +127,14 @@ internal static partial class LiveHub
                      from codec in BiliRows(format, "codec")
                      let name = Field(codec, "codec_name")
                      where name == "avc" || name == "hevc"
+                        || (name == "av1" && formats[formatIndex] == "fmp4"
+                            && (Field(codec, "base_url") ?? "").Split('?')[0].EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
                      let tier = BiliTier(codec)
                      let fallback = requestedQn > 0 && tier != requestedQn
                      let hevcBackup = fallback && name == "hevc"
                      orderby fallback, hevcBackup, hevcBackup ? formatIndex : 0,
                          fallback ? BiliFallbackOrder(tier, requestedQn) : 0L,
-                         formatIndex, name == "hevc"
+                         formatIndex, name == "av1", name == "hevc"
                      select new { Row = codec, Format = formats[formatIndex], Name = name, Tier = tier };
         foreach (var codec in codecs)
         {
@@ -176,8 +178,13 @@ internal static partial class LiveHub
         int qn, bool allowHlsFallback)
     {
         var candidates = BiliCandidatesForQuality(play, flvOnly, qn);
-        if (flvOnly && allowHlsFallback && candidates.Count == 0)
-            return BiliCandidatesForQuality(play, false, qn);
+        if (flvOnly && allowHlsFallback && (candidates.Count == 0 || candidates[0].Quality < qn))
+        {
+            // Only at startup can the player switch to HLS. Never feed a playlist to the relay.
+            var direct = BiliCandidatesForQuality(play, false, qn);
+            if (candidates.Count == 0 || (direct.Count > 0 && direct[0].Quality <= qn
+                && direct[0].Quality > candidates[0].Quality)) return direct;
+        }
         return candidates;
     }
 
@@ -196,7 +203,7 @@ internal static partial class LiveHub
             int qn = quality == "smooth" ? 250 : quality == "high" ? 400 : 10000;
             List<BiliStreamCandidate> candidates = BiliPlaybackRoutes(
                 BiliPlaybackJson("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + canonical
-                + "&protocol=0,1&format=0,1,2&codec=0,1&platform=web&ptype=8&qn=" + qn, cookies),
+                + "&protocol=0,1&format=0,1,2&codec=0,1,2&platform=web&ptype=8&qn=" + qn, cookies),
                 flvOnly, qn, allowHlsFallback);
             foreach (var candidate in candidates) candidate.CanonicalRoom = canonical;
             return candidates;

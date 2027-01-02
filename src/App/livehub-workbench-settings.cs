@@ -16,6 +16,11 @@ internal static class WorkbenchDanmakuUi
         return new SettingsPage(owner, saved);
     }
 
+    internal static Control BuildAppearance(Form owner, Action saved, Action openDanmaku)
+    {
+        return new SettingsPage(owner, saved, openDanmaku);
+    }
+
     internal static void Refresh(Control view)
     {
         SettingsPage page = view as SettingsPage;
@@ -59,23 +64,25 @@ internal static class WorkbenchDanmakuUi
         private Action moreApply;
         private Action<DanmakuConfig> moreReload;
 
-        internal SettingsPage(Form owner, Action saved)
+        private readonly bool appearance;
+        internal SettingsPage(Form owner, Action saved, Action openDanmaku = null)
         {
+            appearance = openDanmaku != null;
             this.owner = owner; this.saved = saved;
-            Name = "workbenchDanmakuSettings"; Dock = DockStyle.Fill;
+            Name = appearance ? "workbenchAppearanceSettings" : "workbenchDanmakuSettings"; Dock = DockStyle.Fill;
             Margin = Padding.Empty; Padding = Padding.Empty;
             DpiLayout.SetDesignFont(this, ModernTheme.UiFont);
-            pages.Dock = DockStyle.Fill; pages.Name = "workbenchDanmakuCategories";
-            TableLayoutPanel footer = new TableLayoutPanel { Name = "workbenchDanmakuActions", Dock = DockStyle.Bottom,
+            pages.Dock = DockStyle.Fill; pages.Name = appearance ? "workbenchAppearanceCategories" : "workbenchDanmakuCategories";
+            TableLayoutPanel footer = new TableLayoutPanel { Name = appearance ? "workbenchAppearanceActions" : "workbenchDanmakuActions", Dock = DockStyle.Bottom,
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 4, RowCount = 1,
                 Padding = new Padding(0, 10, 0, 0), Margin = Padding.Empty };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            ModernButton save = Button("保存弹幕设置", "workbenchSaveDanmaku"); save.Style = ModernButton.Kind.Primary;
-            ModernButton reload = Button("重新读取", "workbenchReloadDanmaku");
-            ModernButton more = Button("更多弹幕设置…", "workbenchMoreDanmaku");
+            ModernButton save = Button(appearance ? "保存界面设置" : "保存弹幕设置", appearance ? "workbenchSaveAppearance" : "workbenchSaveDanmaku"); save.Style = ModernButton.Kind.Primary;
+            ModernButton reload = Button("重新读取", appearance ? "workbenchReloadAppearance" : "workbenchReloadDanmaku");
+            ModernButton more = Button("更多弹幕设置…", appearance ? "workbenchAppearanceMore" : "workbenchMoreDanmaku");
             more.Visible = false;
             save.Click += async delegate { await SaveChanges(true); };
             reload.Click += delegate
@@ -86,8 +93,8 @@ internal static class WorkbenchDanmakuUi
                 status.Text = "已读取已保存设置。";
             };
             more.Click += delegate { EditMore(); };
-            status.Name = "workbenchDanmakuStatus"; status.AutoSize = true; status.TextAlign = ContentAlignment.MiddleLeft;
-            status.Margin = new Padding(0, 8, 8, 8); status.Text = "保存后，正在运行的覆盖层会自动读取更新。";
+            status.Name = appearance ? "workbenchAppearanceStatus" : "workbenchDanmakuStatus"; status.AutoSize = true; status.TextAlign = ContentAlignment.MiddleLeft;
+            status.Margin = new Padding(0, 8, 8, 8); status.Text = appearance ? "正文设置保存后，重启启动器生效。" : "保存后，正在运行的覆盖层会自动读取更新。";
             status.MaximumSize = new Size(430, 0); status.Dock = DockStyle.Fill;
             footer.Controls.Add(status, 0, 0);
             footer.Controls.Add(reload, 1, 0);
@@ -95,99 +102,110 @@ internal static class WorkbenchDanmakuUi
             footer.Controls.Add(save, 3, 0);
             Controls.Add(pages); Controls.Add(footer);
 
-            FlowLayoutPanel display = Page("显示与内容", "workbenchDanmakuDisplay");
-            FlowLayoutPanel sc = Page("SC 醒目留言", "workbenchDanmakuSc");
-            FlowLayoutPanel filter = Page("过滤与开关", "workbenchDanmakuFilter");
-            Panel morePage = pages.AddPage("更多弹幕设置"); morePage.Name = "workbenchDanmakuMore";
-            FlowLayoutPanel ui = Page("界面与热键", "workbenchDanmakuInterface");
-
-            AddCombo(display, "FontScalePercent", "弹幕字号", Objects(60, 80, 100, 130, 170),
-                new[] { "超小", "小", "标准（同 B站）", "大", "超大" },
-                delegate(DanmakuConfig c) { return c.FontScalePercent; }, delegate(DanmakuConfig c, object v) { c.FontScalePercent = Int(v); });
-            AddCombo(display, "SpeedPercent", "弹幕速度", Objects(60, 80, 100, 130, 170),
-                new[] { "很慢（13 秒）", "慢（10 秒）", "标准（8 秒）", "快（6 秒）", "很快（4.7 秒）" },
-                delegate(DanmakuConfig c) { return c.SpeedPercent; }, delegate(DanmakuConfig c, object v) { c.SpeedPercent = Int(v); });
-            AddCombo(display, "OpacityPercent", "不透明度", Objects(100, 75, 50, 25), new[] { "100%", "75%", "50%", "25%" },
-                delegate(DanmakuConfig c) { return c.OpacityPercent; }, delegate(DanmakuConfig c, object v) { c.OpacityPercent = Int(v); });
-            AddCombo(display, "DisplayAreaPercent", "显示区域", Objects(100, 75, 50, 25), new[] { "全屏", "3/4 屏", "半屏", "1/4 屏" },
-                delegate(DanmakuConfig c) { return c.DisplayAreaPercent; }, delegate(DanmakuConfig c, object v) { c.DisplayAreaPercent = Int(v); });
-            AddCombo(display, "DanmakuDelayMs", "弹幕延迟补偿（±0.1 秒）", Objects(0, 2000, 2500, 3000, 3500, 4000, 5000),
-                new[] { "关闭（不补偿）", "2.0 秒", "2.5 秒", "3.0 秒", "3.5 秒", "4.0 秒", "5.0 秒" },
-                delegate(DanmakuConfig c) { return c.DanmakuDelayMs; }, delegate(DanmakuConfig c, object v) { c.DanmakuDelayMs = Int(v); });
-            AddCombo(display, "MaxOnScreen", "弹幕密度", Objects(400, 150, 80, 40), new[] { "不限", "正常", "较少", "最少" },
-                delegate(DanmakuConfig c) { return c.MaxOnScreen; }, delegate(DanmakuConfig c, object v) { c.MaxOnScreen = Int(v); });
-            AddCombo(display, "DuplicateMode", "重复弹幕", Objects(0, 1, 2), new[] { "逐条显示", "仅合并计数", "合并并适度放大" },
-                delegate(DanmakuConfig c) { return !c.BlockDuplicate ? 0 : c.EnlargeMergedDanmaku ? 2 : 1; },
-                delegate(DanmakuConfig c, object v) { c.BlockDuplicate = Int(v) != 0; c.EnlargeMergedDanmaku = Int(v) == 2; },
-                "BlockDuplicate", "EnlargeMergedDanmaku");
-            AddCombo(display, "DuplicateWindowMs", "合并时间", Objects(3000, 5000, 8000, 10000), new[] { "3 秒", "5 秒", "8 秒", "10 秒" },
-                delegate(DanmakuConfig c) { return c.DuplicateWindowMs; }, delegate(DanmakuConfig c, object v) { c.DuplicateWindowMs = Int(v); });
-            string[] fontNames = UiFonts.Available ? new[] { "鸿蒙", "微软雅黑", "黑体", "宋体" } : new[] { "微软雅黑", "黑体", "宋体" };
-            AddCombo(display, "FontName", "字体", fontNames, fontNames,
-                delegate(DanmakuConfig c) { return c.FontName; }, delegate(DanmakuConfig c, object v) { c.FontName = (string)v; });
-
-            AddCombo(sc, "ScMode", "SC 醒目留言", new object[] { "full", "compact", "badge", "off" },
-                new[] { "完整卡片", "折叠成一行", "只留角标", "不显示" },
-                delegate(DanmakuConfig c) { return c.ScMode; }, delegate(DanmakuConfig c, object v) { c.ScMode = (string)v; });
-            AddCombo(sc, "ScMaxStack", "超过几张启用滚动", Objects(1, 2, 3, 4, 6, 12, 0),
-                new[] { "超过 1 张", "超过 2 张", "超过 3 张", "超过 4 张", "超过 6 张", "超过 12 张", "不限（放不下才滚）" },
-                delegate(DanmakuConfig c) { return c.ScMaxStack; }, delegate(DanmakuConfig c, object v) { c.ScMaxStack = Int(v); });
-            AddCombo(sc, "ScCorner", "SC 贴哪个角", new object[] { "tr", "br", "tl", "bl" },
-                new[] { "右上（同 B站）", "右下", "左上", "左下" },
-                delegate(DanmakuConfig c) { return c.ScCorner; }, delegate(DanmakuConfig c, object v) { c.ScCorner = (string)v; });
-            AddCheck(sc, "ScClickable", "点 SC 面板切换形态", delegate(DanmakuConfig c) { return c.ScClickable; }, delegate(DanmakuConfig c, bool v) { c.ScClickable = v; });
-            AddNote(sc, "超过指定张数会启用滚动，不会据此丢弃旧卡片。SC 显示模式与我的收藏页同步。", "workbenchScHint");
-
-            AddCheck(filter, "Enabled", "弹幕总开关", delegate(DanmakuConfig c) { return c.Enabled; }, delegate(DanmakuConfig c, bool v) { c.Enabled = v; });
-            AddCheck(filter, "ShowShortcutHint", "左下角显示快捷键提示", delegate(DanmakuConfig c) { return c.ShowShortcutHint; }, delegate(DanmakuConfig c, bool v) { c.ShowShortcutHint = v; });
-            AddCheck(filter, "StrokeEnabled", "黑色描边", delegate(DanmakuConfig c) { return c.StrokeEnabled; }, delegate(DanmakuConfig c, bool v) { c.StrokeEnabled = v; });
-            AddCheck(filter, "ShowMedal", "弹幕前显示粉丝勋章", delegate(DanmakuConfig c) { return c.ShowMedal; }, delegate(DanmakuConfig c, bool v) { c.ShowMedal = v; });
-            AddCheck(filter, "ShowUserName", "弹幕前显示用户名", delegate(DanmakuConfig c) { return c.ShowUserName; }, delegate(DanmakuConfig c, bool v) { c.ShowUserName = v; });
-            AddCheck(filter, "ShowUserLevel", "显示用户等级 / 舰长", delegate(DanmakuConfig c) { return c.ShowUserLevel; }, delegate(DanmakuConfig c, bool v) { c.ShowUserLevel = v; });
-            AddCheck(filter, "ShowEmoticon", "显示表情图片", delegate(DanmakuConfig c) { return c.ShowEmoticon; }, delegate(DanmakuConfig c, bool v) { c.ShowEmoticon = v; });
-            AddCheck(filter, "AutoStart", "打开直播自动带起弹幕", delegate(DanmakuConfig c) { return c.AutoStart; }, delegate(DanmakuConfig c, bool v) { c.AutoStart = v; });
-            AddCheck(filter, "HideWhenNotForeground", "「始终最前」时非前台隐藏", delegate(DanmakuConfig c) { return c.HideWhenNotForeground; }, delegate(DanmakuConfig c, bool v) { c.HideWhenNotForeground = v; });
-            AddCheck(filter, "AlwaysOnTop", "始终压在所有窗口之上", delegate(DanmakuConfig c) { return c.AlwaysOnTop; }, delegate(DanmakuConfig c, bool v) { c.AlwaysOnTop = v; });
-            AddCheck(filter, "AntiBlockSubtitle", "防挡字幕（底部留 20%）", delegate(DanmakuConfig c) { return c.AntiBlockSubtitle; }, delegate(DanmakuConfig c, bool v) { c.AntiBlockSubtitle = v; });
-            AddCheck(filter, "ScaleWithWindow", "字号随画面大小缩放", delegate(DanmakuConfig c) { return c.ScaleWithWindow; }, delegate(DanmakuConfig c, bool v) { c.ScaleWithWindow = v; });
-            AddCheck(filter, "SolidText", "实心字芯（透明度仅影响 SC 背景）", delegate(DanmakuConfig c) { return c.SolidText; }, delegate(DanmakuConfig c, bool v) { c.SolidText = v; });
-            AddKeywords(filter);
-
-            AddCombo(ui, "UiFontKey", "界面字体", new object[] { "auto", "harmony", "yahei-ui", "yahei", "system" },
-                new[] { "自动（鸿蒙优先）", "鸿蒙 HarmonyOS", "微软雅黑 UI", "微软雅黑", "系统默认" },
-                delegate(DanmakuConfig c) { return c.UiFontKey; }, delegate(DanmakuConfig c, object v) { c.UiFontKey = Convert.ToString(v, CultureInfo.InvariantCulture); });
-            AddCombo(ui, "UiFontPercent", "界面字体大小", Objects(85, 100, 115, 130),
-                new[] { "小（85%）", "标准（100%）", "大（115%）", "超大（130%）" },
-                delegate(DanmakuConfig c) { return c.UiFontPercent; }, delegate(DanmakuConfig c, object v) { c.UiFontPercent = Int(v); });
-            AddCombo(ui, "MpvQuality", "mpv 画质档位", new object[] { "off", "light", "high" },
-                new[] { "无（不增强）", "轻度（抗振铃）", "高质量" },
-                delegate(DanmakuConfig c) { return c.MpvQuality; }, delegate(DanmakuConfig c, object v) { c.MpvQuality = (string)v; c.MpvEnhance = false; },
-                "MpvEnhance");
-            AddCheck(ui, "DarkMode", "深色模式（启动器与设置页）", delegate(DanmakuConfig c) { return c.DarkMode; }, delegate(DanmakuConfig c, bool v) { c.DarkMode = v; });
-            ModernButton restart = Button("重启启动器", "workbenchRestartLauncher");
-            restart.Style = ModernButton.Kind.Secondary;
-            restart.Margin = new Padding(0, DpiLayout.S(this, 4), DpiLayout.S(this, 8), DpiLayout.S(this, 8));
-            restart.Click += async delegate
+            if (appearance)
             {
-                if (!await SaveChanges(false)) return;
-                try
+                FlowLayoutPanel ui = Page("主界面正文", "workbenchAppearanceBody");
+                AddCombo(ui, "UiFontKey", "正文字体", new object[] { "auto", "harmony", "yahei-ui", "yahei", "system" },
+                    new[] { "自动（鸿蒙优先）", "鸿蒙 HarmonyOS", "微软雅黑 UI", "微软雅黑", "系统默认" },
+                    delegate(DanmakuConfig c) { return c.UiFontKey; }, delegate(DanmakuConfig c, object v) { c.UiFontKey = Convert.ToString(v, CultureInfo.InvariantCulture); });
+                AddCombo(ui, "UiFontPercent", "界面字体大小", Objects(85, 100, 115, 130),
+                    new[] { "小（85%）", "标准（100%）", "大（115%）", "超大（130%）" },
+                    delegate(DanmakuConfig c) { return c.UiFontPercent; }, delegate(DanmakuConfig c, object v) { c.UiFontPercent = Int(v); });
+                AddCheck(ui, "DarkMode", "深色模式（启动器与设置页）", delegate(DanmakuConfig c) { return c.DarkMode; }, delegate(DanmakuConfig c, bool v) { c.DarkMode = v; });
+                ModernButton restart = Button("重启启动器", "workbenchRestartLauncher");
+                restart.Style = ModernButton.Kind.Secondary;
+                restart.Margin = new Padding(0, DpiLayout.S(this, 4), DpiLayout.S(this, 8), DpiLayout.S(this, 8));
+                restart.Click += async delegate
                 {
-                    System.Diagnostics.ProcessStartInfo info = LiveHub.CreateLauncherRestartInfo(Environment.GetCommandLineArgs());
-                    System.Diagnostics.Process.Start(info);
-                    owner.BeginInvoke((MethodInvoker)delegate { owner.Close(); });
-                }
-                catch (Exception ex) { status.Text = "重启失败：" + ex.Message; }
-            };
-            ui.Controls.Add(restart);
-            AddNote(ui, "修改界面字体或字号后，点“重启启动器”即可生效；画质增强只影响 mpv，PotPlayer 使用播放器自身的渲染设置。", "workbenchMpvQualityHint");
-            AddNote(ui, "热键：Ctrl+Alt+D 开关弹幕；Ctrl+Alt+S 切换 SC；Ctrl+Alt+O 隐藏覆盖层。\r\n"
-                + "Ctrl+Alt+↑ / ↓ 调字号；← / → 调显示区域；PgUp / PgDn 调速度；[ / ] 调延迟补偿。\r\n"
-                + "界面字体：HarmonyOS Sans SC（许可随 fonts/ 目录携带）。", "workbenchDanmakuHotkeys");
+                    if (!await SaveChanges(false)) return;
+                    try
+                    {
+                        System.Diagnostics.ProcessStartInfo info = LiveHub.CreateLauncherRestartInfo(Environment.GetCommandLineArgs());
+                        System.Diagnostics.Process.Start(info);
+                        owner.BeginInvoke((MethodInvoker)delegate { owner.Close(); });
+                    }
+                    catch (Exception ex) { status.Text = "重启失败：" + ex.Message; }
+                };
+                ui.Controls.Add(restart);
+                var jump = Button("设置弹幕字体与字号", "appearanceDanmaku");
+                jump.Click += delegate { openDanmaku(); };
+                ui.Controls.Add(jump);
+                AddNote(ui, "修改正文后，点“重启启动器”可保存并应用。标题和侧栏使用固定粗体。", "appearanceHint");
+                AddNote(ui, "内置字体 HarmonyOS Sans SC · 许可见 fonts/LICENSE.txt", "appearanceLicense");
+            }
+            else
+            {
+                FlowLayoutPanel display = Page("字体与显示", "workbenchDanmakuDisplay");
+                FlowLayoutPanel sc = Page("SC 醒目留言", "workbenchDanmakuSc");
+                FlowLayoutPanel filter = Page("过滤与开关", "workbenchDanmakuFilter");
+                Panel morePage = pages.AddPage("更多弹幕设置"); morePage.Name = "workbenchDanmakuMore";
+                FlowLayoutPanel ui = Page("热键与增强", "workbenchDanmakuInterface");
+
+                string[] fontNames = UiFonts.Available ? new[] { "鸿蒙", "鸿蒙中黑", "微软雅黑", "黑体", "宋体" } : new[] { "微软雅黑", "黑体", "宋体" };
+                AddCombo(display, "FontName", "弹幕字体", fontNames, fontNames,
+                    delegate(DanmakuConfig c) { return c.FontName; }, delegate(DanmakuConfig c, object v) { c.FontName = (string)v; });
+                AddCombo(display, "FontScalePercent", "弹幕字号", Objects(60, 80, 100, 130, 170),
+                    new[] { "超小", "小", "标准（同 B站）", "大", "超大" },
+                    delegate(DanmakuConfig c) { return c.FontScalePercent; }, delegate(DanmakuConfig c, object v) { c.FontScalePercent = Int(v); });
+                AddCombo(display, "SpeedPercent", "弹幕速度", Objects(60, 80, 100, 130, 170),
+                    new[] { "很慢（13 秒）", "慢（10 秒）", "标准（8 秒）", "快（6 秒）", "很快（4.7 秒）" },
+                    delegate(DanmakuConfig c) { return c.SpeedPercent; }, delegate(DanmakuConfig c, object v) { c.SpeedPercent = Int(v); });
+                AddCombo(display, "OpacityPercent", "不透明度", Objects(100, 75, 50, 25), new[] { "100%", "75%", "50%", "25%" },
+                    delegate(DanmakuConfig c) { return c.OpacityPercent; }, delegate(DanmakuConfig c, object v) { c.OpacityPercent = Int(v); });
+                AddCombo(display, "DisplayAreaPercent", "显示区域", Objects(100, 75, 50, 25), new[] { "全屏", "3/4 屏", "半屏", "1/4 屏" },
+                    delegate(DanmakuConfig c) { return c.DisplayAreaPercent; }, delegate(DanmakuConfig c, object v) { c.DisplayAreaPercent = Int(v); });
+                AddCombo(display, "DanmakuDelayMs", "弹幕延迟补偿（±0.1 秒）", Objects(0, 2000, 2500, 3000, 3500, 4000, 5000),
+                    new[] { "关闭（不补偿）", "2.0 秒", "2.5 秒", "3.0 秒", "3.5 秒", "4.0 秒", "5.0 秒" },
+                    delegate(DanmakuConfig c) { return c.DanmakuDelayMs; }, delegate(DanmakuConfig c, object v) { c.DanmakuDelayMs = Int(v); });
+                AddCombo(display, "MaxOnScreen", "弹幕密度", Objects(400, 150, 80, 40), new[] { "不限", "正常", "较少", "最少" },
+                    delegate(DanmakuConfig c) { return c.MaxOnScreen; }, delegate(DanmakuConfig c, object v) { c.MaxOnScreen = Int(v); });
+                AddCombo(display, "DuplicateMode", "重复弹幕", Objects(0, 1, 2), new[] { "逐条显示", "仅合并计数", "合并并适度放大" },
+                    delegate(DanmakuConfig c) { return !c.BlockDuplicate ? 0 : c.EnlargeMergedDanmaku ? 2 : 1; },
+                    delegate(DanmakuConfig c, object v) { c.BlockDuplicate = Int(v) != 0; c.EnlargeMergedDanmaku = Int(v) == 2; },
+                    "BlockDuplicate", "EnlargeMergedDanmaku");
+                AddCombo(display, "DuplicateWindowMs", "合并时间", Objects(3000, 5000, 8000, 10000), new[] { "3 秒", "5 秒", "8 秒", "10 秒" },
+                    delegate(DanmakuConfig c) { return c.DuplicateWindowMs; }, delegate(DanmakuConfig c, object v) { c.DuplicateWindowMs = Int(v); });
+
+                AddCombo(sc, "ScMode", "SC 醒目留言", new object[] { "full", "compact", "badge", "off" },
+                    new[] { "完整卡片", "折叠成一行", "只留角标", "不显示" },
+                    delegate(DanmakuConfig c) { return c.ScMode; }, delegate(DanmakuConfig c, object v) { c.ScMode = (string)v; });
+                AddCombo(sc, "ScMaxStack", "超过几张启用滚动", Objects(1, 2, 3, 4, 6, 12, 0),
+                    new[] { "超过 1 张", "超过 2 张", "超过 3 张", "超过 4 张", "超过 6 张", "超过 12 张", "不限（放不下才滚）" },
+                    delegate(DanmakuConfig c) { return c.ScMaxStack; }, delegate(DanmakuConfig c, object v) { c.ScMaxStack = Int(v); });
+                AddCombo(sc, "ScCorner", "SC 贴哪个角", new object[] { "tr", "br", "tl", "bl" },
+                    new[] { "右上（同 B站）", "右下", "左上", "左下" },
+                    delegate(DanmakuConfig c) { return c.ScCorner; }, delegate(DanmakuConfig c, object v) { c.ScCorner = (string)v; });
+                AddCheck(sc, "ScClickable", "点 SC 面板切换形态", delegate(DanmakuConfig c) { return c.ScClickable; }, delegate(DanmakuConfig c, bool v) { c.ScClickable = v; });
+                AddNote(sc, "超过指定张数会启用滚动，不会据此丢弃旧卡片。SC 显示模式与我的收藏页同步。", "workbenchScHint");
+
+                AddCheck(filter, "Enabled", "弹幕总开关", delegate(DanmakuConfig c) { return c.Enabled; }, delegate(DanmakuConfig c, bool v) { c.Enabled = v; });
+                AddCheck(filter, "ShowShortcutHint", "左下角显示快捷键提示", delegate(DanmakuConfig c) { return c.ShowShortcutHint; }, delegate(DanmakuConfig c, bool v) { c.ShowShortcutHint = v; });
+                AddCheck(filter, "StrokeEnabled", "黑色描边", delegate(DanmakuConfig c) { return c.StrokeEnabled; }, delegate(DanmakuConfig c, bool v) { c.StrokeEnabled = v; });
+                AddCheck(filter, "ShowMedal", "弹幕前显示粉丝勋章", delegate(DanmakuConfig c) { return c.ShowMedal; }, delegate(DanmakuConfig c, bool v) { c.ShowMedal = v; });
+                AddCheck(filter, "ShowUserName", "弹幕前显示用户名", delegate(DanmakuConfig c) { return c.ShowUserName; }, delegate(DanmakuConfig c, bool v) { c.ShowUserName = v; });
+                AddCheck(filter, "ShowUserLevel", "显示用户等级 / 舰长", delegate(DanmakuConfig c) { return c.ShowUserLevel; }, delegate(DanmakuConfig c, bool v) { c.ShowUserLevel = v; });
+                AddCheck(filter, "ShowEmoticon", "显示表情图片", delegate(DanmakuConfig c) { return c.ShowEmoticon; }, delegate(DanmakuConfig c, bool v) { c.ShowEmoticon = v; });
+                AddCheck(filter, "AutoStart", "打开直播自动带起弹幕", delegate(DanmakuConfig c) { return c.AutoStart; }, delegate(DanmakuConfig c, bool v) { c.AutoStart = v; });
+                AddCheck(filter, "HideWhenNotForeground", "「始终最前」时非前台隐藏", delegate(DanmakuConfig c) { return c.HideWhenNotForeground; }, delegate(DanmakuConfig c, bool v) { c.HideWhenNotForeground = v; });
+                AddCheck(filter, "AlwaysOnTop", "始终压在所有窗口之上", delegate(DanmakuConfig c) { return c.AlwaysOnTop; }, delegate(DanmakuConfig c, bool v) { c.AlwaysOnTop = v; });
+                AddCheck(filter, "AntiBlockSubtitle", "防挡字幕（底部留 20%）", delegate(DanmakuConfig c) { return c.AntiBlockSubtitle; }, delegate(DanmakuConfig c, bool v) { c.AntiBlockSubtitle = v; });
+                AddCheck(filter, "ScaleWithWindow", "字号随画面大小缩放", delegate(DanmakuConfig c) { return c.ScaleWithWindow; }, delegate(DanmakuConfig c, bool v) { c.ScaleWithWindow = v; });
+                AddCheck(filter, "SolidText", "实心字芯（透明度仅影响 SC 背景）", delegate(DanmakuConfig c) { return c.SolidText; }, delegate(DanmakuConfig c, bool v) { c.SolidText = v; });
+                AddKeywords(filter);
+
+                AddCombo(ui, "MpvQuality", "mpv 画质档位", new object[] { "off", "light", "high" },
+                    new[] { "无（不增强）", "轻度（抗振铃）", "高质量" },
+                    delegate(DanmakuConfig c) { return c.MpvQuality; }, delegate(DanmakuConfig c, object v) { c.MpvQuality = (string)v; c.MpvEnhance = false; },
+                    "MpvEnhance");
+                AddNote(ui, "热键：Ctrl+Alt+D 开关弹幕；Ctrl+Alt+S 切换 SC；Ctrl+Alt+O 隐藏覆盖层。\r\n"
+                    + "Ctrl+Alt+↑ / ↓ 调字号；← / → 调显示区域；PgUp / PgDn 调速度；[ / ] 调延迟补偿。\r\n"
+                    + "界面字体：HarmonyOS Sans SC（许可随 fonts/ 目录携带）。", "workbenchDanmakuHotkeys");
+            }
             ModernTheme.Changed += ApplyTheme; Disposed += delegate { ModernTheme.Changed -= ApplyTheme; tips.Dispose(); };
             SizeChanged += delegate { Arrange(); };
             VisibleChanged += delegate { if (Visible) RefreshFromConfig(false); };
             ApplyTheme(); RefreshFromConfig(true);
-            EmbedMoreSettings();
+            if (!appearance) EmbedMoreSettings();
         }
 
         private void EmbedMoreSettings()
@@ -267,7 +285,7 @@ internal static class WorkbenchDanmakuUi
                 Margin = Padding.Empty, Padding = new Padding(DpiLayout.S(this, 16), DpiLayout.S(this, 12), DpiLayout.S(this, 16), DpiLayout.S(this, 14)) };
             scroll.Controls.Add(card);
             ModernLabel heading = new ModernLabel { Text = title, Dock = DockStyle.None, AutoSize = true };
-            DpiLayout.SetDesignFont(heading, new Font(ModernTheme.UiFont.FontFamily, 15f, FontStyle.Bold, GraphicsUnit.Pixel));
+            DpiLayout.SetDesignFont(heading, WorkbenchFonts.Create(15f, FontStyle.Bold));
             FlowLayoutPanel grid = new FlowLayoutPanel { Name = name + "Grid", Dock = DockStyle.None,
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true,
                 Margin = Padding.Empty, Padding = Padding.Empty };
@@ -578,11 +596,11 @@ internal static class WorkbenchDanmakuUi
                 if (config == null)
                 {
                     status.Text = "设置未保存，请检查文件权限或日志。";
-                    if (showMessages) MessageBox.Show(owner, status.Text, "弹幕与 SC 设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (showMessages) MessageBox.Show(owner, status.Text, appearance ? "界面与字体" : "弹幕与 SC 设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
                 extra.Clear(); foreach (Binding binding in bindings) binding.Dirty = false;
-                ApplyConfig(config, true); ModernTheme.Apply(config.DarkMode); status.Text = "设置已保存，运行中的覆盖层将自动更新。";
+                ApplyConfig(config, true); ModernTheme.Apply(config.DarkMode); status.Text = appearance ? "界面设置已保存，重启启动器后生效。" : "设置已保存，运行中的覆盖层将自动更新。";
                 if (saved != null) saved(); return true;
             }
             catch (Exception ex)
@@ -590,7 +608,7 @@ internal static class WorkbenchDanmakuUi
                 Diagnostics.Report("工作台弹幕设置保存", ex);
                 if (IsDisposed || owner.IsDisposed) return false;
                 status.Text = "设置未保存：" + ex.Message;
-                if (showMessages) MessageBox.Show(owner, status.Text, "弹幕与 SC 设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (showMessages) MessageBox.Show(owner, status.Text, appearance ? "界面与字体" : "弹幕与 SC 设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
             finally

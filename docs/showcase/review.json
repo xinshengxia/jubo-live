@@ -25,8 +25,8 @@
     "tests/fixtures/transfer-v1.json": "8f9f65a3c7f5e0985e3251b087a94001fa500bce230126e58d99890f9b25fe23",
     "src/App/livehub-brand.cs": "296d7c22bd2283b3cb0db8b25b41561184db3726ff18b77fb13337e33c5cdcf6",
     "src/App/livehub-home.cs": "2cabbdc2cca1f23bba8b15316199a61818df2892115325397ac0b5d5a838284a",
-    "src/App/livehub-workbench-ui.cs": "03a7f33ab885ecc05e925e392bfd1102c4db14d00f82ef53d495c45c7b78955f",
-    "src/App/livehub-workbench-controls.cs": "5cae0d268f89ba63288fa2843c401c9352cd17dabd0320ea4798c3ee61156796",
+    "src/App/livehub-workbench-ui.cs": "8bb8866776623d20f79078fb7a8efca6409c82afa1179d2590c64c1230226a94",
+    "src/App/livehub-workbench-controls.cs": "1b4ec29e437f6490db0baaff52a7f360b466aa2e356e0c3134efbc58228929de",
     "src/App/livehub-room-editor.cs": "d84ee1551479ff4196e436dec678d9152c330518a439dc4a6bc07a22345406fa"
   }
 }

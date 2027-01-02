@@ -11,7 +11,7 @@ using System.Windows.Forms;
 internal static partial class HardeningTests
 {
     private static readonly string[] WorkbenchPageKeys = {
-        "favorites", "recent", "lookup", "sessions", "players", "danmaku", "accounts", "data"
+        "favorites", "recent", "lookup", "sessions", "players", "appearance", "danmaku", "accounts", "data"
     };
 
     private static void RegisterWorkbenchUiCases()
@@ -452,7 +452,7 @@ internal static partial class HardeningTests
             foreach (Control control in WorkbenchDescendants(form))
                 if (control.Name != null && control.Name.StartsWith("workbenchNav_", StringComparison.Ordinal)) navigationEntries++;
             Check(navigationEntries == WorkbenchPageKeys.Length,
-                "工作台：侧栏入口恰好八个（实际 " + navigationEntries + "）");
+                "工作台：侧栏入口恰好九个（实际 " + navigationEntries + "）");
             foreach (string key in WorkbenchPageKeys)
             {
                 Check(WorkbenchFind(form, "workbenchNav_" + key) != null, "工作台：侧栏入口齐全 " + key);
