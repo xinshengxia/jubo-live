@@ -140,8 +140,8 @@ internal static partial class LiveHub
         if (thumb == null || !thumb.TryGetValue("url_list", out raw)) return null;
         foreach (object value in AsArray(raw) ?? new object[0])
         {
-            string url = value as string;
-            if (!string.IsNullOrWhiteSpace(url)) return url;
+            string url = LookupAvatarCache.Normalize(value as string);
+            if (LookupAvatarCache.Allowed(url)) return url;
         }
         return null;
     }
@@ -181,13 +181,16 @@ internal static partial class LiveHub
             info.Status = int.TryParse(Field(room, "status"), out status) ? status : 0;
             info.RoomId = Field(room, "id_str");
             info.Title = Field(room, "title");
-            // Lookup and playback page variants label the anchor as owner or anchor.
-            var owner = NestedDict(room, "owner") ?? NestedDict(room, "anchor");
+            // Offline pages can put the anchor beside the room, with no room.owner.
+            var roomOwner = NestedDict(room, "owner");
+            var roomAnchor = NestedDict(room, "anchor");
+            var pageAnchor = NestedDict(entry, "anchor");
+            var owner = roomOwner ?? roomAnchor ?? pageAnchor;
             info.Owner = Field(owner, "nickname");
             info.OwnerId = Field(owner, "id_str") ?? Field(owner, "id");
             info.OwnerSecUid = Field(owner, "sec_uid");
             info.OwnerWebRid = Field(owner, "web_rid");
-            info.OwnerAvatar = DouyinAvatar(owner);
+            info.OwnerAvatar = DouyinAvatar(roomOwner) ?? DouyinAvatar(roomAnchor) ?? DouyinAvatar(pageAnchor);
             var flv = NestedDict(NestedDict(room, "stream_url"), "flv_pull_url");
             if (flv != null)
                 foreach (var pair in flv)

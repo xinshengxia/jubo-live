@@ -218,6 +218,25 @@ internal static partial class HardeningTests
             Check((string)LookupGet(partialVerified, "verification") != "verified", "合成：reflow 受阻不冒充已核验");
             Check(((string)LookupGet(partialVerified, "avatar_url")).EndsWith("blocked.png"), "reflow 受阻时仍使用房间页主播头像");
 
+            // No prior live page, no room.owner, and the verification endpoint is unavailable.
+            var offline = new { status = 4, id_str = "701005" };
+            anchor["avatar_thumb"] = new { url_list = new[] {
+                "", "https://example.invalid/avatar.jpg", "//p3.douyinpic.com/offline.jpeg" } };
+            string OfflinePage(object info)
+            {
+                string record = serializer.Serialize(new { state = new { roomStore = new { roomInfo = info } } });
+                return "<script>self.__pace_f.push([1," + serializer.Serialize("7:" + record) + "])</script>";
+            }
+            anchorPage = OfflinePage(new { room = offline, anchor });
+            object fresh = LookupCandidate("douyin", null, "701005");
+            LookupSet(fresh, "direct_input", true);
+            object result = LookupCall(blocked, "VerifyFresh", fresh, CancellationToken.None);
+            Check((string)LookupGet(result, "avatar_url") == "https://p3.douyinpic.com/offline.jpeg",
+                "无缓存的未开播房间从同级 anchor 取可用头像");
+            Check((string)LookupGet(result, "verification") != "verified", "头像不能代替账号核验");
+            object other = Call("ParseDouyinRoom", OfflinePage(new { room = offline, recommend = new { anchor } }));
+            Check(LookupGet(other, "OwnerAvatar") == null, "忽略推荐主播头像");
+
             foreach (string platform in new[] { "bili", "huya", "douyu", "douyin" })
             {
                 object candidate = LookupCandidate(platform, null, "701001"); LookupSet(candidate, "direct_input", true);

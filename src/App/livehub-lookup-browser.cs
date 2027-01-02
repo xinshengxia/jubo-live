@@ -15,13 +15,13 @@ internal static partial class LiveHub
 {
     internal static class DouyinLookupBrowser
     {
-        // Official Microsoft.Web.WebView2 1.0.4258.31 package, see licenses/SOURCES.json.
+        // Desktop .NET uses the SDK lib_manual/netcoreapp3.0 pair. Core is shared with net462.
         // Check before calling the SDK-bearing method; no credential-bearing URL is logged.
         internal static void VerifyAssets(string directory)
         {
             string[] paths = { "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
                 "lib/webview2/x64/WebView2Loader.dll", "lib/webview2/x86/WebView2Loader.dll" };
-            string[] hashes = { "D60E6E94245078CB56E44EBD5F360DC04BF18E460136BE93BFC4CFCA43B98505", "6A9E6856F23C463783C3AFB0CA5D78F56324C86657162CCB16D5227B3233B32A",
+            string[] hashes = { "D60E6E94245078CB56E44EBD5F360DC04BF18E460136BE93BFC4CFCA43B98505", "84B5772260DBDFE95591197EDC9315DCD2CC86AD610E4B14DDD5E4291E31A381",
                 "3426DCC55FDFB8B5E7AC623CF33B4CCF283FBF68A0C5A65BDDFDB4D749A8ABEE", "87C61E2CAE380112C60853E28178B8EA9A0D63739FC03CEAD680D4AD3FDE6B7D" };
             for (int i = 0; i < paths.Length; i++)
                 using (var stream = File.OpenRead(Path.Combine(directory, paths[i])))

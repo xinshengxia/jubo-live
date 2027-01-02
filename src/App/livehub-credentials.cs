@@ -7,11 +7,12 @@
 //   · cookie 写成 yt-dlp/mpv 能读的 Netscape 格式 + 结构化旁文件；
 //   · ACL 收紧与「收不了紧也必须如实说」的三态结果；
 //   · zxing.dll 的哈希校验（它在拿着登录 Cookie 的进程里执行代码，必须防替换）。
-// 代码本身是原样搬过来的，只补了 using。
 // --------------------------------------------------------------------------------------------
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.IO;
 using System.Net;
 using System.Reflection;
@@ -311,22 +312,43 @@ internal static partial class LiveHub
         }
     }
 
-    // 用 ZXing.Net 生成二维码图片（反射加载，缺 dll 时上面已经提示过）
+    // Keep the optional QR dependency out of the launcher until its bytes have been verified.
     private static Image RenderQr(string text)
     {
-        VerifyQrLibrary();
-        Assembly assembly = Assembly.LoadFrom(QrLibrary);
-        Type writerType = assembly.GetType("ZXing.BarcodeWriter");
+        Assembly assembly = LoadQrLibrary();
+        Type writerType = assembly.GetType("ZXing.BarcodeWriterPixelData", true);
         object writer = Activator.CreateInstance(writerType);
-        writerType.GetProperty("Format").SetValue(writer, Enum.Parse(assembly.GetType("ZXing.BarcodeFormat"), "QR_CODE"), null);
-        Type optionsType = assembly.GetType("ZXing.QrCode.QrCodeEncodingOptions");
+        writerType.GetProperty("Format").SetValue(writer, Enum.Parse(assembly.GetType("ZXing.BarcodeFormat", true), "QR_CODE"));
+        Type optionsType = assembly.GetType("ZXing.QrCode.QrCodeEncodingOptions", true);
         object options = Activator.CreateInstance(optionsType);
-        optionsType.GetProperty("Width").SetValue(options, 360, null);
-        optionsType.GetProperty("Height").SetValue(options, 360, null);
-        optionsType.GetProperty("Margin").SetValue(options, 2, null);
-        optionsType.GetProperty("CharacterSet").SetValue(options, "UTF-8", null);
-        writerType.GetProperty("Options").SetValue(writer, options, null);
-        return (Image)writerType.GetMethod("Write", new Type[] { typeof(string) }).Invoke(writer, new object[] { text });
+        const int side = 360;
+        optionsType.GetProperty("Width").SetValue(options, side);
+        optionsType.GetProperty("Height").SetValue(options, side);
+        optionsType.GetProperty("Margin").SetValue(options, 2);
+        optionsType.GetProperty("CharacterSet").SetValue(options, "UTF-8");
+        writerType.GetProperty("Options").SetValue(writer, options);
+
+        // The modern ZXing.Net core returns BGRA pixels instead of a System.Drawing bitmap.
+        object data = writerType.GetMethod("Write", new[] { typeof(string) }).Invoke(writer, new object[] { text });
+        Type type = data.GetType();
+        var pixels = (byte[])type.GetProperty("Pixels").GetValue(data);
+        if ((int)type.GetProperty("Width").GetValue(data) != side ||
+            (int)type.GetProperty("Height").GetValue(data) != side || pixels?.Length != side * side * 4)
+            throw new InvalidDataException("二维码组件返回的图像尺寸无效。");
+
+        var image = new Bitmap(side, side, PixelFormat.Format32bppArgb);
+        try
+        {
+            var bits = image.LockBits(new Rectangle(0, 0, side, side), ImageLockMode.WriteOnly, image.PixelFormat);
+            try
+            {
+                for (int y = 0; y < side; ++y)
+                    Marshal.Copy(pixels, y * side * 4, bits.Scan0 + y * bits.Stride, side * 4);
+            }
+            finally { image.UnlockBits(bits); }
+            return image;
+        }
+        catch { image.Dispose(); throw; }
     }
 
     // 把登录后的 Cookie 写成 Netscape 格式（yt-dlp 直接能读）。
@@ -627,21 +649,29 @@ internal static partial class LiveHub
         return "凭据已保存，但权限收紧失败（" + note + "）";
     }
 
-    // 已知可用的 zxing.dll：ZXing.Net 0.16.9，三个包里的副本实测同一份 SHA-256。
-    // 加载前先比对——这个 dll 是在**拿着你的 B站 登录 Cookie** 的进程里执行代码的。
-    // 只信编译进程序的哈希；不能信 DLL 旁边的 .sha256，因为能替换 DLL 的攻击者通常也能
-    // 同时替换那个旁文件。升级 ZXing 时必须审阅新二进制并把哈希加入这里。
-    private static readonly string[] KnownQrLibraryHashes = {
-        "c15741d83e78b0287a9034d583ec4e98903c56b1eedecd43b550ac483c87e29e"
-    };
+    // ZXing.Net 0.16.9, lib/net7.0/zxing.dll. Trust only the digest built into the launcher.
+    private const int QrLibraryLength = 505856;
+    private const string QrLibrarySha256 = "8D216CD64130B0B4548C718095AB495FE37F494E1F189E50D6FD731CB3C349E9";
+    private static readonly object QrAssemblyLock = new object();
+    private static Assembly verifiedQrAssembly;
 
-    private static void VerifyQrLibrary()
+    private static byte[] VerifyQrLibrary()
     {
-        string actual;
-        using (SHA256 sha = SHA256.Create())
-        using (FileStream stream = File.OpenRead(QrLibrary))
-            actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-        foreach (string known in KnownQrLibraryHashes) if (known == actual) return;
-        throw new InvalidOperationException(QrLibrary + " 不是已审阅版本（可能被替换），已拒绝加载。升级 ZXing 时请把新版本哈希加入程序白名单。");
+        using var file = File.OpenRead(QrLibrary);
+        if (file.Length == QrLibraryLength)
+        {
+            var bytes = new byte[QrLibraryLength];
+            file.ReadExactly(bytes);
+            if (Convert.ToHexString(SHA256.HashData(bytes)) == QrLibrarySha256) return bytes;
+        }
+        throw new InvalidOperationException("二维码组件校验失败，请从聚播的正式安装包恢复 zxing.dll。");
+    }
+
+    private static Assembly LoadQrLibrary()
+    {
+        // Check the selected file on every attempt, but load the verified bytes only once.
+        // Reopening a path here would allow the verified file to be replaced in between.
+        byte[] bytes = VerifyQrLibrary();
+        lock (QrAssemblyLock) return verifiedQrAssembly ??= Assembly.Load(bytes);
     }
 }

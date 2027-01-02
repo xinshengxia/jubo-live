@@ -4,6 +4,9 @@
     <AssemblyName>看直播</AssemblyName>
     <RootNamespace>LiveHub</RootNamespace>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- A development checkout may also host an installed launcher with its own pinned lib/zxing.dll. -->
+    <QrLibrarySource>vendor\ZXing.Net\net7.0\zxing.dll</QrLibrarySource>
+    <QrLibrarySource Condition="'$(BundledBuild)' == 'true'">lib\zxing.dll</QrLibrarySource>
     <UseWPF>true</UseWPF>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -30,9 +33,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="emoji-sheet.png;emoji-sheet.txt;fonts\**\*;lib\zxing.dll;lib\webview2\**\*;lib\antdui\**\*;tests\fixtures\**\*;THIRD_PARTY_NOTICES.md;licenses\**\*;assets\**\*">
+    <Content Include="emoji-sheet.png;emoji-sheet.txt;fonts\**\*;lib\webview2\**\*;lib\antdui\**\*;tests\fixtures\**\*;THIRD_PARTY_NOTICES.md;licenses\**\*;assets\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+    </Content>
+    <Content Include="$(QrLibrarySource)">
+      <TargetPath>lib\zxing.dll</TargetPath>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
     <Content Include="live-title.lua">
       <TargetPath>lua\live-title.lua</TargetPath>

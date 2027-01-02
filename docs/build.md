@@ -11,6 +11,10 @@ pwsh -NoProfile -File Build-Hardened.ps1 -Out .\artifacts\local\看直播.exe
 pwsh -NoProfile -File tools\Verify-CleanBuild.ps1 -Workspace .\artifacts\clean-check
 ```
 
+要验证未提交的修改，使用第一条命令并保留独立输出目录。第二条命令从本地 Git 提交重新检出源码，适合检查已提交版本。
+
+扫码登录在运行时校验并加载 `lib/zxing.dll`。常规构建从 `vendor/ZXing.Net/net7.0/zxing.dll` 复制该文件，便携版附带的源码直接使用包内副本。如果源码目录里同时有旧版安装，请保留它正在使用的 `lib/zxing.dll`。WebView2 的 Core 和 WinForms 取自同一版官方 SDK 的 `lib_manual/netcoreapp3.0` 目录，原生加载器按架构分开校验。
+
 目录约定：`src/` 应用与弹幕源码、`tests/` 离线用例（无网络、可重复跑）、`tools/` 构建与发布脚本、`lib/` 与 `fonts/` 随包资源、`licenses/` 第三方许可原文。外部依赖（mpv、yt-dlp、ZXing.Net、WebView2 SDK 等）的版本与哈希由 `deps.lock.json` 锁定。
 依赖目录通过 `-DependencyRoot` 或 `LIVEHUB_DEPENDENCY_ROOT` 指定，仅在本机构建时使用，不写入公开锁文件或发布清单。打包前和打包后执行隐私检查；发布包只使用面向用户的说明文档。
 

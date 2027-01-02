@@ -11,8 +11,8 @@
     },
     {
       "path": "Microsoft.Web.WebView2.WinForms.dll",
-      "sha256": "6A9E6856F23C463783C3AFB0CA5D78F56324C86657162CCB16D5227B3233B32A",
-      "size": 38752
+      "sha256": "84B5772260DBDFE95591197EDC9315DCD2CC86AD610E4B14DDD5E4291E31A381",
+      "size": 39264
     },
     {
       "path": "x64/WebView2Loader.dll",

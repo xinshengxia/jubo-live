@@ -172,10 +172,50 @@ internal static partial class HardeningTests
             Check((string)Call("ResolvePortableQrLibrary", dir) == current, "标准 lib 布局优先，避免加载旧 bin 副本");
             string actual = Path.Combine(Path.GetDirectoryName(launcher), "lib", "zxing.dll");
             Check(File.Exists(actual), "验收产物旁有真实受校验二维码库"); library.SetValue(null, actual);
-            using (IDisposable bitmap = (IDisposable)Call("RenderQr", "offline-synthetic-regression"))
-                Check(bitmap != null, "SHA-256 校验后可离线生成合成二维码，未访问平台");
+            Assembly zxing = (Assembly)Call("LoadQrLibrary");
+            CheckModernDependency(zxing);
+            foreach (string original in new[] {
+                "https://example.invalid/qr?key=offline-test&from=desktop",
+                "聚播离线测试 · Jubo Live 123"
+            })
+            {
+                using var image = (Bitmap)Call("RenderQr", original);
+                Check(image.Width == 360 && image.Height == 360, "登录二维码保持 360 × 360");
+                Check(ReadSyntheticQr(zxing, image) == original, "从实际生成的二维码读回完整原文");
+            }
+
+            // A cached assembly must not hide a same-length replacement on a later login attempt.
+            byte[] changed = File.ReadAllBytes(actual);
+            changed[changed.Length / 2] ^= 1;
+            File.WriteAllBytes(current, changed);
+            library.SetValue(null, current);
+            bool rejected = false;
+            try { Call("RenderQr", "offline"); }
+            catch (TargetInvocationException ex) { rejected = ex.InnerException is InvalidOperationException; }
+            Check(rejected, "加载过真实组件后仍会拒绝同尺寸的篡改文件");
         }
         finally { library.SetValue(null, old); Directory.Delete(dir, true); }
+    }
+
+    private static string ReadSyntheticQr(Assembly zxing, Bitmap image)
+    {
+        // Decode a fresh copy of the displayed bitmap rather than the writer's pixel buffer.
+        int width = image.Width, height = image.Height;
+        var bgra = new byte[width * height * 4];
+        var bits = image.LockBits(new Rectangle(0, 0, width, height),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < height; ++y)
+                System.Runtime.InteropServices.Marshal.Copy(bits.Scan0 + y * bits.Stride, bgra, y * width * 4, width * 4);
+        }
+        finally { image.UnlockBits(bits); }
+        Type format = zxing.GetType("ZXing.RGBLuminanceSource+BitmapFormat", true);
+        Type reader = zxing.GetType("ZXing.BarcodeReaderGeneric", true);
+        MethodInfo decode = reader.GetMethod("Decode", new[] { typeof(byte[]), typeof(int), typeof(int), format });
+        object result = decode.Invoke(Activator.CreateInstance(reader),
+            new object[] { bgra, width, height, Enum.Parse(format, "BGRA32") });
+        return (string)result?.GetType().GetProperty("Text").GetValue(result);
     }
 
     private static void TestPersistenceFailures(string launcher)

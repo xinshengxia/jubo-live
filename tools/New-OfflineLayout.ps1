@@ -11,7 +11,10 @@ foreach ($scriptName in @('live-title.lua','live-resync.lua')) {
     Copy-Item -LiteralPath (Join-Path $Source $scriptName) -Destination (Join-Path $Destination "lua/$scriptName") -Force
 }
 if ($ToolsOnly) { return }
-foreach ($asset in @('emoji-sheet.png', 'emoji-sheet.txt', 'fonts', 'lib', 'tests\fixtures', 'THIRD_PARTY_NOTICES.md', 'licenses', 'assets')) {
+# Match the normal build even when the checkout also contains an older installed copy.
+[IO.Directory]::CreateDirectory((Join-Path $Destination 'lib')) | Out-Null
+Copy-Item -LiteralPath (Join-Path $Source 'vendor/ZXing.Net/net7.0/zxing.dll') -Destination (Join-Path $Destination 'lib/zxing.dll') -Force
+foreach ($asset in @('emoji-sheet.png', 'emoji-sheet.txt', 'fonts', 'lib/antdui', 'lib/webview2', 'tests\fixtures', 'THIRD_PARTY_NOTICES.md', 'licenses', 'assets')) {
     $from = Join-Path $Source $asset
     if (Test-Path -LiteralPath $from) {
         $target = Join-Path $Destination $asset

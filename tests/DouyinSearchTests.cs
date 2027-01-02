@@ -130,11 +130,27 @@ internal static partial class HardeningTests
         string root = Path.GetDirectoryName(hub.Assembly.Location);
         LookupCall(LookupType("DouyinLookupBrowser"), "VerifyAssets", root);
         Check(true, "实际构建随带 SDK 与两种架构加载器，固定哈希均通过");
-        string altered = Path.Combine(ReviewDirectory(), "bad-webview"); Directory.CreateDirectory(altered);
-        File.WriteAllText(Path.Combine(altered, "Microsoft.Web.WebView2.Core.dll"), "tampered synthetic asset");
-        bool rejected = false;
-        try { LookupCall(LookupType("DouyinLookupBrowser"), "VerifyAssets", altered); } catch (TargetInvocationException ex) { rejected = ex.InnerException is InvalidDataException; }
-        Check(rejected, "组件被替换时在浏览器加载之前拒绝");
+        string altered = ReviewDirectory();
+        try
+        {
+            foreach (string file in new[] { "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
+                "lib/webview2/x64/WebView2Loader.dll", "lib/webview2/x86/WebView2Loader.dll" })
+            {
+                string path = Path.Combine(altered, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                byte[] original = File.ReadAllBytes(Path.Combine(root, file));
+                byte[] changed = (byte[])original.Clone();
+                changed[changed.Length / 2] ^= 1;
+                File.WriteAllBytes(path, changed);
+                bool rejected = false;
+                try { LookupCall(LookupType("DouyinLookupBrowser"), "VerifyAssets", altered); }
+                catch (TargetInvocationException ex) { rejected = ex.InnerException is InvalidDataException; }
+                Check(rejected, "浏览器启动前拒绝同尺寸篡改的 " + file);
+                File.WriteAllBytes(path, original);
+            }
+            LookupCall(LookupType("DouyinLookupBrowser"), "VerifyAssets", altered);
+        }
+        finally { Directory.Delete(altered, true); }
     }
     private static void TestDouyinBrowserLogout()
     {

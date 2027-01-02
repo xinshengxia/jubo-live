@@ -38,7 +38,13 @@ $binary=Join-Path $publication ($assembly+'.exe')
 if(!(Test-Path -LiteralPath $binary -PathType Leaf) -or !(Test-Path -LiteralPath $managed -PathType Leaf)){
     throw 'SDK did not produce the application and matching test assembly.'
 }
+# The login component stays external so the launcher can verify its bytes before loading.
+$qr = Join-Path $publication 'lib/zxing.dll'
+$qrLock = @((Get-Content "$root/deps.lock.json" -Raw | ConvertFrom-Json).components | Where-Object name -eq 'zxing')
+if ($qrLock.Count -ne 1 -or (Get-FileHash -LiteralPath $qr).Hash -ne $qrLock[0].sha256) { throw 'ZXing dependency does not match deps.lock.json.' }
 Copy-Item -LiteralPath $binary -Destination $exe -Force
+[void][IO.Directory]::CreateDirectory("$outDir/lib")
+Copy-Item -LiteralPath $qr -Destination "$outDir/lib/zxing.dll" -Force
 Copy-Item -LiteralPath "$root/app.config" -Destination ($exe+'.config') -Force
 & "$root/tools/Copy-WebViewAssets.ps1" -SourceRoot $root -Destination $outDir
 Copy-Item -LiteralPath "$root/lib/antdui/AntdUI.dll" -Destination "$outDir/AntdUI.dll" -Force
@@ -47,7 +53,7 @@ foreach($script in 'live-title.lua','live-resync.lua'){
     Copy-Item -LiteralPath "$root/$script" -Destination "$outDir/lua/$script" -Force
 }
 if($outDir -ne $root){
-    foreach($entry in 'THIRD_PARTY_NOTICES.md','emoji-sheet.png','emoji-sheet.txt','licenses','assets','lib/zxing.dll','fonts','tests/fixtures'){
+    foreach($entry in 'THIRD_PARTY_NOTICES.md','emoji-sheet.png','emoji-sheet.txt','licenses','assets','fonts','tests/fixtures'){
         $target=Join-Path $outDir $entry
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
         $sourcePath=Join-Path $root $entry

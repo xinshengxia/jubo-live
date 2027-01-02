@@ -2,7 +2,7 @@
 *.exe
 *.pdb
 *.dll
-!lib/zxing.dll
+!/vendor/ZXing.Net/net7.0/zxing.dll
 !lib/webview2/*.dll
 !lib/webview2/x64/*.dll
 !lib/webview2/x86/*.dll

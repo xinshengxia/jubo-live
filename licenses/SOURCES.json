@@ -166,17 +166,22 @@
     {
       "name": "ZXing.Net",
       "license": "Apache-2.0",
-      "usage": "QR code DLL 0.16.9.0"
+      "usage": "QR code pixel buffer for Bilibili login, rendered into a Windows bitmap by the app",
+      "upstreamPackage": "ZXing.Net",
+      "upstreamVersion": "0.16.9",
+      "upstreamPath": "lib/net7.0/zxing.dll",
+      "url": "https://api.nuget.org/v3-flatcontainer/zxing.net/0.16.9/zxing.net.0.16.9.nupkg",
+      "packageSha256": "00254ACAAEA069262E6B103D23F1A934E953D503EA43AFE2965272718388F32E"
     },
     {
       "name": "Microsoft.Web.WebView2",
       "license": "BSD-3-Clause (official SDK package)",
-      "usage": "Unmodified Core/WinForms SDK DLLs and x86/x64 loader; optional Douyin browser-assisted search"
+      "usage": "Unmodified lib_manual/netcoreapp3.0 Core and WinForms assemblies, plus native x86/x64 loaders for optional Douyin browser-assisted search"
     },
     {
       "name": "AntdUI",
       "license": "Apache-2.0",
-      "usage": "WinForms 控件库 2.4.15（net48 单文件 DLL）；主窗口按钮、输入、选择、标签页与状态标签"
+      "usage": "NuGet AntdUI 2.4.15 的 lib/net10.0-windows7.0/AntdUI.dll。主窗口的按钮、输入、选择、标签页与状态标签使用该 WinForms 控件库。"
     }
   ],
   "files": [
