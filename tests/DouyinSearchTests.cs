@@ -19,6 +19,18 @@ internal static partial class HardeningTests
     { return LookupCall(LookupType("DouyinUserSearch"), "Parse", body, query, "douyin_http"); }
     private static void TestDouyinSearchProtocol()
     {
+        string liveJson = "{\"status_code\":0,\"data\":{\"data\":[{\"room\":{\"id_str\":\"9999\",\"status\":2,"
+            + "\"owner\":{\"nickname\":\"Demo主播\",\"sec_uid\":\"MS4wLjfixture\",\"web_rid\":\"1234\",\"display_id\":\"sample_2\"}}}]}}";
+        Func<string, string, IList> listing = delegate(string json, string term) {
+            object live = LookupNew("LookupResult");
+            LookupCall(LookupType("DouyinUserSearch"), "DirectoryRows", live, LookupCall(LookupType("LookupData"), "Json", json), term, "游戏");
+            return (IList)LookupGet(live, "candidates");
+        };
+        Check(listing(liveJson.Replace("status\":2", "status\":0"), "demo").Count == 1, "分区的零状态可作为待核验候选");
+        Check(listing(liveJson, "游戏").Count == 0 && listing(liveJson, "demo").Count == 1, "分区命中不能代替主播昵称命中");
+        Check((string)LookupGet(listing(liveJson, "sample_2")[0], "room_id") == "1234", "按展示号匹配，优先公开房号");
+        Check(listing(liveJson.Replace("web_rid", "other"), "Demo").Count == 0
+            && listing(liveJson.Replace("status\":2", "status\":4"), "Demo").Count == 0, "拒绝场次号和下播结果");
         string query = "名字 & offset=999 #/?+中文";
         string url = (string)LookupCall(LookupType("DouyinUserSearch"), "Url", query);
         Check(url.StartsWith("https://www.douyin.com/aweme/v1/web/discover/search/?"), "抖音查询直达官方用户接口，不查询 Bing");

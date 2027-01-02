@@ -201,10 +201,13 @@ internal static partial class LiveHub
             string canonical = Field(data, "room_id"), state = Field(data, "live_status");
             if (Field(init, "code") != "0" || (state != "1" && state != "2") || !Regex.IsMatch(canonical ?? "", @"\A[0-9]{1,20}\z")) return unavailable;
             int qn = quality == "smooth" ? 250 : quality == "high" ? 400 : 10000;
-            List<BiliStreamCandidate> candidates = BiliPlaybackRoutes(
-                BiliPlaybackJson("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + canonical
-                + "&protocol=0,1&format=0,1,2&codec=0,1,2&platform=web&ptype=8&qn=" + qn, cookies),
-                flvOnly, qn, allowHlsFallback);
+            var play = BiliPlaybackJson("xlive/web-room/v2/index/getRoomPlayInfo?room_id=" + canonical
+                + "&protocol=0,1&format=0,1,2&codec=0,1,2&platform=web&ptype=8&qn=" + qn, cookies);
+            var candidates = BiliPlaybackRoutes(play, flvOnly, qn, allowHlsFallback);
+            if (state == "1" && (!flvOnly || allowHlsFallback) && qn >= 400
+                && candidates.Count != 0 && candidates[0].Quality < qn
+                && !cookies.Any(row => row.Name == "SESSDATA" && !string.IsNullOrEmpty(row.Value)))
+                AddGuestBiliRoutes(play, canonical, qn, candidates);
             foreach (var candidate in candidates) candidate.CanonicalRoom = canonical;
             return candidates;
         }

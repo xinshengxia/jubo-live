@@ -105,7 +105,7 @@ internal static partial class LiveHub
             var actions = Flow();
             SetButton(Search, "查询", "lookupSearch"); SetButton(Cancel, "取消", "lookupCancel");
             SetButton(Deep, "AI 优化现有结果", "lookupOptimize"); SetButton(ContinueAi, "AI 重新搜索", "lookupContinueAi");
-            SetButton(Refresh, "刷新结果", "lookupRefresh"); SetButton(Clues, "补充线索", "lookupClues");
+            SetButton(Refresh, "刷新结果", "lookupRefresh"); SetButton(Clues, "补充线索 / 分区", "lookupClues");
             SetButton(Web, "平台网页搜索", "lookupWeb"); SetButton(Config, "DeepSeek 设置", "lookupConfig");
             SetButton(DouyinBrowser, "抖音网页辅助", "lookupDouyinBrowser");
             SetButton(More, "加载更多", "lookupMore"); More.Enabled = false;
@@ -673,7 +673,7 @@ internal static partial class LiveHub
                 + "\r\n匹配依据：" + string.Join("；", candidate.match_reasons ?? new string[0])
                 + "\r\n" + (candidate.verification_note ?? "匹配依据来自检索材料，正在独立核验。")
                 + "\r\n核验时间：" + (candidate.verified_at ?? "尚未核验")
-                + "\r\n候选来源：" + (candidate.provider == "local" ? "本机收藏或最近播放" : candidate.provider == "public_index" ? "公开索引" : candidate.provider == "deepseek_official" ? "DeepSeek 原生联网研究" : "平台查询")
+                + "\r\n候选来源：" + (candidate.provider == "douyin_directory" ? "抖音在播列表" : candidate.provider == "local" ? "本机收藏或最近播放" : candidate.provider == "public_index" ? "公开索引" : candidate.provider == "deepseek_official" ? "DeepSeek 原生联网研究" : "平台查询")
                 + ((candidate.source ?? "").Contains("+ai_context_review") ? "（已手动补充 AI 线索）" : "")
                 + "\r\n账号 ID：" + (candidate.account_id ?? "尚未取得")
                 + (candidate.platform == "douyin" ? "\r\n主页标识 sec_uid：" + (candidate.sec_uid ?? "尚未取得") : "");
@@ -702,7 +702,7 @@ internal static partial class LiveHub
         }
         private void ShowClues()
         {
-            using (var dialog = new DpiForm { Text = "补充主播线索", Font = ModernTheme.UiFont, StartPosition = FormStartPosition.CenterParent,
+            using (var dialog = new DpiForm { Text = "补充主播线索 · 游戏/领域可指定抖音直播分区", Font = ModernTheme.UiFont, StartPosition = FormStartPosition.CenterParent,
                 BackColor = ModernTheme.Surface, ForeColor = ModernTheme.Text, ClientSize = new Size(DpiLayout.S(500), DpiLayout.S(220)), AutoScaleMode = AutoScaleMode.None })
             {
                 var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(DpiLayout.S(12)), ColumnCount = 2, RowCount = 4 };

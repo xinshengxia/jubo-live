@@ -278,6 +278,25 @@ internal static partial class LiveHub
         {
             return SearchCore(platform, text, false, false, token, progress, true);
         }
+        private LookupResult FirstPage(string platform, string keyword, string text, CancellationToken token)
+        {
+            if (platform != "douyin" || PlatformSearch != LookupVerifier.SearchPlatform)
+                return PlatformSearch(platform, keyword, token);
+            LookupResult original;
+            try
+            {
+                original = PlatformSearch(platform, keyword, token);
+                if (original.candidates.Count > 0) return original;
+            }
+            catch (LookupFailure failure) when (failure.Code == "auth" || failure.Code == "blocked" || failure.Code == "format" || failure.Code == "network" || failure.Code == "timeout")
+            {
+                original = new LookupResult { status = "blocked", error_code = failure.Code, note = failure.Message };
+            }
+            var live = DouyinUserSearch.DirectorySearch(keyword, LookupDiscovery.Hint(text, "游戏/领域"), token);
+            if (live.candidates.Count > 0) return live;
+            original.note += " 在播列表未匹配，可用“补充线索”指定游戏分区。";
+            return original;
+        }
         private LookupResult SearchCore(string platform, string text, bool deep, bool forceAi, CancellationToken token, Action<string> progress, bool refresh)
         {
             token.ThrowIfCancellationRequested(); platform = LookupData.Platform(platform); text = (text ?? "").Trim();
@@ -360,8 +379,11 @@ internal static partial class LiveHub
             LookupResult found;
             try
             {
-                found = forceAi ? Ai(platform, text, deep, token, progress) : PlatformSearch(platform, accountKeyword ?? LookupDiscovery.SearchTerms(text), token);
-                token.ThrowIfCancellationRequested(); found.status = forceAi ? "ai" : "platform"; found.searched_at = DateTime.UtcNow.ToString("o");
+                found = forceAi ? Ai(platform, text, deep, token, progress) : FirstPage(platform, accountKeyword ?? LookupDiscovery.SearchTerms(text), text, token);
+                token.ThrowIfCancellationRequested();
+                if (found.status == "blocked") return found;
+                if (found.status != "directory") found.status = forceAi ? "ai" : "platform";
+                found.searched_at = DateTime.UtcNow.ToString("o");
                 LookupDiscovery.Rank(found.candidates, accountKeyword ?? text, false);
                 if (found.candidates.Count == 0)
                 {
@@ -370,7 +392,7 @@ internal static partial class LiveHub
                         : "本次没有返回可用候选；可修改线索，或手动选择 AI 重新搜索。";
                     return found;
                 }
-                if (!forceAi)
+                if (!forceAi && found.status != "directory")
                 {
                     string snapshot = new JuboJson().Serialize(found);
                     token.ThrowIfCancellationRequested();

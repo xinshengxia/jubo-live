@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Text.RegularExpressions;
 using System.Threading;
 
@@ -82,6 +84,120 @@ internal static partial class LiveHub
             // Request even without a saved jar: tests and server responses determine the outcome.
             return Parse(verifier.Get(UrlPage(keyword, page), token).Body, keyword, "douyin_http");
         }
+        // Only on first-page account failure. No credentials are forwarded to the
+        // public directory, and a category match alone never identifies an anchor.
+        private static Dictionary<string, object> DirectoryJson(string url, CancellationToken token)
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                var request = (HttpWebRequest)WebRequest.Create(url);
+                request.Proxy = null;
+                request.AllowAutoRedirect = false;
+                request.UserAgent = UserAgent;
+                request.Referer = "https://live.douyin.com/";
+                request.Accept = "application/json, text/plain, */*";
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                request.Timeout = request.ReadWriteTimeout = 2600;
+                var root = LookupData.Json(MetadataRequestBudget.ReadResponse(request, token, 4 * 1024 * 1024));
+                return LookupData.Text(root, "status_code") == "0" ? root : null;
+            }
+            catch (Exception error) when (error is WebException || error is IOException || error is InvalidDataException
+                || error is TimeoutException || error is LookupFailure || error is PlatformResponseException
+                || error is ArgumentException || error is InvalidOperationException)
+            {
+                token.ThrowIfCancellationRequested();
+                return null;
+            }
+        }
+
+        private static IEnumerable<Dictionary<string, object>> Rows(Dictionary<string, object> obj, string field)
+        {
+            if (obj != null && obj.TryGetValue(field, out var items) && items is IList list)
+                foreach (var item in list) if (item is Dictionary<string, object> row) yield return row;
+        }
+
+        internal static void DirectoryRows(LookupResult result, Dictionary<string, object> root, string keyword, string area)
+        {
+            if (string.IsNullOrWhiteSpace(keyword) || LookupData.Text(root, "status_code") != "0") return;
+            var envelope = LookupData.Obj(root, "data") ?? root;
+            foreach (var item in Rows(envelope, "data").Take(60))
+            {
+                if (result.candidates.Count >= 20) break;
+                var room = LookupData.Obj(item, "room") ?? LookupData.Obj(item, "data");
+                // Public partition lists can use 0 for a room that is on air.
+                string state = LookupData.Text(room, "status");
+                if (state != "2" && state != "0") continue;
+                var owner = LookupData.Obj(room, "owner");
+                var name = LookupDiscovery.Clean(LookupData.Text(owner, "nickname") ?? "");
+                var handle = LookupData.Text(owner, "display_id");
+                if (string.IsNullOrWhiteSpace(handle) || handle == "0") handle = LookupData.Text(owner, "unique_id");
+                if (!Regex.IsMatch(handle ?? "", @"\A[A-Za-z0-9_.-]{1,64}\z") || handle == "0") handle = null;
+                if (string.IsNullOrWhiteSpace(name) || (name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0
+                    && !string.Equals(handle, keyword, StringComparison.OrdinalIgnoreCase))) continue;
+                string web = NumericId(item, "web_rid") ?? NumericId(owner, "web_rid");
+                string sec = LookupData.Text(owner, "sec_uid");
+                if (web == null || !Regex.IsMatch(sec ?? "", @"\AMS4wLj[A-Za-z0-9_-]{1,180}\z")
+                    || result.candidates.Any(row => row.sec_uid == sec || row.room_id == web)) continue;
+                var candidate = new LookupCandidate {
+                    platform = "douyin", display_name = name, room_id = web, sec_uid = sec, account_handle = handle,
+                    profile_url = "https://www.douyin.com/user/" + sec, room_url = "https://live.douyin.com/" + web,
+                    provider = "douyin_directory", source = "douyin_directory", category = area, live_status = state == "2" ? "live" : null,
+                    match_reasons = new[] { "抖音在播列表 · " + area + "，昵称或账号匹配，房间待核验" }
+                };
+                LookupVerifier.Metadata(candidate, owner);
+                candidate.sources.Add(new LookupSource { url = candidate.room_url, title = "抖音在播列表 · " + area,
+                    retrieved_at = DateTime.UtcNow.ToString("o"), supports = new[] { "列表中的主播与房间线索" } });
+                result.candidates.Add(candidate);
+            }
+        }
+
+        internal static LookupResult DirectorySearch(string term, string area, CancellationToken token)
+        {
+            var result = new LookupResult { status = "directory" };
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                budget.CancelAfter(5000);
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(area) && area.Length <= 64)
+                    {
+                        var found = DirectoryJson("https://live.douyin.com/webcast/web/partition/search/?aid=6383&keyword="
+                            + Uri.EscapeDataString(area), budget.Token);
+                        var sections = from row in Rows(LookupData.Obj(found, "data"), "SearchResult").Take(20)
+                                       let p = LookupData.Obj(row, "partition")
+                                       let label = LookupData.Text(p, "title") ?? ""
+                                       let id = NumericId(p, "id_str")
+                                       let kind = LookupData.Text(p, "type")
+                                       where label.Length <= 64 && label.IndexOf(area, StringComparison.OrdinalIgnoreCase) >= 0
+                                           && id != null && Regex.IsMatch(kind ?? "", @"\A[0-9]{1,2}\z")
+                                       orderby !string.Equals(label, area, StringComparison.OrdinalIgnoreCase)
+                                       select new { label, id, kind };
+                        foreach (var section in sections.Distinct().Take(3))
+                        {
+                            string url = "https://webcast.amemv.com/webcast/web/partition/detail/room/v2/?aid=6383&app_name=douyin_web&live_id=1"
+                                + "&device_platform=web&language=zh-CN&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome"
+                                + "&browser_version=120.0.0.0&cookie_enabled=true&screen_width=1920&screen_height=1080&count=30&offset=0"
+                                + "&partition=" + section.id + "&partition_type=" + section.kind;
+                            DirectoryRows(result, DirectoryJson(url, budget.Token), term, section.label);
+                            if (result.candidates.Count >= 20) break;
+                        }
+                    }
+                    if (result.candidates.Count == 0)
+                    {
+                        var feed = DirectoryJson("https://live.douyin.com/webcast/feed/?aid=6383&app_name=douyin_web&need_map=1&is_draw=1"
+                            + "&inner_from_drawer=0&enter_source=web_homepage_hot_web_live_card&source_key=web_homepage_hot_web_live_card",
+                            budget.Token);
+                        DirectoryRows(result, feed, term, "推荐直播");
+                    }
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            }
+            token.ThrowIfCancellationRequested();
+            result.note = "抖音在播列表匹配 " + result.candidates.Count + " 条，仅限所查分区或推荐页。选中后核验房间。";
+            return result;
+        }
+
         private static string NumericId(Dictionary<string, object> user, string key)
         {
             object value; if (user == null || !user.TryGetValue(key, out value) || value == null) return null;

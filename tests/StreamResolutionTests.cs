@@ -403,6 +403,11 @@ internal static partial class HardeningTests
 
     private static void TestBiliTransportSelection()
     {
+        string playlist = "#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp4a.40.2,avc1.640032\",BILI-QN=10000\nhttps://cdn.bilivideo.com/a.m3u8?qn=10000\n";
+        Func<string, int, int> parse = (body, qn) => ((IList)Call("GuestBiliMaster", body, 400, qn)).Count;
+        Check(parse(playlist, 10000) == 1 && parse(playlist, 400) == 0, "游客仅提升到请求范围内的实际高清档");
+        Check(parse(playlist.Replace("qn=10000", "qn=250"), 10000) == 0
+            && parse(playlist.Replace(".com/", ".com.example/"), 10000) == 0, "拒绝网关档位冲突和非平台 CDN");
         var hls = BiliFixtureFormat("fmp4", "https://198.18.0.9");
         var flv = BiliFixtureFormat("flv", "https://198.18.0.8");
         ((Dictionary<string, object>[])flv["codec"])[0]["current_qn"] = 250;

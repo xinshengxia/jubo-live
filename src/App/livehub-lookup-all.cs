@@ -39,7 +39,7 @@ internal static partial class LiveHub
                 combined.cached = combined.cached && result.cached;
                 combined.candidates.AddRange(result.candidates); combined.sources.AddRange(result.sources);
                 if (result.status == "blocked") blocked++;
-                notes.Add(Platforms.Name(platform) + "：" + (result.status == "blocked" ? "受阻" : result.candidates.Count + " 条") + (result.cached ? "（缓存）" : ""));
+                notes.Add(Platforms.Name(platform) + "：" + (result.status == "blocked" ? "受阻" : (result.status == "directory" ? "在播列表 " : "") + result.candidates.Count + " 条") + (result.cached ? "（缓存）" : ""));
             }
             LookupDiscovery.Rank(combined.candidates, text, false);
             combined.status = blocked == tasks.Length ? "blocked" : combined.candidates.Count == 0 ? "empty" : blocked > 0 ? "partial" : "platform";

@@ -1,4 +1,27 @@
 {
+  "guestPlaybackReference": {
+    "repository": "https://github.com/wzgrx/PureLive",
+    "commit": "9406589397c9a2983f0582b0cfcb4a293f252fdb",
+    "usage": "Protocol reference only; no third-party code or assets included",
+    "modules": [
+      "src/App/livehub-bili-guest.cs",
+      "src/App/livehub-lookup-douyin.cs"
+    ],
+    "upstream": [
+      {
+        "path": "LICENSE",
+        "sha256": "20b067f86de375aae6db0f283ab2e65de24d537733b89bd58432c101259d84cf"
+      },
+      {
+        "path": "packages/live_core/lib/src/sites/bilibili/bilibili_api.dart",
+        "sha256": "5e8ed2b2fa6e108eb31b0fd34cdc0f52a18a63895c5009b50d99f92c05821c0b"
+      },
+      {
+        "path": "packages/live_core/lib/src/sites/douyin/douyin_site.dart",
+        "sha256": "bc4130721c02d6f40a9c6de9f4ec633b4fb5848bafd6547ea6f6d5b25c799f48"
+      }
+    ]
+  },
   "emojiAtlas": {
     "name": "Noto Emoji",
     "copyright": "Copyright 2022 Google Inc.",
