@@ -278,7 +278,7 @@ internal sealed partial class DanmakuRenderer
     private void DrawLiveEvents(Graphics graphics)
     {
         if (_eventReserved.IsEmpty) return;
-        using (Font font = new Font(_config.FontFamily, 13f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font font = UiFonts.Create(_config.FontFamily, 13f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
         using (SolidBrush background = new SolidBrush(SurfaceColor(Color.FromArgb(180, 22, 35, 52))))
         using (SolidBrush text = new SolidBrush(Color.White))
         using (StringFormat format = new StringFormat())

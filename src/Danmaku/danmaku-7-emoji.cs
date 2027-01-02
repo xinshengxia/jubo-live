@@ -112,7 +112,7 @@ internal static class FontCoverage
                 if (_graphics == null) _graphics = Graphics.FromImage(new Bitmap(1, 1));
                 if (!Fonts.TryGetValue(family, out font))
                 {
-                    using (Font created = new Font(family, 20f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font created = UiFonts.Create(family, 20f, FontStyle.Regular, GraphicsUnit.Pixel))
                         font = created.ToHfont();
                     Fonts[family] = font;
                 }

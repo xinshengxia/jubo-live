@@ -506,7 +506,7 @@ internal sealed class DanmakuTextCache
                 }
                 else
                 {
-                    using (Font font = new Font(segment.Family, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font font = UiFonts.Create(segment.Family, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
                     {
                         SizeF measured = measure.MeasureString(segment.Text, font);
                         sizes[i] = new SizeF(measured.Width, measured.Height);
@@ -553,7 +553,7 @@ internal sealed class DanmakuTextCache
                 }
                 else
                 {
-                    using (Font font = new Font(segment.Family, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font font = UiFonts.Create(segment.Family, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
                     {
                         if (stroke && strokeWidth > 0)
                         {
@@ -1201,7 +1201,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         float textBox;
         using (Bitmap probe = new Bitmap(1, 1))
         using (Graphics measure = Graphics.FromImage(probe))
-        using (Font font = new Font(_config.FontFamily, BaseFontSize(), FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font font = UiFonts.Create(_config.FontFamily, BaseFontSize(), FontStyle.Regular, GraphicsUnit.Pixel))
             textBox = measure.MeasureString("汉Hg", font).Height + pad * 2f;
         _lineFactor = textBox / Math.Max(1f, BaseFontSize());     // 位图高度 ≈ 字号 × 这个系数
         float emojiBox = BaseFontSize() * 1.18f + 6f;
@@ -1844,7 +1844,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
     private void DrawTransient(Graphics g)
     {
         if (TransientText == null || Now >= TransientUntil) return;
-        using (Font font = new Font(_config.FontFamily, 20f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font font = UiFonts.Create(_config.FontFamily, 20f * _uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
         using (SolidBrush brush = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
         using (SolidBrush back = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
         {
@@ -2205,7 +2205,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
         float margin = 10f * scale;
         bool left = _config.ScCorner == "tl" || _config.ScCorner == "bl";
         bool bottom = _config.ScCorner == "bl" || _config.ScCorner == "br";
-        using (Font font = new Font(_config.FontFamily, 13f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font font = UiFonts.Create(_config.FontFamily, 13f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             text = FitScText(g, text, font, _width - 4f * margin);
             SizeF size = g.MeasureString(text, font);
@@ -2244,8 +2244,8 @@ internal sealed partial class DanmakuRenderer : IDisposable
         else avatar = 0;
         float textX = x + pad + (avatar > 0 ? avatar + pad : 0);
 
-        using (Font headFont = new Font(_config.FontFamily, 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (Font bodyFont = new Font(_config.FontFamily, 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font headFont = UiFonts.Create(_config.FontFamily, 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font bodyFont = UiFonts.Create(_config.FontFamily, 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
         using (SolidBrush nameBrush = new SolidBrush(ReadableTextColor(item.NameColor, item.BackgroundColor)))
         using (SolidBrush bodyBrush = new SolidBrush(ReadableTextColor(item.BackgroundBottomColor, item.BackgroundColor)))
         {
@@ -2336,9 +2336,9 @@ internal sealed partial class DanmakuRenderer : IDisposable
         float padX = layout.PadX, padY = layout.PadY;
         float avatar = layout.Avatar;
 
-        using (Font nameFont = new Font(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (Font priceFont = new Font(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (Font bodyFont = new Font(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font nameFont = UiFonts.Create(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font priceFont = UiFonts.Create(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font bodyFont = UiFonts.Create(_config.FontFamily, fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             float rightInset = _config.ScClickable ? 26f * scale : padX;
             string userName = FitScText(g, item.UserName, nameFont, x + width - layout.TextX - rightInset);
@@ -2411,7 +2411,7 @@ internal sealed partial class DanmakuRenderer : IDisposable
                 {
                     using (SolidBrush placeholder = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
                         g.FillPath(placeholder, path);
-                    using (Font font = new Font(_config.FontFamily, size * 0.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font font = UiFonts.Create(_config.FontFamily, size * 0.5f, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (SolidBrush brush = new SolidBrush(item.BackgroundBottomColor))
                     using (StringFormat format = new StringFormat())
                     {

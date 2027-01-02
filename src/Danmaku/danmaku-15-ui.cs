@@ -287,8 +287,8 @@ internal static class ModernTheme
             try
             {
                 if (style == FontStyle.Bold)
-                    return new Font(UiFonts.MediumFamily, size * 96f / 72f, FontStyle.Regular, GraphicsUnit.Pixel);
-                return new Font(UiFonts.Family, size * 96f / 72f, style, GraphicsUnit.Pixel);
+                    return UiFonts.Create(UiFonts.MediumFamily, size * 96f / 72f, FontStyle.Regular, GraphicsUnit.Pixel);
+                return UiFonts.Create(UiFonts.Family, size * 96f / 72f, style, GraphicsUnit.Pixel);
             }
             catch (Exception ex) { Diagnostics.Report("ui-font-pick", ex); }
         }
@@ -1359,7 +1359,7 @@ internal static class DpiAwareness
 /// <summary>
 /// 界面字体：HarmonyOS Sans SC（华为免费字体，随包携带）。
 ///
-/// **为什么必须走 AddFontResourceEx 而不是 PrivateFontCollection**：
+/// WinForms 的 GDI 与 GDI+ 各自注册同一组随包字体。
 /// 本项目的自绘控件全用 `TextRenderer.DrawText`（GDI），而 **GDI 看不到
 /// PrivateFontCollection 里私载的字体** —— 那样写的话字体加载「成功」但渲染时
 /// 会静默退回系统字体，看着像没生效。
@@ -1386,6 +1386,19 @@ internal static class UiFonts
 
     /// 字体有没有真的注册上。注册失败就退回系统字体，不至于界面崩掉。
     public static bool Available;
+    // GDI TextRenderer needs AddFontResourceEx. GDI+ can still silently
+    // substitute Microsoft Sans Serif when a private face is opened by name.
+    // Keep the collection and its families alive for the process lifetime.
+    private static readonly System.Drawing.Text.PrivateFontCollection Faces = new System.Drawing.Text.PrivateFontCollection();
+    private static FontFamily regular, medium;
+    internal static Font Create(string family, float size, FontStyle style, GraphicsUnit unit)
+    {
+        if (family != Family && family != MediumFamily) return new Font(family, size, style, unit);
+        var face = family == MediumFamily || (style & FontStyle.Bold) != 0 ? medium : regular;
+        if (face != null) return new Font(face, size, style & ~FontStyle.Bold, unit);
+        return new Font("Microsoft YaHei UI", size, style, unit);
+    }
+
 
     /// 在**建任何控件之前**调用一次。
     public static void Register(string fontDir)
@@ -1398,11 +1411,20 @@ internal static class UiFonts
             {
                 string path = System.IO.Path.Combine(fontDir, files[i]);
                 if (!System.IO.File.Exists(path)) continue;
-                if (AddFontResourceEx(path, FR_PRIVATE, IntPtr.Zero) > 0) loaded++;
+                if (AddFontResourceEx(path, FR_PRIVATE, IntPtr.Zero) > 0)
+                {
+                    Faces.AddFontFile(path);
+                    loaded++;
+                }
             }
             catch (Exception ex) { Diagnostics.Report("ui-font", ex); }
         }
-        Available = loaded == files.Length;
+        foreach (var face in Faces.Families)
+        {
+            if (face.GetName(1033) == Family) regular = face;
+            else if (face.GetName(1033) == MediumFamily) medium = face;
+        }
+        Available = loaded == files.Length && regular != null && medium != null;
         if (!Available) Diagnostics.Report("ui-font-missing", new InvalidOperationException("fonts 目录没找到可用的 HarmonyOS Sans"));
     }
 }

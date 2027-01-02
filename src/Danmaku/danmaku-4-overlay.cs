@@ -1304,7 +1304,7 @@ internal sealed class DanmakuOverlayForm : Form
     private Bitmap RenderShortcutLine(string text, float em, float scale, int available, Color color)
     {
         if (String.IsNullOrEmpty(text)) return null;
-        using (var font = new Font(_config.FontFamily, em, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var font = UiFonts.Create(_config.FontFamily, em, FontStyle.Regular, GraphicsUnit.Pixel))
         using (var path = new GraphicsPath())
         using (var shadow = new SolidBrush(Color.FromArgb(230, Color.Black)))
         using (var foreground = new SolidBrush(color))

@@ -216,7 +216,7 @@ internal class DpiForm : Form
                     Font font;
                     if (!fontCache.TryGetValue(fontKey, out font))
                     {
-                        font = new Font(m.Family, pixels, m.Style, GraphicsUnit.Pixel);
+                        font = UiFonts.Create(m.Family, pixels, m.Style, GraphicsUnit.Pixel);
                         fontCache[fontKey] = font; ownedFonts.Add(font);
                     }
                     // Control.Font ignores an equal replacement; retaining canonical
